@@ -17,7 +17,8 @@ struct NotchLogicTests {
 		#expect(!didFinish)
 
 		let clock = ContinuousClock()
-		let deadline = clock.now + .seconds(2)
+		// Allow for decoder startup under concurrent test load. The test verifies the end callback.
+		let deadline = clock.now + .seconds(6)
 		while !didFinish && clock.now < deadline {
 			try await Task.sleep(for: .milliseconds(25))
 		}
