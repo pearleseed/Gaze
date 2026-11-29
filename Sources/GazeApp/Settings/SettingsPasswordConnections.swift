@@ -11,22 +11,37 @@ struct SettingsBrowserConnectionSection: View {
 	@State private var message: String?
 
 	var body: some View {
-		SettingsSection(title: "Browser Connection",
-			info: "Connect Gaze, then load its bundled extension from the browser’s Extensions page.") {
+		let folder = BrowserPasswordConnection.extensionFolder
+		return SettingsSection(title: "Browser Connection",
+			info: "Choose which browsers can use Gaze to fill website passwords.") {
 			ForEach(AppFillTargets.Browser.allCases) { browser in
-				SettingRow(title: browser.title, detail: connected.contains(browser)
-					? "Native host registered. Load the extension once in each browser profile."
-					: "Register Gaze for this browser.", symbol: "globe") {
-					Button(connected.contains(browser) ? "Disconnect" : "Connect") { change(browser) }
-						.gazeButton().disabled(pending || BrowserPasswordConnection.extensionFolder == nil)
+				let registered = connected.contains(browser)
+				SettingRow(title: browser.title, detail: registered ? "Gaze is registered for this browser." : "Connect to use Gaze for password fill.",
+					symbol: "globe") {
+					Button(registered ? "Disconnect" : "Connect") { change(browser) }
+						.gazeButton()
+						.fixedSize()
+						.disabled(pending || folder == nil)
 				}
-				RowDivider(inset: 0)
+				RowDivider()
 			}
-			Button("Show Browser Extension Folder", systemImage: "folder") {
-				guard let folder = BrowserPasswordConnection.extensionFolder else { return }
-				NSWorkspace.shared.activateFileViewerSelecting([folder])
-			}.gazeButton().disabled(BrowserPasswordConnection.extensionFolder == nil)
-			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+			SettingRow(title: "Browser Extension", detail: folder == nil
+				? "The extension is missing from this build."
+				: "In your browser’s Extensions page, turn on Developer mode and use Load unpacked to select this folder.",
+				symbol: "puzzlepiece.extension", symbolTint: folder == nil ? Theme.warning : nil) {
+				Button("Reveal in Finder") {
+					guard let folder else { return }
+					NSWorkspace.shared.activateFileViewerSelecting([folder])
+				}
+				.gazeButton()
+				.fixedSize()
+				.disabled(folder == nil)
+			}
+			if let message {
+				RowDivider()
+				SettingRow(title: "Couldn’t Update Connection", detail: message,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) { EmptyView() }
+			}
 		}
 		.onAppear(perform: reload)
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }

@@ -9,39 +9,64 @@ import SwiftUI
 struct SettingsWebsitePasswordsSection: View {
 	let enrollment: FaceEnrollmentStore
 	let storage: WebsitePasswordStore
+	@Environment(\.nativeSettingsForm) private var nativeForm
 	@State private var accounts: [WebsitePasswordStore.Listing] = []
 	@State private var search = ""
 	@State private var editor: WebsitePasswordEditor.Draft?
 	@State private var deletion: WebsitePasswordAccount?
+	@State private var loadError: String?
 	@State private var message: String?
 	@State private var deleting = false
 
 	private var activeFaces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 	private var filteredAccounts: [WebsitePasswordStore.Listing] {
 		let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !query.isEmpty else { return accounts }
 		return accounts.filter {
-			query.isEmpty || $0.account.host.localizedStandardContains(query) || $0.account.username.localizedStandardContains(query)
+			$0.account.host.localizedStandardContains(query) || $0.account.username.localizedStandardContains(query)
 		}
 	}
 
 	var body: some View {
-		SettingsSection(title: "Website Passwords", info: "Assign a face to each website account for browser password fill.") {
-			controls
-			if accounts.isEmpty {
-				Text(activeFaces.isEmpty ? "Enroll a face in Gaze to add a website password." : "No website passwords yet.")
-					.foregroundStyle(.secondary)
-			} else {
-				TextField("Search websites or usernames", text: $search)
-					.textFieldStyle(.roundedBorder)
-				if filteredAccounts.isEmpty {
-					Text("No matching accounts.").foregroundStyle(.secondary)
+		SettingsSection(title: "Website Passwords", footer: footer,
+			info: "Choose which enrolled face can fill each website account.") {
+			if let loadError {
+				SettingRow(title: "Couldn’t Load Passwords", detail: loadError,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) {
+					Button("Try Again", action: reload).gazeButton()
 				}
-				ForEach(filteredAccounts) { listing in
-					RowDivider(inset: 0)
+			} else if accounts.isEmpty {
+				SettingRow(title: "No Saved Accounts",
+					detail: activeFaces.isEmpty ? "Enroll a face to add a website password." : "Add a website account and choose a face to fill it.",
+					symbol: "key.horizontal") { addButton }
+			} else {
+				controls
+				let results = filteredAccounts
+				if results.isEmpty {
+					RowDivider()
+					SettingRow(title: "No Matching Accounts", symbol: "magnifyingglass") { EmptyView() }
+				}
+				ForEach(results) { listing in
+					RowDivider()
 					accountRow(listing)
 				}
 			}
-			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+			if storage.supportsSystemAutoFill {
+				RowDivider()
+				SettingRow(title: "macOS AutoFill", symbol: "key.horizontal") {
+					Button("Open Settings") {
+						Task {
+							do { try await ASSettingsHelper.openCredentialProviderAppSettings() }
+							catch { message = error.localizedDescription }
+						}
+					}.gazeButton()
+				}
+			}
+			if let message {
+				RowDivider()
+				SettingRow(title: "Couldn’t Complete the Action", detail: message,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) { EmptyView() }
+			}
 		}
 		.onAppear(perform: reload)
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
@@ -63,39 +88,71 @@ struct SettingsWebsitePasswordsSection: View {
 			}
 	}
 
+	private var footer: String? {
+		if loadError != nil { return nil }
+		if activeFaces.isEmpty { return accounts.isEmpty ? nil : "Enroll a face to add or edit accounts." }
+		return storage.supportsSystemAutoFill ? nil : "Set up Chrome or Edge in Browser Connection."
+	}
+
+	private var addButton: some View {
+		Button("Add Website…", systemImage: "plus") { editor = .init(account: nil) }
+			.gazeButton(.primary)
+			.fixedSize()
+			.disabled(activeFaces.isEmpty || deleting)
+	}
+
 	private var controls: some View {
-		HStack {
-			if storage.supportsSystemAutoFill {
-				Button("Open AutoFill Settings") {
-					Task {
-						do { try await ASSettingsHelper.openCredentialProviderAppSettings() }
-						catch { message = error.localizedDescription }
-					}
-				}.gazeButton()
-			} else {
-				Text("Use Browser Connection to set up Chrome or Edge.").font(.footnote).foregroundStyle(.secondary)
+		HStack(spacing: 10) {
+			Image(systemName: "magnifyingglass")
+				.foregroundStyle(Theme.secondaryLabel)
+				.accessibilityHidden(true)
+			SettingsField(placeholder: "Search websites or usernames", text: $search, isSecure: false)
+				.accessibilityLabel("Search website accounts")
+				.frame(maxWidth: 280)
+			if !search.isEmpty {
+				Button("Clear Search", systemImage: "xmark.circle.fill") { search = "" }
+					.labelStyle(.iconOnly)
+					.buttonStyle(.plain)
+					.foregroundStyle(Theme.secondaryLabel)
 			}
-			Spacer()
-			Button("Add Website…", systemImage: "plus") { editor = .init(account: nil) }
-				.gazeButton().disabled(activeFaces.isEmpty || deleting)
+			Spacer(minLength: 4)
+			addButton
 		}
+		.padding(.horizontal, nativeForm ? 0 : Theme.rowInset)
+		.padding(.vertical, nativeForm ? 0 : 9)
 	}
 
 	private func accountRow(_ listing: WebsitePasswordStore.Listing) -> some View {
 		let account = listing.account
-		let face = activeFaces.first(where: { $0.id == account.faceID })
-		let assignment = (listing.canFill ? face?.name : nil) ?? "Face needs reassignment"
-		return SettingRow(title: account.host, detail: "\(account.username) · \(assignment)", symbol: "globe") {
-			Button("Edit…") { editor = .init(account: account) }
-				.gazeButton().disabled(activeFaces.isEmpty || deleting)
-			Button("Delete…", role: .destructive) { deletion = account }
-				.gazeButton().disabled(deleting)
+		let faceName = listing.canFill ? enrollment.faces.first { $0.id == account.faceID && $0.isEnabled }?.name : nil
+		return SettingRow(title: account.host, detail: "\(account.username) · \(faceName ?? "Face needs reassignment")",
+			symbol: faceName == nil ? "exclamationmark.triangle" : "globe", symbolTint: faceName == nil ? Theme.warning : nil) {
+			Menu {
+				Button("Edit…", systemImage: "pencil") { editor = .init(account: account) }
+					.disabled(!enrollment.anyEnabled)
+				Button("Delete…", systemImage: "trash", role: .destructive) { deletion = account }
+			} label: {
+				Label("Manage \(account.username) for \(account.host)", systemImage: "ellipsis.circle")
+					.labelStyle(.iconOnly)
+					.font(Typography.row)
+			}
+			.menuStyle(.borderlessButton)
+			.menuIndicator(.hidden)
+			.fixedSize()
+			.help("Manage Account")
+			.disabled(deleting)
 		}
 	}
 
 	private func reload() {
-		do { accounts = try storage.list() }
-		catch { accounts = []; message = error.localizedDescription }
+		do {
+			accounts = try storage.list()
+			loadError = nil
+			if accounts.isEmpty { search = "" }
+		} catch {
+			accounts = []
+			loadError = error.localizedDescription
+		}
 	}
 
 	private func remove(_ account: WebsitePasswordAccount) {
@@ -119,10 +176,13 @@ private struct WebsitePasswordEditor: View {
 		let account: WebsitePasswordAccount?
 	}
 
+	private enum Field: Hashable { case website, username }
+
 	let draft: Draft
 	let faces: [FaceEnrollment]
 	let save: (String, String, String?, UUID) async throws -> Void
 	@Environment(\.dismiss) private var dismiss
+	@FocusState private var focusedField: Field?
 	@State private var website: String
 	@State private var username: String
 	@State private var password = ""
@@ -151,56 +211,98 @@ private struct WebsitePasswordEditor: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 13) {
-			Text(draft.account == nil ? "Add a Website Password" : "Edit Website Password")
-				.font(.title2.weight(.semibold))
-			Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 12) {
-				GridRow {
-					Text("Website")
-					TextField("login.example.com", text: $website).accessibilityLabel("Website")
-				}
-				GridRow {
-					Text("Username")
-					TextField("Username or email", text: $username).accessibilityLabel("Username or email")
-				}
-				GridRow {
-					Text("Password")
-					SecureField(needsPassword ? "Enter password" : "Leave blank to keep", text: $password)
-						.accessibilityLabel("Password")
-				}
-				GridRow {
-					Text("Face")
-					Picker("Face", selection: $faceID) {
-						Text("Select a face").tag(nil as UUID?)
-						ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
-					}.labelsHidden()
-				}
+		VStack(alignment: .leading, spacing: 15) {
+			HStack(spacing: 9) {
+				IconTile(symbol: "key.horizontal")
+				Text(draft.account == nil ? "Add Website Password" : "Edit Website Password")
+					.font(.title2.weight(.semibold))
+					.accessibilityAddTraits(.isHeader)
 			}
-			.textFieldStyle(.roundedBorder)
-			let websiteHelp = host.map { "Gaze will offer this account only on \($0)." } ?? "Enter a website address such as login.example.com."
-			Text(websiteHelp).font(.footnote).foregroundStyle(.secondary)
-			if let message { Text(message).font(.footnote).foregroundStyle(.red) }
-			Divider()
-			HStack {
-				Spacer()
-				Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
-				Button("Save", action: submit).keyboardShortcut(.defaultAction).disabled(!canSave)
+			accountFields.disabled(saving)
+			faceField.disabled(saving)
+			if let message {
+				Label(message, systemImage: "exclamationmark.circle")
+					.font(Typography.detail)
+					.foregroundStyle(Theme.warning)
+					.fixedSize(horizontal: false, vertical: true)
 			}
+			footer
 		}
 		.padding(22)
-		.frame(width: 460)
+		.frame(width: 490)
+		.environment(\.nativeSettingsForm, false)
+		.defaultFocus($focusedField, draft.account == nil ? .website : .username)
 		.interactiveDismissDisabled(saving)
+	}
+
+	private var accountFields: some View {
+		SettingsSection(title: "Account",
+			footer: host.map { "Gaze offers this account only on \($0)." } ?? "Enter the sign-in domain, such as login.example.com.") {
+			SettingRow(title: "Website", symbol: "globe") {
+				SettingsField(placeholder: "login.example.com", text: $website, isSecure: false)
+					.focused($focusedField, equals: .website)
+					.accessibilityLabel("Website")
+					.frame(width: 215)
+			}
+			RowDivider()
+			SettingRow(title: "Username", symbol: "person") {
+				SettingsField(placeholder: "Username or email", text: $username, isSecure: false)
+					.focused($focusedField, equals: .username)
+					.accessibilityLabel("Username or email")
+					.frame(width: 215)
+			}
+			RowDivider()
+			SettingRow(title: "Password", symbol: "lock") {
+				SettingsField(placeholder: needsPassword ? "Enter password" : "Leave blank to keep", text: $password)
+					.accessibilityLabel("Password")
+					.frame(width: 215)
+			}
+		}
+	}
+
+	private var faceField: some View {
+		SettingsSection(title: "Face Verification") {
+			SettingRow(title: "Assigned Face", symbol: "faceid") {
+				SettingsChoiceMenu(title: "Assigned Face",
+					valueLabel: faces.first { $0.id == faceID }?.name ?? "Choose a Face", selection: $faceID) {
+					Text("Choose a Face").tag(nil as UUID?)
+					ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
+				}
+			}
+		}
+	}
+
+	private var footer: some View {
+		HStack(spacing: 10) {
+			if saving {
+				ProgressView().controlSize(.small).accessibilityHidden(true)
+				Text("Waiting for verification…")
+					.font(Typography.detail)
+					.foregroundStyle(Theme.secondaryLabel)
+			}
+			Spacer()
+			Button("Cancel", role: .cancel) { dismiss() }
+				.gazeButton()
+				.keyboardShortcut(.cancelAction)
+				.disabled(saving)
+			Button("Save", action: submit)
+				.gazeButton(.primary)
+				.keyboardShortcut(.defaultAction)
+				.disabled(!canSave)
+		}
 	}
 
 	private func submit() {
 		guard canSave, let faceID else { return }
+		let pendingWebsite = website
+		let pendingUsername = username
 		let pendingPassword = password.isEmpty ? nil : password
 		saving = true
 		message = nil
 		Task {
 			defer { saving = false }
 			do {
-				try await save(website, username, pendingPassword, faceID)
+				try await save(pendingWebsite, pendingUsername, pendingPassword, faceID)
 				password = ""
 				dismiss()
 			} catch is CancellationError {

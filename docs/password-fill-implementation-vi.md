@@ -35,7 +35,7 @@ Tài liệu đối chiếu cho hai giới hạn trên gồm hướng dẫn [mở
 ### Cách dùng Chrome và Edge
 
 1. Mở bản Gaze đã build trong worktree. Trong **Settings → Security → Website Passwords**, chọn **Add Website…**, nhập hostname đăng nhập, tên tài khoản và mật khẩu, rồi chọn khuôn mặt đã đăng ký bằng camera tích hợp. Xác thực chủ Mac để lưu. Có thể gán các tài khoản khác nhau trên cùng hostname cho các khuôn mặt khác nhau.
-2. Trong **Browser Connection**, bấm **Connect** cho Chrome hoặc Edge và xác thực chủ Mac. Bấm **Show Browser Extension Folder**. Mở `chrome://extensions` hoặc `edge://extensions`, bật **Developer mode**, chọn **Load unpacked**, rồi chọn thư mục `BrowserExtension` trong bundle Gaze. Dùng thiết lập browser mặc định để tìm host ở thư mục mà Gaze đã đăng ký.
+2. Trong **Browser Connection**, bấm **Connect** cho Chrome hoặc Edge và xác thực chủ Mac. Ở hàng **Browser Extension**, bấm **Reveal in Finder**. Mở `chrome://extensions` hoặc `edge://extensions`, bật **Developer mode**, chọn **Load unpacked**, rồi chọn thư mục `BrowserExtension` trong bundle Gaze. Dùng thiết lập browser mặc định để tìm host ở thư mục mà Gaze đã đăng ký.
 3. Mở trang đăng nhập HTTPS. Bấm biểu tượng Gaze, chọn tài khoản và bấm **Scan Face & Fill**. Nhìn camera và gật đầu theo hướng dẫn. Kiểm tra nội dung đã điền rồi tự bấm nút đăng nhập.
 4. Chọn **Disconnect** trong Gaze để gỡ manifest host của bản app này. Sau khi di chuyển bundle Gaze, kết nối lại và nạp lại tiện ích từ đường dẫn mới.
 
