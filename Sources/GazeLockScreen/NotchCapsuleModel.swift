@@ -198,6 +198,8 @@ package final class NotchCapsuleModel {
 	/// Drives the grow-out and retract-back. False collapses the panel to the notch's own
 	/// height, where it is hidden behind the cutout.
 	package var isExpanded = false
+	/// Scoped to one confirmed unlock so an earlier clip cannot dismiss a reused panel.
+	var unlockAnimationCompletion: (id: UUID, action: @MainActor @Sendable () -> Void)?
 
 	package init() {}
 }

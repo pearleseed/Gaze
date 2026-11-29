@@ -55,12 +55,8 @@ package struct NotchCapsule: View {
 	/// Normally this is just `phase.isCompact`, and every geometry decision below reads
 	/// it here rather than the phase, so there is one answer to "which shape is drawn".
 	///
-	/// The one exception is the unlock. `.unlocked` collapses immediately in the drawn-head
-	/// design because the padlock opening is the only thing left to say, and it says it
-	/// from the bar — but the watcher keeps the panel alive for three seconds after the
-	/// unlock (`LockWatcher.unlockAnimationDuration`), and the native animation has
-	/// something worth showing for those three seconds: the tick. With it on, the panel
-	/// stays dropped and plays that clip before retracting.
+	/// The drawn-head design opens the padlock on the resting bar. The native design
+	/// keeps the drop open to show the tick and retracts when the clip ends.
 	///
 	/// Guarded on the clips actually being in the bundle: a build without them falls
 	/// straight through to the old behaviour rather than holding a panel open on an
@@ -83,7 +79,9 @@ package struct NotchCapsule: View {
 	package var body: some View {
 		// The glass crop is measured from the panel view, not the screen, so the Settings
 		// preview lines up as well as the lock screen does.
-		capsuleBody.coordinateSpace(.named(GlassBackdrop.space))
+		capsuleBody
+			.coordinateSpace(.named(GlassBackdrop.space))
+			.environment(model)
 	}
 
 	private var capsuleBody: some View {

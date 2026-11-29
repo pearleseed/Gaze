@@ -116,11 +116,6 @@ package final class LockWatcher {
 
 	/// How long the opened padlock stays before the panel goes home.
 	///
-	/// Three seconds, not one. The Mac is already unlocked by this point, so the padlock is
-	/// costing nobody anything — and it is the only part of the sequence you get to look at
-	/// without a login window in front of it.
-	private static let unlockAnimationDuration: TimeInterval = 3.0
-
 	internal static let wakeSettle = LockWakePolicy.wakeSettle
 
 	/// Whether the MacBook lid is currently closed. Desktops report no clamshell state
@@ -629,10 +624,7 @@ package final class LockWatcher {
 		}
 		pendingLearnedPrint = nil
 
-		// The Mac agreed. Retract to the resting bar and let the padlock open there, which
-		// is the last beat of the sequence and the only one the user is still looking at.
-		capsule.update(phase: .unlocked)
-		capsule.hide(after: Self.unlockAnimationDuration)
+		capsule.presentUnlockSuccess()
 	}
 
 	/// Asks the window server whether the screen is locked, right now.

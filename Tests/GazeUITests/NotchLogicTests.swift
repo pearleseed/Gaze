@@ -7,6 +7,23 @@ import Testing
 @Suite("Notch Panel Alignment, Companion Motion & Seam Geometry")
 @MainActor
 struct NotchLogicTests {
+	@Test func confirmedUnlockPlaybackCompletes() async throws {
+		let project = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		let url = project.appending(path: "Resources/Art/unlock-native-success-blue.mp4")
+		let playback = NativeUnlockPlayer.Coordinator()
+		var didFinish = false
+		playback.load(url: url, looping: false) { didFinish = true }
+		#expect(!didFinish)
+
+		let clock = ContinuousClock()
+		let deadline = clock.now + .seconds(2)
+		while !didFinish && clock.now < deadline {
+			try await Task.sleep(for: .milliseconds(25))
+		}
+		#expect(didFinish)
+	}
+
 	@Test func hoverZoneCoversTheNotchAndItsTopEdge() {
 		let screen = CGRect(x: 0, y: 0, width: 1512, height: 982)
 		let zone = NotchMetrics.hoverZone(screenFrame: screen, cutoutWidth: 185, notchHeight: 38)

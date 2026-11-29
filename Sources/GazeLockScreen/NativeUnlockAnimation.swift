@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import Combine
 import GazeCore
 import SwiftUI
 
@@ -25,7 +26,7 @@ package enum NativeUnlockAssets {
 		/// beat, so the pose a prompt stops on is not snapped back to neutral when the
 		/// return-to-rest or tick beat arrives.
 		case idle
-		/// The unlock landed. Plays once and holds on the tick.
+		/// The unlock landed. Plays once, ending on the tick.
 		case success
 		/// The face did not get through. Plays once and holds.
 		case failure
@@ -171,6 +172,8 @@ package struct NativeUnlockAnimation: View {
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+	@Environment(NotchCapsuleModel.self) private var capsuleModel: NotchCapsuleModel?
+
 	/// The drawn head overscales itself by this much, so the clip does too — swapping
 	/// one mark for the other should not change how large it reads in the panel.
 	private static let overscale = 1.30
@@ -190,7 +193,9 @@ package struct NativeUnlockAnimation: View {
 		if reduceMotion, let still = clip.stillURL(colour: colour) {
 			NativeUnlockStill(url: still)
 		} else if let url = clip.url(colour: colour) {
-			NativeUnlockPlayer(url: url, looping: clip.isLooping, active: active)
+			NativeUnlockPlayer(
+				url: url, looping: clip.isLooping, active: active,
+				onCompletion: phase == .unlocked ? capsuleModel?.unlockAnimationCompletion?.action : nil)
 				.blendMode(.screen)
 		} else if let still = clip.stillURL(colour: colour) {
 			NativeUnlockStill(url: still)
@@ -204,11 +209,12 @@ package struct NativeUnlockAnimation: View {
 ///
 /// An `NSViewRepresentable` around `AVPlayerLayer` rather than SwiftUI's `VideoPlayer`,
 /// which draws controls on hover — there is nothing here to control.
-private struct NativeUnlockPlayer: NSViewRepresentable {
+struct NativeUnlockPlayer: NSViewRepresentable {
 
 	let url: URL
 	let looping: Bool
 	let active: Bool
+	let onCompletion: (@MainActor @Sendable () -> Void)?
 
 	func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -230,14 +236,14 @@ private struct NativeUnlockPlayer: NSViewRepresentable {
 		view.layer?.addSublayer(layer)
 
 		context.coordinator.layer = layer
-		context.coordinator.load(url: url, looping: looping)
+		context.coordinator.load(url: url, looping: looping, onCompletion: onCompletion)
 		return view
 	}
 
 	func updateNSView(_ nsView: NSView, context: Context) {
 		let coordinator = context.coordinator
 		if coordinator.url != url || coordinator.looping != looping {
-			coordinator.load(url: url, looping: looping)
+			coordinator.load(url: url, looping: looping, onCompletion: onCompletion)
 		}
 		// Paused, never torn down. The panel goes compact between phases, and a rebuild
 		// on every one of those would restart the clip from frame zero each time.
@@ -254,8 +260,9 @@ private struct NativeUnlockPlayer: NSViewRepresentable {
 		var layer: AVPlayerLayer?
 		var url: URL?
 		var looping: Bool?
+		private var completionObserver: AnyCancellable?
 
-		func load(url: URL, looping: Bool) {
+		func load(url: URL, looping: Bool, onCompletion: (@MainActor @Sendable () -> Void)?) {
 			teardown()
 			self.url = url
 			self.looping = looping
@@ -275,8 +282,17 @@ private struct NativeUnlockPlayer: NSViewRepresentable {
 				// Pause on the last frame rather than cutting to black. The success clip
 				// ends on the tick and the failure clip on the mark dismissing itself,
 				// and both endings are the part worth reading.
+				let item = AVPlayerItem(url: url)
 				player.actionAtItemEnd = .pause
-				player.insert(AVPlayerItem(url: url), after: nil)
+				if let onCompletion {
+					player.defaultRate = 1.25
+					completionObserver = NotificationCenter.default.publisher(
+						for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
+						.prefix(1)
+						.receive(on: DispatchQueue.main)
+						.sink { _ in MainActor.assumeIsolated { onCompletion() } }
+				}
+				player.insert(item, after: nil)
 			}
 
 			self.player = player
@@ -285,6 +301,7 @@ private struct NativeUnlockPlayer: NSViewRepresentable {
 		}
 
 		private func teardown() {
+			completionObserver = nil
 			looper?.disableLooping()
 			looper = nil
 			player?.pause()

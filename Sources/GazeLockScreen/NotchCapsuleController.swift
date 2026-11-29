@@ -125,6 +125,7 @@ package final class NotchCapsuleController {
 
 	package func show(phase: NotchCapsuleModel.Phase = .scanning) {
 		dismissalTask?.cancel()
+		model.unlockAnimationCompletion = nil
 		model.phase = phase
 		announce(phase: phase)
 
@@ -244,7 +245,30 @@ package final class NotchCapsuleController {
 		window?.isVisible == true && model.isExpanded && LockScreenSpace.shared.isAvailable
 	}
 
+	package func presentUnlockSuccess() {
+		update(phase: .unlocked)
+		guard window != nil else { return }
+
+		let reduceMotion = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+		guard !reduceMotion, model.usesNativeAnimation,
+			NativeUnlockAssets.Clip.success.url(colour: model.animationColour) != nil
+		else {
+			hide(after: reduceMotion ? NotchAnimation.reducedDuration : NotchAnimation.phaseDuration)
+			return
+		}
+
+		// Bound the lifetime if playback cannot start or finish.
+		hide(after: 1.5)
+		let id = UUID()
+		model.unlockAnimationCompletion = (id, { [weak self] in
+			guard let self, self.model.unlockAnimationCompletion?.id == id,
+				self.model.phase == .unlocked else { return }
+			self.hide()
+		})
+	}
+
 	package func hide(after delay: TimeInterval = 0) {
+		model.unlockAnimationCompletion = nil
 		LookTargetOverlay.shared.hide()
 		dismissalTask?.cancel()
 		guard let window else { return }
@@ -256,6 +280,7 @@ package final class NotchCapsuleController {
 
 			self.expansionTask?.cancel()
 			self.expansionTask = nil
+			self.model.unlockAnimationCompletion = nil
 			self.model.isExpanded = false
 
 			let teardownDelay = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
