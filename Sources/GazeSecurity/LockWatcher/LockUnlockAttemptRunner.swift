@@ -508,7 +508,7 @@ extension LockWatcher {
 				sampleContinuity: sampleContinuity, sampleCapturedAt: sampleCapturedAt, challengeGate: challengeGate) }
 			let proofStillCurrent = { inputMonitor.proofStillCurrent(camera: camera,
 				sampleContinuity: sampleContinuity, sampleCapturedAt: sampleCapturedAt, challengeGate: challengeGate) }
-			guard proofStillCurrent() else {
+			guard lockout.refreshAndMayAttempt(), proofStillCurrent() else {
 				Self.logger.notice("Proof became invalid before password submission: guidance=\(self.capsule.canPresentGuidance) running=\(camera.state == .running) verified=\(challengeGate.isVerified).")
 				capsule.hide()
 				return

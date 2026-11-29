@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gaze Password Fill</title>
+<link rel="stylesheet" href="popup.css">
+<main>
+  <h1>Gaze</h1>
+  <p id="site" aria-live="polite"></p>
+  <label id="accounts" hidden>Account<select id="account"></select></label>
+  <button id="fill" disabled>Scan Face &amp; Fill</button>
+  <p id="status" role="status">Checking this page…</p>
+</main>
+<script type="module" src="popup.mjs"></script>
+</html>

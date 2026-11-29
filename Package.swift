@@ -13,6 +13,7 @@ let package = Package(
 		.library(name: "GazeDesign", targets: ["GazeDesign"]),
 		.library(name: "GazeCamera", targets: ["GazeCamera"]),
 		.library(name: "GazeRecognition", targets: ["GazeRecognition"]),
+		.library(name: "GazePasskeys", targets: ["GazePasskeys"]),
 		.library(name: "GazeLockScreen", targets: ["GazeLockScreen"]),
 		.library(name: "GazeSecurity", targets: ["GazeSecurity"]),
 		.library(name: "GazeUpdates", targets: ["GazeUpdates"]),
@@ -48,6 +49,11 @@ let package = Package(
 			swiftSettings: [.swiftLanguageMode(.v6)]
 		),
 		.target(
+			name: "GazePasskeys",
+			dependencies: ["GazeCore", "GazeCamera", "GazeRecognition"],
+			swiftSettings: [.swiftLanguageMode(.v6)]
+		),
+		.target(
 			name: "GazeLockScreen",
 			dependencies: ["GazeCore", "GazeDesign", "GazeRecognition"],
 			swiftSettings: [.swiftLanguageMode(.v6)]
@@ -73,10 +79,17 @@ let package = Package(
 				"GazeTourKit",
 				"GazeCamera",
 				"GazeRecognition",
+				"GazePasskeys",
 				"GazeLockScreen",
 				"GazeSecurity",
 				"GazeUpdates",
 			],
+			swiftSettings: [.swiftLanguageMode(.v6)]
+		),
+		.testTarget(
+			name: "GazePasskeysTests",
+			dependencies: ["GazePasskeys"],
+			path: "Tests/GazePasskeysTests",
 			swiftSettings: [.swiftLanguageMode(.v6)]
 		),
 		.testTarget(

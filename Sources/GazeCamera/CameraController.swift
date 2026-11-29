@@ -248,6 +248,7 @@ package final class CameraController {
 	private var starting = false
 	private var clearPendingDelivery: (() -> Void)?
 	private var observers: [NSObjectProtocol] = []
+	private let allowExternalDevices: Bool?
 	private let accessScope: CameraSessionGate.Scope
 	private let sessionGate: CameraSessionGate
 
@@ -257,9 +258,11 @@ package final class CameraController {
 	package init(
 		accessScope: CameraSessionGate.Scope = .foreground,
 		allowsBystanders: Bool? = nil,
+		allowExternalDevices: Bool? = nil,
 		analysisMode: CameraAnalysisMode = .full
 	) {
 		self.analysisMode = analysisMode
+		self.allowExternalDevices = allowExternalDevices
 		self.accessScope = accessScope
 		sessionGate = CameraSessionGate(scope: accessScope)
 		capture.analysisMode = analysisMode
@@ -287,7 +290,7 @@ package final class CameraController {
 	/// Resolves the trusted camera and waits briefly if the hardware is still suspended
 	/// (`device.isSuspended == true`) or re-enumerating immediately after macOS Sleep/Wake.
 	private func resolveReadyDevice(pinnedDeviceID: String?, generation: UUID) async throws -> AVCaptureDevice? {
-		let allowExternal = Preferences.shared.allowExternalCamera
+		let allowExternal = allowExternalDevices ?? Preferences.shared.allowExternalCamera
 		let timeout = accessScope == .lockScreen ? Self.lockScreenWakeReadinessTimeout : Self.foregroundWakeReadinessTimeout
 		let waitStarted = ContinuousClock.now
 		let deadline = waitStarted.advanced(by: timeout)

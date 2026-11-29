@@ -24,6 +24,15 @@ package enum BiometricGate {
 		case toggleAppLock = "lock or unlock an app"
 		case changeAppLock = "change App Lock"
 		case approveAdminPrompts = "fill administrator password prompts with your face"
+		case setUpPasskeys = "set up face verification for passkeys"
+		case disablePasskeys = "disable face verification for passkeys"
+		case deletePasskey = "delete a passkey"
+		case saveWebsitePassword = "save a website password"
+		case deleteWebsitePassword = "delete a website password"
+		case configureBrowserFill = "change the browser password connection"
+		case configureVaultFill = "change the vault password shortcut"
+		case saveVaultPassword = "save a vault password"
+		case deleteVaultPassword = "delete a vault password"
 		case approveSudo = "approve sudo in Terminal with your face"
 	}
 

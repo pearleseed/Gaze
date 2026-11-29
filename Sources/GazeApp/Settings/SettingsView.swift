@@ -296,6 +296,7 @@ struct SettingsView: View {
 					// is to fool. `movements` and `attempts` stay as `--settings-pane` aliases.
 					case .security, .movements:
 						SettingsSecurityPane(
+							enrollment: store,
 							settings: settings,
 							cameraGranted: cameraGranted,
 							accessibilityGranted: accessibilityGranted,

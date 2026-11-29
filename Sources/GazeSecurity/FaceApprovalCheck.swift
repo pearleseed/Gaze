@@ -49,7 +49,7 @@ package final class FaceApprovalCheck {
 	/// Whether a check could run now, without starting one.
 	package var isReady: Bool {
 		!busy && store.isEnrolled && !store.isCorrupted && UnlockGuard.embedderBlocker() == nil
-			&& store.pinnedCameraID?.isEmpty == false && lockout.mayAttempt()
+			&& store.pinnedCameraID?.isEmpty == false && lockout.refreshAndMayAttempt()
 			&& !Preferences.shared.isPaused && SpoofDetector.isAvailable
 			&& AutofillConsoleSession.current() != nil
 	}
@@ -66,9 +66,26 @@ package final class FaceApprovalCheck {
 	///   - onApproved: runs once, while the panel still shows the check, after the
 	///     face and nod passed. Return false if acting on it failed; the panel then
 	///     closes without a tick.
-	package func run(subject: String, details: Details? = nil, isStillWanted: @escaping @MainActor () -> Bool,
+	package func run(subject: String, details: Details? = nil, verificationFace: FaceEnrollment? = nil,
+		isStillWanted: @escaping @MainActor () -> Bool,
 		onApproved: @MainActor () async -> Bool) async -> Outcome {
-		guard isReady, let pinnedCamera = store.pinnedCameraID else { return .unavailable }
+		guard isReady, lockout.refreshAndMayAttempt() else { return .unavailable }
+		guard isStillWanted(), !Task.isCancelled else { return .cancelled }
+		let enabled = store.faces.filter(\.isEnabled)
+		let allowed: [FaceEnrollment]
+		let embedder: any FaceEmbedder
+		if let verificationFace {
+			guard enabled.contains(where: { $0.id == verificationFace.id && $0.cameraID == verificationFace.cameraID }),
+				let strict = Embedders.best() as? CoreMLEmbedder, strict.identifier == verificationFace.embedder,
+				(try? CameraDevice.trusted(pinnedID: verificationFace.cameraID)) != nil else { return .unavailable }
+			allowed = [verificationFace]
+			embedder = strict
+		} else {
+			allowed = enabled
+			embedder = store.embedder
+		}
+		let pinnedCamera = verificationFace?.cameraID ?? store.pinnedCameraID
+		guard !allowed.isEmpty, let pinnedCamera else { return .unavailable }
 		let detector = AntiSpoofGate(spoof: SpoofDetector.shared)
 		guard detector.isActive else { return .unavailable }
 		let session = AutofillSessionLease()
@@ -76,8 +93,9 @@ package final class FaceApprovalCheck {
 		busy = true
 		defer { busy = false; session.invalidate() }
 
-		let faceIDs = store.faces.filter(\.isEnabled).map(\.id)
-		let camera = CameraController()
+		let faceIDs = enabled.map(\.id)
+		let camera = CameraController(allowsBystanders: verificationFace == nil ? nil : false,
+			allowExternalDevices: verificationFace == nil ? nil : false)
 		let panel = self.panel ?? NotchCapsuleController(usesLockScreenSpace: false)
 		self.panel = panel
 		var finished = false
@@ -95,7 +113,8 @@ package final class FaceApprovalCheck {
 		var wanted = true
 		func current() -> Bool {
 			guard !dismissed, !Task.isCancelled, session.isValid, !store.isCorrupted, !Preferences.shared.isPaused,
-				store.faces.filter(\.isEnabled).map(\.id) == faceIDs, store.pinnedCameraID == pinnedCamera,
+				store.faces.filter(\.isEnabled).map(\.id) == faceIDs,
+				(verificationFace != nil || store.pinnedCameraID == pinnedCamera),
 				!lockout.isLockedOut else { return false }
 			// Checked twice a second, not per frame: a slow check here starves the camera.
 			if lastWantedCheck.duration(to: .now) > .milliseconds(500) {
@@ -113,7 +132,7 @@ package final class FaceApprovalCheck {
 			return .cancelled
 		}
 
-		let evaluator = UnlockFrameEvaluator(embedder: store.embedder, faces: store.faces.filter(\.isEnabled), antiSpoof: detector)
+		let evaluator = UnlockFrameEvaluator(embedder: embedder, faces: allowed, antiSpoof: detector)
 		// Always a nod: it reads as "yes", and it is the one movement nobody makes by
 		// accident while reading something else on screen.
 		let challenge = LivenessChallenge(action: .nod, allowsLook: false)
@@ -188,7 +207,7 @@ package final class FaceApprovalCheck {
 				gate.completeAction()
 				if !gate.isVerified { challenge.reset(); continue }
 			}
-			guard held, gate.isVerified, current(),
+			guard held, gate.isVerified, lockout.refreshAndMayAttempt(), current(),
 				camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else {
 				Self.logger.notice("Face approval cancelled: the last frame went stale.")
@@ -196,7 +215,7 @@ package final class FaceApprovalCheck {
 			}
 			camera.stop()
 			sheet?.hide()
-			guard await onApproved() else { return .cancelled }
+			guard isStillWanted(), await onApproved() else { return .cancelled }
 			lockout.recordSuccess()
 			finished = true
 			panel.update(phase: .success)

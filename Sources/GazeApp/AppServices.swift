@@ -1,6 +1,7 @@
 import AppKit
 import GazeCore
 import GazeLockScreen
+import GazePasskeys
 import GazeRecognition
 import GazeSecurity
 
@@ -24,6 +25,15 @@ final class AppServices {
 
 	let store: FaceEnrollmentStore = {
 		let store = FaceEnrollmentStore()
+		let passkeys = try? PasskeyStore()
+		store.beforeDeactivatingFaces = { ids in
+			try WebsitePasswordStore(keychain: nil).revokeFaces(ids)
+			try LocalFillStorage(scope: .application).revokeFaces(ids)
+			if let passkeys {
+				try WebsitePasswordStore(keychain: passkeys).revokeFaces(ids)
+				try passkeys.disableFace(associatedWith: ids)
+			}
+		}
 		#if PRODUCT_CAPTURE
 		// Screenshots show a stand-in face, never the owner's photo or name.
 		if ProductCaptureDemo.isOn { store.loadProductCaptureDemoFace() }
@@ -47,6 +57,7 @@ final class AppServices {
 	private var sudoApprovals: SudoApproval?
 	/// One face check for admin prompts, sudo and Shortcuts, so two can never overlap.
 	private var faceApprovals: FaceApprovalCheck?
+	private var vaultFill: VaultPasswordFill?
 	private var appLockMachine: AppLockStateMachine?
 	private var appLockWatcher: AppLockWatcher?
 	private var appLockShield: AppLockShield?
@@ -146,6 +157,14 @@ final class AppServices {
 		}
 	}
 
+	@discardableResult
+	func syncVaultPasswordFill() -> Bool {
+		guard Self.executionPolicy == .normal, let faceApprovals else { return false }
+		let service = vaultFill ?? VaultPasswordFill(check: faceApprovals)
+		vaultFill = service
+		return service.synchronize(enabled: UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey))
+	}
+
 	/// Starts whichever trigger the selected backend needs, stopping the other.
 	///
 	/// Safe to call repeatedly, and it must be — changing the backend in Settings used to
@@ -160,6 +179,7 @@ final class AppServices {
 		let check = faceApprovals ?? FaceApprovalCheck(store: store, lockout: lockout)
 		faceApprovals = check
 		FaceApprovalCenter.check = check
+		_ = syncVaultPasswordFill()
 		if let adminPrompts {
 			adminPrompts.syncTimerState()
 		} else {

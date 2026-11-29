@@ -2,10 +2,12 @@ import AppKit
 import SwiftUI
 import GazeCore
 import GazeDesign
+import GazePasskeys
 import GazeRecognition
 import GazeSecurity
 
 struct SettingsSecurityPane: View {
+	let enrollment: FaceEnrollmentStore
 	@Bindable var settings: Preferences
 	let cameraGranted: Bool
 	let accessibilityGranted: Bool
@@ -19,6 +21,16 @@ struct SettingsSecurityPane: View {
 	var body: some View {
 		movementsSection.settingsDestination("movementsSection", highlightedSection: highlightedSection)
 		securitySection.settingsDestination("securitySection", highlightedSection: highlightedSection)
+		let keychain = try? PasskeyStore()
+		if let keychain {
+			SettingsPasskeysSection(enrollment: enrollment, keychain: keychain)
+		}
+		SettingsWebsitePasswordsSection(enrollment: enrollment, storage: WebsitePasswordStore(keychain: keychain))
+			.settingsDestination("websitePasswordsSection", highlightedSection: highlightedSection)
+		SettingsBrowserConnectionSection()
+			.settingsDestination("browserConnectionSection", highlightedSection: highlightedSection)
+		SettingsVaultPasswordsSection(enrollment: enrollment, accessibilityGranted: accessibilityGranted)
+			.settingsDestination("vaultPasswordsSection", highlightedSection: highlightedSection)
 		permissionsSection.settingsDestination("permissionsSection", highlightedSection: highlightedSection)
 	}
 

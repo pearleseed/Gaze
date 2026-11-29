@@ -1,0 +1,209 @@
+import AppKit
+import GazeCore
+import GazeDesign
+import GazePasskeys
+import GazeRecognition
+import SwiftUI
+
+struct SettingsBrowserConnectionSection: View {
+	@State private var connected: Set<AppFillTargets.Browser> = []
+	@State private var pending = false
+	@State private var message: String?
+
+	var body: some View {
+		SettingsSection(title: "Browser Connection",
+			info: "Connect Gaze, then load its bundled extension from the browser’s Extensions page.") {
+			ForEach(AppFillTargets.Browser.allCases) { browser in
+				SettingRow(title: browser.title, detail: connected.contains(browser)
+					? "Native host registered. Load the extension once in each browser profile."
+					: "Register Gaze for this browser.", symbol: "globe") {
+					Button(connected.contains(browser) ? "Disconnect" : "Connect") { change(browser) }
+						.gazeButton().disabled(pending || BrowserPasswordConnection.extensionFolder == nil)
+				}
+				RowDivider(inset: 0)
+			}
+			Button("Show Browser Extension Folder", systemImage: "folder") {
+				guard let folder = BrowserPasswordConnection.extensionFolder else { return }
+				NSWorkspace.shared.activateFileViewerSelecting([folder])
+			}.gazeButton().disabled(BrowserPasswordConnection.extensionFolder == nil)
+			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+		}
+		.onAppear(perform: reload)
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+	}
+
+	private func reload() {
+		connected = Set(AppFillTargets.Browser.allCases.filter(BrowserPasswordConnection.isRegistered))
+	}
+
+	private func change(_ browser: AppFillTargets.Browser) {
+		pending = true
+		Task {
+			defer { pending = false }
+			guard await BiometricGate.require(.configureBrowserFill) else { return }
+			do {
+				if connected.contains(browser) { try BrowserPasswordConnection.unregister(browser) }
+				else { try BrowserPasswordConnection.register(browser) }
+				message = nil
+				reload()
+			} catch { message = error.localizedDescription }
+		}
+	}
+}
+
+struct SettingsVaultPasswordsSection: View {
+	let enrollment: FaceEnrollmentStore
+	let accessibilityGranted: Bool
+	private let storage = LocalFillStorage(scope: .application)
+	@AppStorage(VaultPasswordFill.enabledKey) private var enabled = false
+	@State private var accounts: [WebsitePasswordStore.Listing] = []
+	@State private var draft: VaultPasswordEditor.Draft?
+	@State private var deletion: WebsitePasswordAccount?
+	@State private var message: String?
+	@State private var pending = false
+
+	private var activeFaces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
+
+	var body: some View {
+		SettingsSection(title: "Desktop Vault Passwords",
+			info: "Choose an empty password field in a supported desktop app. Press \(VaultPasswordFill.shortcut), then verify your face.") {
+			SettingRow(title: "Vault Password Shortcut", detail: accessibilityGranted
+				? "Use \(VaultPasswordFill.shortcut) in 1Password or Bitwarden."
+				: "Allow Gaze in macOS Accessibility before using the shortcut.", symbol: "keyboard") {
+				Toggle("Vault Password Shortcut", isOn: Binding(get: { enabled }, set: setEnabled))
+					.labelsHidden().toggleStyle(.switch).disabled(pending)
+			}
+			ForEach(AppFillTargets.Vault.allCases) { target in
+				RowDivider(inset: 0)
+				vaultRow(target)
+			}
+			RowDivider(inset: 0)
+			SettingRow(title: "Apple Passwords", detail: "Use the macOS authentication prompt to unlock.",
+				symbol: "lock.shield") { EmptyView() }
+			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
+		}
+		.onAppear(perform: reload)
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
+		.sheet(item: $draft) { draft in
+			VaultPasswordEditor(draft: draft, faces: activeFaces) { password, faceID in
+				guard await BiometricGate.require(.saveVaultPassword) else { throw CancellationError() }
+				guard let face = activeFaces.first(where: { $0.id == faceID }) else { throw WebsitePasswordError.faceUnavailable }
+				try storage.save(target: draft.target.rawValue, username: draft.target.title, password: password,
+					face: face, replacing: draft.account)
+				message = nil
+				reload()
+			}
+		}
+		.confirmationDialog("Delete this vault password?", isPresented: Binding(get: { deletion != nil },
+			set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion) { account in
+			Button("Delete Password", role: .destructive) { remove(account) }
+		} message: { account in
+			Text("This removes the copy saved in Gaze for \(account.username).")
+		}
+	}
+
+	private func vaultRow(_ target: AppFillTargets.Vault) -> some View {
+		let item = accounts.first { $0.account.host == target.rawValue }
+		let face = item.flatMap { listing in activeFaces.first(where: { $0.id == listing.account.faceID }) }
+		let detail = item.map { ($0.canFill ? face?.name : nil) ?? "Face needs reassignment" } ?? "No password saved in Gaze."
+		return SettingRow(title: target.title, detail: detail, symbol: "lock") {
+			Button(item == nil ? "Add Password…" : "Edit…") { draft = .init(target: target, account: item?.account) }
+				.gazeButton().disabled(activeFaces.isEmpty || pending)
+			if let item {
+				Button("Delete…", role: .destructive) { deletion = item.account }.gazeButton().disabled(pending)
+			}
+		}
+	}
+
+	private func reload() {
+		do { accounts = try storage.list() }
+		catch { accounts = []; message = error.localizedDescription }
+	}
+
+	private func setEnabled(_ value: Bool) {
+		guard !pending else { return }
+		pending = true
+		Task {
+			defer { pending = false }
+			guard await BiometricGate.require(.configureVaultFill) else { return }
+			enabled = value
+			if AppServices.shared.syncVaultPasswordFill() { message = nil }
+			else {
+				enabled = false
+				message = "Gaze could not register \(VaultPasswordFill.shortcut)."
+			}
+		}
+	}
+
+	private func remove(_ account: WebsitePasswordAccount) {
+		pending = true
+		Task {
+			defer { pending = false }
+			guard await BiometricGate.require(.deleteVaultPassword) else { return }
+			do {
+				try storage.remove(account)
+				message = nil
+				reload()
+			} catch { message = error.localizedDescription; reload() }
+		}
+	}
+}
+
+private struct VaultPasswordEditor: View {
+	struct Draft: Identifiable {
+		var id: String { target.id }
+		let target: AppFillTargets.Vault
+		let account: WebsitePasswordAccount?
+	}
+
+	let draft: Draft
+	let faces: [FaceEnrollment]
+	let save: (String?, UUID) async throws -> Void
+	@Environment(\.dismiss) private var dismiss
+	@State private var faceID: UUID?
+	@State private var password = ""
+	@State private var message: String?
+	@State private var saving = false
+
+	var body: some View {
+		VStack(alignment: .leading, spacing: 13) {
+			Text("\(draft.target.title) Vault Password").font(.title2.weight(.semibold))
+			Text("Gaze stores an encrypted copy of the password you enter on this Mac.").foregroundStyle(.secondary)
+			SecureField(draft.account == nil ? "Vault password" : "Leave blank to keep the saved password", text: $password)
+				.accessibilityLabel("Vault password")
+			Picker("Face", selection: $faceID) {
+				Text("Select a face").tag(nil as UUID?)
+				ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
+			}
+			if let message { Text(message).font(.footnote).foregroundStyle(.red) }
+			Divider()
+			HStack {
+				Spacer()
+				Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
+				Button("Save", action: submit).keyboardShortcut(.defaultAction)
+					.disabled(saving || !faces.contains(where: { $0.id == faceID }) || (draft.account == nil && password.isEmpty))
+			}
+		}
+		.textFieldStyle(.roundedBorder)
+		.padding(22)
+		.frame(width: 440)
+		.onAppear { faceID = faces.first { $0.id == draft.account?.faceID }?.id }
+		.interactiveDismissDisabled(saving)
+	}
+
+	private func submit() {
+		guard !saving, let faceID else { return }
+		saving = true
+		let entered = password.isEmpty ? nil : password
+		Task {
+			defer { saving = false }
+			do {
+				try await save(entered, faceID)
+				password = ""
+				dismiss()
+			} catch is CancellationError { message = "Owner verification was canceled." }
+			catch { message = error.localizedDescription }
+		}
+	}
+}

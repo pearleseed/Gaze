@@ -60,7 +60,7 @@ extension LockWatcher {
 			explainStandDown("Gaze is paused.")
 			return
 		}
-		guard lockout.mayAttempt() else {
+		guard lockout.refreshAndMayAttempt() else {
 			Self.logger.notice("\(trigger, privacy: .public) while locked out; not looking.")
 			explainStandDown("Too many tries. Unlock with your password.")
 			return

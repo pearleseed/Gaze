@@ -136,6 +136,9 @@ BUILT_APP="$DERIVED_DATA/Build/Products/Release/Gaze.app"
 echo "→ Staging bundle"
 ditto --noextattr "$BUILT_APP" "$STAGE"
 rm -f "$STAGE/Contents/Resources/.models.stamp"
+# The pilot needs App ID-specific provisioning for both bundles. The standard
+# local/release signing pipeline ships the existing app without that extension.
+rm -rf "$STAGE/Contents/PlugIns/GazePasskeyProvider.appex"
 if [ "${DIST:-}" = "1" ]; then
 	/usr/libexec/PlistBuddy -c "Set :SUFeedURL https://github.com/pearleseed/Gaze/releases/latest/download/appcast-$GAZE_ARCHS.xml" "$STAGE/Contents/Info.plist"
 fi

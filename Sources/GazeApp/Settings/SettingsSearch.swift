@@ -136,6 +136,30 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			section: "securitySection"
 		),
 		SettingsSearchItem(
+			id: "website-passwords",
+			title: "Website Passwords",
+			subtitle: "Assign a face to a website account for AutoFill",
+			keywords: ["website", "password", "autofill", "face", "browser"],
+			pane: "security",
+			section: "websitePasswordsSection"
+		),
+		SettingsSearchItem(
+			id: "browser-connection",
+			title: "Browser Connection",
+			subtitle: "Connect Google Chrome or Microsoft Edge",
+			keywords: ["chrome", "edge", "extension", "browser", "autofill"],
+			pane: "security",
+			section: "browserConnectionSection"
+		),
+		SettingsSearchItem(
+			id: "desktop-vault-passwords",
+			title: "Desktop Vault Passwords",
+			subtitle: "Assign faces to 1Password and Bitwarden",
+			keywords: ["vault", "1password", "bitwarden", "apple passwords", "password", "shortcut"],
+			pane: "security",
+			section: "vaultPasswordsSection"
+		),
+		SettingsSearchItem(
 			id: "sudo",
 			title: "Approve sudo",
 			subtitle: "Run sudo in Terminal with your face and a nod",

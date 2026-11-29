@@ -13,6 +13,9 @@
 		A4E8B10C2D3F4A5B6C7D8E05 /* GazeApp in Frameworks */ = {isa = PBXBuildFile; productRef = A4E8B10C2D3F4A5B6C7D8E03 /* GazeApp */; };
 		A4E8B10C2D3F4A5B6C7D8E06 /* GazeCore in Frameworks */ = {isa = PBXBuildFile; productRef = A4E8B10C2D3F4A5B6C7D8E04 /* GazeCore */; };
 		EDA2408632156DF22890466D /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 70E0794F31F85796DF213205 /* AppIcon.icon */; };
+		7E1700000000000000000001 /* GazePasskeyProvider.appex in Embed Extensions */ = {isa = PBXBuildFile; fileRef = 7E1700000000000000000003 /* GazePasskeyProvider.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		7E1700000000000000000002 /* GazePasskeys in Frameworks */ = {isa = PBXBuildFile; productRef = 7E170000000000000000000D /* GazePasskeys */; };
+		7E1800000000000000000001 /* BrowserExtension in Resources */ = {isa = PBXBuildFile; fileRef = 7E1800000000000000000002 /* BrowserExtension */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -23,6 +26,13 @@
 			remoteGlobalIDString = 39EBE09CFB67E788A7E6D1F5;
 			remoteInfo = GazeFinder;
 		};
+		7E170000000000000000000C /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = B74C2E413A5C9EBF6B4C1C09 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7E170000000000000000000A;
+			remoteInfo = GazePasskeyProvider;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -32,6 +42,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 13;
 			files = (
+				7E1700000000000000000001 /* GazePasskeyProvider.appex in Embed Extensions */,
 				2EB52301344836E134C1A4A4 /* GazeFinder.appex in Embed Extensions */,
 			);
 			name = "Embed Extensions";
@@ -51,7 +62,18 @@
 		AA80409135E8752736AEE6B8 /* Credits */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Credits; sourceTree = "<group>"; };
 		CD1A7C18C3575A472737DFCC /* Gaze.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Gaze.xcconfig; sourceTree = "<group>"; };
 		E503802AD35FA7761EB311F5 /* Shared.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Shared.xcconfig; sourceTree = "<group>"; };
+		7E1700000000000000000003 /* GazePasskeyProvider.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = GazePasskeyProvider.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7E1700000000000000000004 /* GazePasskeyProvider.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = GazePasskeyProvider.xcconfig; sourceTree = "<group>"; };
+		7E1800000000000000000002 /* BrowserExtension */ = {isa = PBXFileReference; lastKnownFileType = folder; path = BrowserExtension; sourceTree = SOURCE_ROOT; };
 /* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
+		7E1700000000000000000006 /* Passkey extension build file exceptions */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (Info.plist, GazePasskeyProvider.entitlements, );
+			target = 7E170000000000000000000A /* GazePasskeyProvider */;
+		};
+/* End PBXFileSystemSynchronizedBuildFileExceptionSet section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
 		7966C4B8410B91E660D7096E /* FinderExtension */ = {
@@ -62,6 +84,12 @@
 		A4E8B10C2D3F4A5B6C7D8E01 /* GazeEntry */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = GazeEntry;
+			sourceTree = "<group>";
+		};
+		7E1700000000000000000005 /* PasskeyExtension */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (7E1700000000000000000006 /* Passkey extension build file exceptions */, );
+			path = PasskeyExtension;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -81,6 +109,12 @@
 			files = (
 				A4E8B10C2D3F4A5B6C7D8E06 /* GazeCore in Frameworks */,
 			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7E1700000000000000000008 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (7E1700000000000000000002 /* GazePasskeys in Frameworks */, );
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXFrameworksBuildPhase section */
@@ -114,6 +148,7 @@
 			children = (
 				A4E8B10C2D3F4A5B6C7D8E01 /* GazeEntry */,
 				7966C4B8410B91E660D7096E /* FinderExtension */,
+				7E1700000000000000000005 /* PasskeyExtension */,
 				6BB2B1E1B8A267DCC74B636A /* PAM/pam_gaze.c */,
 			);
 			path = Sources;
@@ -124,6 +159,7 @@
 			children = (
 				E503802AD35FA7761EB311F5 /* Shared.xcconfig */,
 				CD1A7C18C3575A472737DFCC /* Gaze.xcconfig */,
+				7E1700000000000000000004 /* GazePasskeyProvider.xcconfig */,
 				89E6E3A3E130D5EBF828BFC6 /* GazeFinder.xcconfig */,
 			);
 			path = Xcode;
@@ -133,6 +169,7 @@
 			isa = PBXGroup;
 			children = (
 				70A2E7DED1AE88121ACD1E8A /* Gaze.app */,
+				7E1700000000000000000003 /* GazePasskeyProvider.appex */,
 				65E8591BF693080F91DB0033 /* GazeFinder.appex */,
 			);
 			name = Products;
@@ -155,6 +192,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				7E170000000000000000000B /* PBXTargetDependency */,
 				1269C44D2261C33913F9EB44 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
@@ -191,6 +229,24 @@
 			productReference = 65E8591BF693080F91DB0033 /* GazeFinder.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		7E170000000000000000000A /* GazePasskeyProvider */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7E1700000000000000000010 /* Build configuration list for PBXNativeTarget "GazePasskeyProvider" */;
+			buildPhases = (
+				7E1700000000000000000009 /* Set Passkey Extension Version */,
+				7E1700000000000000000007 /* Sources */,
+				7E1700000000000000000008 /* Frameworks */,
+				7E1700000000000000000011 /* Stage Passkey Models */,
+			);
+			buildRules = ();
+			dependencies = ();
+			fileSystemSynchronizedGroups = (7E1700000000000000000005 /* PasskeyExtension */, );
+			name = GazePasskeyProvider;
+			packageProductDependencies = (7E170000000000000000000D /* GazePasskeys */, );
+			productName = GazePasskeyProvider;
+			productReference = 7E1700000000000000000003 /* GazePasskeyProvider.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -217,6 +273,7 @@
 			projectRoot = "";
 			targets = (
 				00D200CBF2884CACEA95D8E6 /* Gaze */,
+				7E170000000000000000000A /* GazePasskeyProvider */,
 				39EBE09CFB67E788A7E6D1F5 /* GazeFinder */,
 			);
 		};
@@ -230,6 +287,7 @@
 				EDA2408632156DF22890466D /* AppIcon.icon in Resources */,
 				52B523485FE654DF6BDD483E /* Art in Resources */,
 				4808468069354B9E3F2750EC /* Credits in Resources */,
+				7E1800000000000000000001 /* BrowserExtension in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -290,6 +348,28 @@
 			shellPath = /bin/bash;
 			shellScript = "bash \"$SRCROOT/Tools/Scripts/xcode-bundle-resources.sh\" models\n";
 		};
+		7E1700000000000000000009 /* Set Passkey Extension Version */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			inputPaths = ("$(SRCROOT)/Sources/PasskeyExtension/Info.plist", "$(SRCROOT)/Resources/Info.plist", );
+			name = "Set Passkey Extension Version";
+			outputPaths = ("$(DERIVED_FILE_DIR)/PasskeyProvider-Info.plist", );
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "bash \"$SRCROOT/Tools/Scripts/xcode-bundle-resources.sh\" passkey-info\n";
+		};
+		7E1700000000000000000011 /* Stage Passkey Models */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = ();
+			name = "Stage Passkey Models";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "bash \"$SRCROOT/Tools/Scripts/xcode-bundle-resources.sh\" passkey-models\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -307,6 +387,12 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		7E1700000000000000000007 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = ();
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -314,6 +400,11 @@
 			isa = PBXTargetDependency;
 			target = 39EBE09CFB67E788A7E6D1F5 /* GazeFinder */;
 			targetProxy = C1E56D76D4C811C7C6308EA4 /* PBXContainerItemProxy */;
+		};
+		7E170000000000000000000B /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7E170000000000000000000A /* GazePasskeyProvider */;
+			targetProxy = 7E170000000000000000000C /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -442,6 +533,18 @@
 			};
 			name = Release;
 		};
+		7E170000000000000000000E /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7E1700000000000000000004 /* GazePasskeyProvider.xcconfig */;
+			buildSettings = {DEAD_CODE_STRIPPING = YES; };
+			name = Debug;
+		};
+		7E170000000000000000000F /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 7E1700000000000000000004 /* GazePasskeyProvider.xcconfig */;
+			buildSettings = {DEAD_CODE_STRIPPING = YES; };
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -472,6 +575,12 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
 		};
+		7E1700000000000000000010 /* Build configuration list for PBXNativeTarget "GazePasskeyProvider" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (7E170000000000000000000E /* Debug */, 7E170000000000000000000F /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
 /* End XCConfigurationList section */
 
 /* Begin XCLocalSwiftPackageReference section */
@@ -491,6 +600,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = A4E8B10C2D3F4A5B6C7D8E02 /* XCLocalSwiftPackageReference "." */;
 			productName = GazeCore;
+		};
+		7E170000000000000000000D /* GazePasskeys */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = A4E8B10C2D3F4A5B6C7D8E02 /* XCLocalSwiftPackageReference "." */;
+			productName = GazePasskeys;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

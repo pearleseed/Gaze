@@ -141,6 +141,24 @@ struct EnrollmentStorageTests {
 		return Faceprint(values: values, source: source)
 	}
 
+	@Test func disablingAndRemovingFacesRevokeDependentAuthorizationFirst() throws {
+		let face = makeRecord()
+		let vault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode([face]))
+		let (store, cleanup) = makeIsolatedStore(vault: vault)
+		defer { cleanup() }
+		var requests: [Set<UUID>?] = []
+		store.beforeDeactivatingFaces = { ids in
+			requests.append(ids)
+			throw InMemoryEnrollmentVault.SimulatedFailure()
+		}
+		store.setEnabled(face.id, false)
+		store.remove(face.id)
+		#expect(throws: InMemoryEnrollmentVault.SimulatedFailure.self) { try store.removeAll() }
+		#expect(requests == [[face.id], [face.id], nil])
+		#expect(store.faces.count == 1 && store.faces[0].isEnabled)
+		#expect(vault.storeCount == 0 && vault.plaintext != nil)
+	}
+
 	@Test func startupShapesAndSingleReadMigration() throws {
 		// Absent enrollment: empty faces, no corruption, exactly one vault read.
 		let absentVault = InMemoryEnrollmentVault()

@@ -1,5 +1,6 @@
 import Foundation
 import GazeCore
+import GazeRecognition
 import GazeSecurity
 import Testing
 

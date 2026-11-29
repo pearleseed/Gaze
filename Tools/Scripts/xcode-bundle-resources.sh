@@ -4,8 +4,13 @@ set -euo pipefail
 . "$SRCROOT/Tools/Scripts/BundleResources.sh"
 
 case "$1" in
-	models)
+	models|passkey-models)
 		resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
+		if [ "$1" = "passkey-models" ] && [ "${GAZE_ENABLE_PASSKEYS:-NO}" != YES ]; then
+			rm -rf "$resources/FaceEmbedding.mlmodelc" "$resources/IrisLandmarks.mlmodelc" "$resources/Spoof.mlmodelc"
+			rm -f "$resources/.models.stamp"
+			exit 0
+		fi
 		mkdir -p "$DERIVED_FILE_DIR" "$resources"
 		local_models=""
 		if [ "${DIST:-0}" != 1 ] && { [ "${CONFIGURATION:-}" = Debug ] || [ "${GAZE_USE_LOCAL_MODELS:-0}" = 1 ]; }; then
@@ -48,10 +53,14 @@ case "$1" in
 			codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" "$output"
 		fi
 		;;
-	finder)
+	finder|passkey-info)
 		mkdir -p "$(dirname "$SCRIPT_OUTPUT_FILE_0")"
 		cp "$SCRIPT_INPUT_FILE_0" "$SCRIPT_OUTPUT_FILE_0"
 		stamp_gaze_bundle_version "$SCRIPT_INPUT_FILE_1" "$SCRIPT_OUTPUT_FILE_0"
+		if [ "$1" = "passkey-info" ] && [ "${GAZE_ENABLE_PASSKEYS:-NO}" != YES ]; then
+			/usr/libexec/PlistBuddy -c 'Set :NSExtension:NSExtensionAttributes:ASCredentialProviderExtensionCapabilities:ProvidesPasskeys false' \
+				-c 'Set :NSExtension:NSExtensionAttributes:ASCredentialProviderExtensionCapabilities:ProvidesPasswords false' "$SCRIPT_OUTPUT_FILE_0"
+		fi
 		;;
 	*) exit 2 ;;
 esac

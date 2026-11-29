@@ -77,6 +77,8 @@ open build/Gaze.app
 ```
 
 - **Xcode development:** Open `Gaze.xcodeproj` and select the **Gaze** scheme.
+- **Gaze Passkeys pilot:** See [Passkeys setup and testing](docs/passkeys-implementation-vi.md) for signing and Safari verification.
+- **Password Fill:** See [website and desktop password fill](docs/password-fill-implementation-vi.md) for setup, compatibility, and verification status.
 - **Unit tests (Swift Testing):** Run `swift test` or `./Tests/run.sh --unit`.
 - **Full local verification:** Run `./Tests/run.sh` (unit tests + release/product-boundary checks) or `./Tests/run.sh --all` (includes desktop integration harnesses).
 - **Local models, signing & DMG releases:** See [Tools/README.md](Tools/README.md) and [Tests/README.md](Tests/README.md). Source archives omit proprietary/research model weights; see [NOTICE.md](NOTICE.md).

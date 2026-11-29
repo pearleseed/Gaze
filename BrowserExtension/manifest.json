@@ -1,0 +1,16 @@
+{
+  "manifest_version": 3,
+  "name": "Gaze Password Fill",
+  "version": "0.1.0",
+  "minimum_chrome_version": "106",
+  "description": "Fill a website password after confirming your face in Gaze.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqtaM9zxdGmZsEaRc6ntS2Jmkg2QOLw1yhKMf1ORF8IPgbkPR18sj1Rxo/1UnIyxk/WFOepTWiSHAUXgNUiO1G/URP7c9URlgaaT6+XcISLuIRJXfmAHhXw1edog3JUzEV+VgkdFOUAn2ZMPFR4EX0ddZMAMWsifhKUmSfboO9cuspMActu9sqTmdFXgVi1n4hyvvWYB3/S4Q5DmOQTSk26YHSMnWlcy4uSGF0PyP4UlndDvkApBgKHbURNoCJDfMU/KfSwh24Y8rXUA3kkQ6K/ACzC5BUeyqfxqrZe4t2nos03kKZ/mEzv9jjOLUuXgdC6bzDjkRU24t7eXCC9n9OwIDAQAB",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging"
+  ],
+  "action": {
+    "default_popup": "popup.html"
+  }
+}

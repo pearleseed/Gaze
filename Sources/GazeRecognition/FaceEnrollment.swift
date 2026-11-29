@@ -135,6 +135,8 @@ package final class FaceEnrollmentStore {
 		didSet { cachedMatcher = nil }
 	}
 	@ObservationIgnored private var cachedMatcher: FaceTemplateMatcher?
+	// A dependent credential store can revoke authorization before the source face changes.
+	@ObservationIgnored package var beforeDeactivatingFaces: ((Set<UUID>?) throws -> Void)?
 
 	#if PRODUCT_CAPTURE
 	/// Capture tool only: shows one enrolled face without touching the vault or the
@@ -372,8 +374,11 @@ package final class FaceEnrollmentStore {
 		guard let index = faces.firstIndex(where: { $0.id == id }) else { return }
 		guard faces[index].isEnabled != enabled else { return }
 		let previous = faces[index].isEnabled
-		faces[index].isEnabled = enabled
-		do { try persist() } catch { faces[index].isEnabled = previous }
+		do {
+			if !enabled { try beforeDeactivatingFaces?([id]) }
+			faces[index].isEnabled = enabled
+			try persist()
+		} catch { faces[index].isEnabled = previous }
 	}
 
 	/// Learns a print from a confirmed unlock, so matching improves with use.
@@ -415,8 +420,9 @@ package final class FaceEnrollmentStore {
 
 	package func remove(_ id: UUID) {
 		let previous = faces
-		faces.removeAll { $0.id == id }
 		do {
+			try beforeDeactivatingFaces?([id])
+			faces.removeAll { $0.id == id }
 			try persist()
 			// The picture and any avatar preset go with the face. Leaving them behind
 			// orphaned files in Application Support for every face ever deleted.
@@ -428,6 +434,7 @@ package final class FaceEnrollmentStore {
 	}
 
 	package func removeAll() throws {
+		try beforeDeactivatingFaces?(nil)
 		try removeVault(Self.account)
 		for face in faces {
 			removeAvatarFiles(for: face.id)

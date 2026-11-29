@@ -14,7 +14,8 @@ struct SettingsSearchTests {
 		#expect(all.allSatisfy { panes.contains($0.pane) }, "every destination is a real SettingsPane raw value")
 		#expect(Set(all.map(\.pane)) == panes, "every pane is reachable from search")
 		let sections: Set<String> = [
-			"hero", "unlockSection", "movementsSection", "permissionsSection", "securitySection",
+			"hero", "unlockSection", "movementsSection", "permissionsSection", "securitySection", "websitePasswordsSection",
+			"browserConnectionSection", "vaultPasswordsSection",
 			"behaviourSection", "onboardingSection", "updatesSection",
 			"appearanceSection", "NotchSettingsSection", "creditsSection", "aboutSection",
 			"appLockSection", "appLockListSection", "appLockOptionsSection", "unlockAttemptsSection",
@@ -31,6 +32,12 @@ struct SettingsSearchTests {
 
 	@Test func requiredTopicQueriesAndEnrolmentDestination() throws {
 		#expect(ids(SettingsSearchItem.results(for: "password")).contains("password"))
+		let website = try #require(SettingsSearchItem.results(for: "website password").first(where: { $0.id == "website-passwords" }))
+		#expect(website.pane == "security" && website.section == "websitePasswordsSection")
+		let browser = try #require(SettingsSearchItem.results(for: "chrome").first)
+		#expect(browser.pane == "security" && browser.section == "browserConnectionSection")
+		let vault = try #require(SettingsSearchItem.results(for: "bitwarden").first)
+		#expect(vault.pane == "security" && vault.section == "vaultPasswordsSection")
 		#expect(ids(SettingsSearchItem.results(for: "camera")).contains("camera-permission"))
 		#expect(ids(SettingsSearchItem.results(for: "walk away")).contains("walk-away"))
 		#expect(ids(SettingsSearchItem.results(for: "theme")).contains("appearance"))

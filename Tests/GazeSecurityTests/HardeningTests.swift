@@ -243,6 +243,28 @@ struct HardeningTests {
 		#expect(dropped.isLockedOut)
 	}
 
+	@Test func frameLoopChecksDoNotReadTheLockoutStore() {
+		var reads = 0
+		let manager = LockoutManager(load: { reads += 1; return nil }, save: { _ in })
+		let initialReads = reads
+		for _ in 0..<100 { #expect(manager.mayAttempt()) }
+		#expect(reads == initialReads)
+	}
+
+	@Test func independentLockoutManagersKeepTheCurrentFailureCount() {
+		var stored: LockoutManager.State?
+		let app = LockoutManager(load: { stored }, save: { stored = $0 })
+		let browser = LockoutManager(load: { stored }, save: { stored = $0 })
+		for _ in 0..<(LockoutManager.maxAttempts - 1) { browser.recordFailure() }
+		app.recordFailure()
+		#expect(stored?.consecutiveFailures == LockoutManager.maxAttempts)
+		#expect(!browser.refreshAndMayAttempt())
+		browser.recordSuccess()
+		#expect(stored?.consecutiveFailures == LockoutManager.maxAttempts)
+		app.clearAfterPasswordAuth()
+		#expect(browser.refreshAndMayAttempt())
+	}
+
 	@Test func frameLeaseFrameGateAndMatchHold() {
 		let start = ContinuousClock.now
 		var lease = CameraFrameLease()
