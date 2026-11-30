@@ -212,7 +212,7 @@ package final class CameraController {
 	private static let logger = Logger(subsystem: AppIdentity.loggerSubsystem, category: "Camera")
 	/// Maximum time to wait for a camera device that is still suspended (`isSuspended == true`)
 	/// or re-enumerating right after macOS wakes from Sleep. Zero delay when already awake.
-	private static let lockScreenWakeReadinessTimeout: Duration = .milliseconds(2500)
+	private static let lockScreenWakeReadinessTimeout: Duration = .seconds(3)
 	private static let foregroundWakeReadinessTimeout: Duration = .milliseconds(1000)
 
 	package let analysisMode: CameraAnalysisMode
@@ -296,47 +296,71 @@ package final class CameraController {
 		let deadline = waitStarted.advanced(by: timeout)
 		var loggedSuspended = false
 		var loggedMissing = false
-		var lastError: Error?
 
-		while true {
-			guard !Task.isCancelled, lease.generation == generation, sessionGate.isValid else { return nil }
+		while !Task.isCancelled, lease.generation == generation, sessionGate.isValid {
+			let device: AVCaptureDevice
 			do {
-				let device = try CameraDevice.trusted(pinnedID: pinnedDeviceID, allowExternal: allowExternal)
-				if !device.isSuspended {
-					if loggedSuspended || loggedMissing {
-						let elapsed = waitStarted.duration(to: .now).components
-						let ms = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
-						Self.logger.notice("Camera device became ready after \(ms)ms.")
-					}
-					return device
+				device = try CameraDevice.trusted(pinnedID: pinnedDeviceID, allowExternal: allowExternal)
+				guard device.isConnected else {
+					throw CameraDevice.TrustFailure.deviceChanged(expected: device.uniqueID, found: "none")
 				}
-				if !loggedSuspended {
-					loggedSuspended = true
-					Self.logger.notice("Camera device is suspended after sleep; waiting for hardware wake.")
-				}
-				if ContinuousClock.now >= deadline {
-					Self.logger.error("Camera device remained suspended past wake readiness timeout.")
-					throw NSError(
-						domain: AppIdentity.bundleIdentifier, code: 3,
-						userInfo: [NSLocalizedDescriptionKey: "The camera is still waking from sleep."])
-				}
-				do { try await Task.sleep(for: .milliseconds(50)) }
-				catch { return nil }
 			} catch {
-				lastError = error
-				// Only retry device discovery during lock-screen wake (e.g. USB webcam
-				// re-enumerating after Sleep); foreground setup/test fails immediately.
-				guard accessScope == .lockScreen, ContinuousClock.now < deadline else {
-					throw lastError ?? error
-				}
+				// Rediscover only while the camera is missing (e.g. a USB device reconnecting).
+				guard accessScope == .lockScreen, .now < deadline else { throw error }
 				if !loggedMissing {
 					loggedMissing = true
 					Self.logger.notice("Camera device temporarily unavailable after wake; retrying briefly.")
 				}
 				do { try await Task.sleep(for: .milliseconds(100)) }
 				catch { return nil }
+				continue
 			}
+			if device.isSuspended {
+				if !loggedSuspended {
+					loggedSuspended = true
+					Self.logger.notice("Camera device is suspended after sleep; waiting for hardware wake.")
+				}
+				await Self.waitForDeviceChange(device, until: deadline)
+				guard !Task.isCancelled, lease.generation == generation, sessionGate.isValid else { return nil }
+				if !device.isConnected, accessScope == .lockScreen, .now < deadline { continue }
+				guard device.isConnected else { throw CameraDevice.TrustFailure.deviceChanged(expected: device.uniqueID, found: "none") }
+				if device.isSuspended {
+					if .now < deadline { continue }
+					Self.logger.error("Camera device remained suspended past wake readiness timeout.")
+					throw NSError(domain: AppIdentity.bundleIdentifier, code: 3,
+						userInfo: [NSLocalizedDescriptionKey: "The camera is still waking from sleep."])
+				}
+			}
+			if loggedSuspended || loggedMissing {
+				let elapsed = waitStarted.duration(to: .now).components
+				let ms = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
+				Self.logger.notice("Camera device became ready after \(ms)ms.")
+			}
+			return device
 		}
+		return nil
+	}
+
+	private static func waitForDeviceChange(_ device: AVCaptureDevice, until deadline: ContinuousClock.Instant) async {
+		let (events, signal) = AsyncStream<Void>.makeStream()
+		let resume = device.observe(\.isSuspended, options: [.initial, .new]) { @Sendable _, change in
+			if change.newValue == false { signal.finish() }
+		}
+		let disconnect = device.observe(\.isConnected, options: [.initial, .new]) { @Sendable _, change in
+			if change.newValue == false { signal.finish() }
+		}
+		let timeout = Task {
+			do { try await ContinuousClock().sleep(until: deadline) }
+			catch { return }
+			signal.finish()
+		}
+		defer {
+			resume.invalidate()
+			disconnect.invalidate()
+			timeout.cancel()
+		}
+		var event = events.makeAsyncIterator()
+		_ = await event.next()
 	}
 
 	package func start(pinnedDeviceID: String? = nil) async {

@@ -5,6 +5,8 @@ import GazeCamera
 import GazeCore
 import GazeLockScreen
 import GazeRecognition
+import IOKit
+import IOKit.pwr_mgt
 import os
 
 extension LockWatcher {
@@ -78,18 +80,27 @@ extension LockWatcher {
 
 	// MARK: - Attempt
 
-	internal func attemptUnlock(inputSnapshot: LockScreenInputSnapshot, identifier: UUID,
+	internal func attemptUnlock(inputBaseline: LockAttemptInputMonitor.Baseline, identifier: UUID,
 		prestarted: (camera: CameraController, started: Task<Void, Never>)? = nil) async {
 		// Whatever ends the scan — an unlock, a rejection, the lockout, a camera that
 		// died — the edge light goes out with it.
 		SceneBrightness.reset()
-		defer { LockScreenLight.shared.hide() }
+		defer { if attemptID == identifier { LockScreenLight.shared.hide() } }
 		let telemetry = LockAttemptTelemetry(watcher: self, identifier: identifier)
 		guard let session = await prepareAttemptSession(
-			inputSnapshot: inputSnapshot, identifier: identifier, telemetry: telemetry, prestarted: prestarted)
+			inputBaseline: inputBaseline, identifier: identifier, telemetry: telemetry, prestarted: prestarted)
 		else { return }
 		let camera = session.camera
 		defer { camera.stop() }
+		// Keep the screen awake during a scan and its movement challenge. Camera
+		// and model startup do not hold this assertion while they wait.
+		var displayAssertion = IOPMAssertionID(0)
+		let holdsDisplay = IOPMAssertionCreateWithName(
+			kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
+			IOPMAssertionLevel(kIOPMAssertionLevelOn),
+			"Gaze is checking for your face" as CFString,
+			&displayAssertion) == kIOReturnSuccess
+		defer { if holdsDisplay { IOPMAssertionRelease(displayAssertion) } }
 		let cameraRequestedAt = session.requestedAt
 		let inputMonitor = session.inputMonitor
 		let evaluator = session.evaluator
@@ -202,7 +213,7 @@ extension LockWatcher {
 		// lockout takes over.
 		let attemptDeadline = ContinuousClock.now.advanced(by: .seconds(60))
 		var previousPoll = ContinuousClock.now
-		while inputMonitor.requestIsCurrent(), ContinuousClock.now < attemptDeadline {
+		while !Task.isCancelled, ContinuousClock.now < attemptDeadline {
 			let tick = telemetry.beginTick()
 			defer { telemetry.endTick(start: tick.start, gapMs: tick.gapMs, frameID: camera.frameID) }
 			let delay = RecognitionScanPacing.delay(since: previousPoll, now: .now)
@@ -211,8 +222,12 @@ extension LockWatcher {
 				catch { return }
 			}
 			previousPoll = .now
-			guard inputMonitor.requestIsCurrent(), camera.state == .running,
-				camera.boundDeviceID == inputMonitor.context.pinnedCamera else { return }
+			guard inputMonitor.requestIsCurrent() else { return }
+			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
+				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
+				cameraFailed = true
+				return
+			}
 			switch freshFrames.observe(id: camera.frameID, capturedAt: camera.lastFrameCapturedAt, now: .now) {
 			case .stalled:
 				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
@@ -341,8 +356,12 @@ extension LockWatcher {
 			// above is still correct after the swap.
 			if let matchedSample { sample = matchedSample }
 			telemetry.recordInferenceDuration(since: inferenceStarted)
-			guard inputMonitor.requestIsCurrent(), camera.state == .running,
-				camera.boundDeviceID == inputMonitor.context.pinnedCamera else { return }
+			guard inputMonitor.requestIsCurrent() else { return }
+			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
+				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
+				cameraFailed = true
+				return
+			}
 			let evaluatedAt = ContinuousClock.now
 			let age = sampleCapturedAt.duration(to: evaluatedAt)
 			let continuityIntact = camera.evidenceContinuity.permits(sampleContinuity, at: evaluatedAt)

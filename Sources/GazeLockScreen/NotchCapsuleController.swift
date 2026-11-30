@@ -216,6 +216,8 @@ package final class NotchCapsuleController {
 		switch phase {
 		case .locked:
 			text = nil
+		case .preparingCamera:
+			text = NotchCapsuleModel.Phase.preparingCameraCaption
 		case .scanning:
 			text = "Looking for your face"
 		case .notRecognised:

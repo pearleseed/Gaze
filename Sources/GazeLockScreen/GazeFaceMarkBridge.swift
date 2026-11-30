@@ -4,7 +4,7 @@ import SwiftUI
 extension GazeFaceMotion {
 	package init(phase: NotchCapsuleModel.Phase) {
 		switch phase {
-		case .locked, .unlocked, .pending: self = .resting
+		case .locked, .preparingCamera, .unlocked, .pending: self = .resting
 		case .scanning: self = .scanning
 		case .success: self = .accepted
 		case .notRecognised, .spoofRejected, .unavailable: self = .rejected

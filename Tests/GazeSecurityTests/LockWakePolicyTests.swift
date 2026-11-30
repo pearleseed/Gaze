@@ -149,6 +149,24 @@ struct LockWakePolicyTests {
 		))
 	}
 
+	@Test func cameraRetryFitsWithinTheOriginalStartupWindow() {
+		let start = ContinuousClock.now
+		let deadline = start.advanced(by: .milliseconds(3500))
+		#expect(LockWakePolicy.cameraRetryDelay(after: 1, startupDeadline: deadline,
+			now: start.advanced(by: .milliseconds(500))) == .milliseconds(500))
+		#expect(LockWakePolicy.cameraRetryDelay(after: 1, startupDeadline: deadline,
+			now: start.advanced(by: .milliseconds(3000))) == nil)
+		#expect(LockWakePolicy.cameraRetryDelay(after: 2, startupDeadline: deadline,
+			now: start.advanced(by: .milliseconds(2700))) == nil)
+	}
+
+	@Test func aStreamThatAlreadyDeliveredFramesStillGetsBoundedRecovery() {
+		let now = ContinuousClock.now
+		#expect(LockWakePolicy.cameraRetryDelay(after: 1, startupDeadline: nil, now: now) == .milliseconds(500))
+		#expect(LockWakePolicy.cameraRetryDelay(after: 2, startupDeadline: nil, now: now) == .seconds(1))
+		#expect(LockWakePolicy.cameraRetryDelay(after: 3, startupDeadline: nil, now: now) == nil)
+	}
+
 	@Test func wakeProbeScheduleIsBounded() {
 		#expect(!LockWakePolicy.wakeProbeIntervals.isEmpty)
 		var total = Duration.zero

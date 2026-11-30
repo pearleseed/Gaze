@@ -15,6 +15,7 @@ package final class NotchCapsuleModel {
 	package enum Phase: Equatable, Sendable {
 		/// Screen is locked, nobody in frame. A padlock, no camera activity implied.
 		case locked
+		case preparingCamera
 		case scanning
 		case notRecognised
 		/// Gaze couldn't check at all: a camera that stopped, a missing model, a lockout,
@@ -68,6 +69,8 @@ package final class NotchCapsuleModel {
 		/// padlock is the only thing left to say.
 		package var isCompact: Bool { self == .locked || self == .unlocked }
 
+		package static let preparingCameraCaption = "Preparing camera"
+
 		/// The words shown beneath the mark while waiting for macOS to confirm the unlock.
 		package static let pendingCaption = "Waiting for macOS"
 		/// Neutral waiting symbol: an hourglass, never a tick or an opening padlock.
@@ -101,6 +104,7 @@ package final class NotchCapsuleModel {
 		/// carry no caption.
 		package var captionText: String? {
 			if let prompt = challengePrompt { return prompt }
+			if case .preparingCamera = self { return Self.preparingCameraCaption }
 			if case .pending = self { return Self.pendingCaption }
 			if case .notRecognised = self { return Self.notRecognisedCaption }
 			if case .spoofRejected = self { return Self.spoofRejectedCaption }
@@ -111,6 +115,7 @@ package final class NotchCapsuleModel {
 		/// The symbol beside the caption, if the phase carries one.
 		package var captionSymbol: String? {
 			if case .challenge(_, let symbol, _, _, _, _) = self { return symbol }
+			if case .preparingCamera = self { return "camera" }
 			if case .pending = self { return Self.pendingSymbol }
 			if case .notRecognised = self { return Self.notRecognisedSymbol }
 			if case .spoofRejected = self { return Self.spoofRejectedSymbol }
@@ -159,6 +164,7 @@ package final class NotchCapsuleModel {
 		package var markAccessibilityLabel: String {
 			switch self {
 			case .challenge(let prompt, _, _, _, _, _): prompt
+			case .preparingCamera: Self.preparingCameraCaption
 			case .scanning: "Looking for your face"
 			case .pending: "Waiting for macOS"
 			case .success: "Face verified"

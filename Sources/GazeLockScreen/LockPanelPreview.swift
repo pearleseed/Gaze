@@ -1,4 +1,5 @@
 import AppKit
+import GazeCore
 import GazeDesign
 import SwiftUI
 
@@ -8,6 +9,8 @@ import SwiftUI
 /// (defaults to the current desktop picture), `--preview-appearance=light|dark`,
 /// `--preview-style=liquid|semi|normal` and `--preview-shape=island|attached`. For looking
 /// at the glass without installing Gaze or locking the screen.
+/// `--preview-lockscreen-player=<out.png>` renders the compact player using Appearance,
+/// or an override from `--preview-appearance=system|light|dark|glass`.
 @MainActor
 package enum LockPanelPreview {
 
@@ -17,6 +20,9 @@ package enum LockPanelPreview {
 	}
 
 	package static func runIfRequested() {
+		if let out = value(for: "--preview-lockscreen-player=") {
+			renderPlayer(to: out)
+		}
 		guard let out = value(for: "--preview-lockscreen-panel=") else { return }
 		GazeCompanionSnapshotState.isRendering = true
 		let wallpaperURL = value(for: "--preview-wallpaper=").map(URL.init(fileURLWithPath:))
@@ -69,6 +75,27 @@ package enum LockPanelPreview {
 		.environment(\.colorScheme, light ? .light : .dark)
 		.environment(\.notchReduceMotion, true)
 
+		render(view, to: out)
+	}
+
+	private static func renderPlayer(to out: String) -> Never {
+		let appearance = value(for: "--preview-appearance=")
+			.flatMap(Preferences.AppTheme.init(rawValue:)) ?? Preferences.shared.appTheme
+		let systemAppearance = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
+		let colorScheme = appearance.colorScheme ?? (systemAppearance == .darkAqua ? .dark : .light)
+		let view = LockScreenPlayer(
+			title: "I Lived", artist: "OneRepublic", isPlaying: true,
+			elapsed: 31, duration: 234, appearance: appearance,
+			onPrevious: {}, onTogglePlayback: {}, onNext: {}, onSeek: { _ in })
+			.padding(36)
+			.background {
+				LinearGradient(colors: [.indigo, .teal.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing)
+			}
+			.environment(\.colorScheme, colorScheme)
+		render(view, to: out)
+	}
+
+	private static func render(_ view: some View, to out: String) -> Never {
 		let renderer = ImageRenderer(content: view)
 		renderer.scale = 2
 		guard let image = renderer.cgImage,

@@ -232,6 +232,9 @@ struct MenuBarContent: View {
 
 		Divider()
 
+		if store.isEnrolled, preferences.unlockBackend == .keystroke, PasswordReplaySafety.isEnabled {
+			Text("Face unlock stops when Gaze quits.")
+		}
 		Button("Quit Gaze") { NSApp.terminate(nil) }
 			.keyboardShortcut("q")
 	}

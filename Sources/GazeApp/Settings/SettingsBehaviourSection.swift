@@ -14,7 +14,8 @@ struct SettingsBehaviourSection: View {
 			info: behaviourFooter) {
 			SettingToggle(
 				title: "Open at login",
-				detail: loginItem.needsApproval ? "Waiting for approval in System Settings." : nil,
+				detail: loginItem.needsApproval ? "Waiting for approval in System Settings."
+					: "Starts Gaze when you sign in so face unlock is ready.",
 				// Grey, like Login Items in System Settings — and because `Theme.faceID` is
 				// documented as Gaze identity only. A power button is not Gaze.
 				symbol: "power",

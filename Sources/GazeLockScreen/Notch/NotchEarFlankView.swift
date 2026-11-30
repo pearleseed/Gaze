@@ -52,6 +52,8 @@ extension NotchCapsule {
 		case .challenge(let prompt, _, _, _, _, _) where !prompt.isEmpty:
 			let parts = prompt.components(separatedBy: " · ")
 			return parts.count > 1 ? parts.dropLast().joined(separator: " · ") : prompt
+		case .preparingCamera:
+			return NotchCapsuleModel.Phase.preparingCameraCaption
 		case .scanning:
 			return "Looking for you"
 		case .pending:

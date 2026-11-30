@@ -224,8 +224,9 @@ internal final class LockAttemptTelemetry {
 	}
 
 	func recordCameraStalled(camera: CameraController, freshFrames: RecognitionFrameGate) {
-		report(freshFrames.hasReceivedFrame ? .cameraStalled : .firstFrameTimeout)
-		let stage = freshFrames.hasReceivedFrame ? "running stream" : "first frame"
+		let receivedFrame = shownAt != nil || freshFrames.hasReceivedFrame
+		report(receivedFrame ? .cameraStalled : .firstFrameTimeout)
+		let stage = receivedFrame ? "running stream" : "first frame"
 		LockWatcher.logger.error("Camera timed out at \(stage, privacy: .public); analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames). No password submitted.")
 		updateCapsule("unavailable", .unavailable("The camera isn’t responding."))
 	}
@@ -237,7 +238,13 @@ internal final class LockAttemptTelemetry {
 		let elapsed = cameraRequestedAt.duration(to: .now).components
 		let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
 		LockWatcher.logger.notice("First fresh camera frame ready after \(milliseconds)ms; analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames).")
-		updateCapsule("scanning", .scanning)
+		if watcher.capsule.canPresentGuidance {
+			updateCapsule("scanning", .scanning)
+		} else {
+			// Display and lock-screen Space can become ready after the first show on wake.
+			watcher.capsule.show(phase: .scanning)
+			renderPhase = "scanning"
+		}
 		shownAt = Date()
 	}
 

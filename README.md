@@ -1,107 +1,87 @@
 <div align="center">
   <img src="docs/images/icon.png" width="128" alt="Gaze app icon" />
   <h1>Gaze</h1>
-  <p>On-device Face ID-style unlock for macOS. Private, local, and open source.</p>
+  <p>On-device face recognition for unlocking your Mac and protecting selected apps.</p>
   <p>
-    <a href="https://github.com/pearleseed/Gaze"><img src="docs/images/badge-macos.png" width="179" alt="macOS 26 or later" /></a>
-    <a href="https://www.swift.org"><img src="docs/images/badge-swift.png" width="112" alt="Swift 6" /></a>
-    <a href="LICENSE"><img src="docs/images/badge-license.png" width="143" alt="License: MIT" /></a>
+    <img src="docs/images/badge-macos.png" width="179" alt="macOS 26 or later" />
+    <img src="docs/images/badge-swift.png" width="112" alt="Swift 6" />
+    <a href="LICENSE"><img src="docs/images/badge-license.png" width="143" alt="MIT license" /></a>
   </p>
+  <p><a href="https://github.com/pearleseed/Gaze/releases/latest">Download the latest release</a></p>
 </div>
 
 <p align="center">
-  <a href="https://github.com/pearleseed/Gaze"><img src="docs/images/hero.png" width="100%" alt="A MacBook lock screen with Gaze's panel open under the notch, recognising its owner" /></a>
+  <img src="docs/images/hero.png" width="100%" alt="Gaze showing face recognition in its notch panel on the macOS lock screen" />
 </p>
 
-<p align="center">
-  <a href="https://github.com/pearleseed/Gaze/releases"><img src="docs/images/download-button.png" width="253" alt="Download for Mac" /></a>
-</p>
+## Install and set up
+
+1. Download the `arm64` DMG for Apple Silicon or the `x86_64` DMG for Intel from the [latest release](https://github.com/pearleseed/Gaze/releases/latest). Gaze requires macOS 26 or later, a Secure Enclave for enrolled data, and a compatible camera. Use the built-in camera for Password Fill.
+2. Drag Gaze into `/Applications` and open it. The GitHub builds are signed ad-hoc and distributed without Apple notarization. If macOS blocks the first launch, verify the DMG against its SHA-256 file, then use **System Settings → Privacy & Security → Open Anyway** for Gaze.
+3. Follow the setup guide to grant Camera access and enroll your face. Try **Recognition only** to see the match without storing your Mac password. Choose **Unlock my Mac** and grant Accessibility if you want Gaze to enter your Mac login password after verification.
+4. Open Gaze from the menu bar to manage enrolled faces, learn the movement prompts, or adjust the lock-screen panel. App updates live in **Settings → General → Updates**.
 
 ## Features
 
-<p align="center">
-  <img src="docs/images/card-unlock.png" width="49%" alt="Unlocks as you look" />
-  <img src="docs/images/card-local.png" width="49%" alt="Stays on your Mac" />
-  <img src="docs/images/card-recognition.png" width="49%" alt="Knows it is you" />
-  <img src="docs/images/card-choice.png" width="49%" alt="Your choice, always" />
-</p>
+| Area | What Gaze does |
+| --- | --- |
+| **Mac unlock** | Recognizes an enrolled face while the screen is locked. The notch or Dynamic Island-style panel shows recognition and movement cues. **Unlock my Mac** uses your stored Mac login password after verification. You can still use your password or Touch ID where macOS allows it. |
+| **Liveness and attempt history** | Checks face matches, camera evidence, and liveness before approving a request. View unlock attempts and adjust movement challenges in Settings. |
+| **Walk-away lock** | Optionally locks your Mac when the camera no longer detects your presence. |
+| **App Lock** | Covers selected apps with a verification screen and supports configurable relocking. The Finder extension exposes App Lock actions. |
+| **Admin approvals** | Optional face approval for supported administrator prompts and a separately enabled PAM integration for `sudo`. |
+| **Appearance and Notch** | Choose Follow System, Light, Dark, or Semi Liquid Glass for Gaze’s windows. Notch settings control the lock-screen panel’s shape, material, captions, and presentation. |
+| **Updates** | Sparkle checks architecture-specific release feeds and verifies update signatures before extraction. |
 
-- **Lock-screen unlock:** Recognizes your face on wake and unlocks macOS automatically with a native notch/Dynamic Island panel.
-- **Liveness & anti-spoofing:** Rejects photos and screens with on-device anti-spoof detection and optional head-movement or gaze challenges.
-- **Walk-away lock:** Locks your Mac automatically when you step away, using lightweight rectangles-only presence detection.
-- **App Lock, `sudo` PAM & admin prompts:** Lock selected apps (with a Finder extension) and approve `sudo` or Apple administrator dialogs with your face.
-- **Sparkle 2 self-updating:** Checks architecture-matched GitHub Releases appcasts with EdDSA (Ed25519) signature verification before extraction, automatic background checks, and delta updates.
+### Password Fill preview
 
-## Requirements
+- **Chrome and Edge** use the bundled Chromium extension with a per-browser Native Messaging connection. Set up accounts under **Settings → Security → Website Passwords**, then use **Browser Connection** to connect the browser and reveal the extension. Gaze verifies the assigned face before filling an eligible HTTPS login form. Submit the form yourself.
+- **1Password and Bitwarden desktop** use a separate opt-in shortcut to fill a selected secure field. Availability depends on whether the installed app exposes a writable field through Accessibility.
+- **Safari and system AutoFill** are a separate Credential Provider pilot. A pilot build needs Apple provisioning and entitlements for both Gaze and the extension. The regular GitHub DMGs ship the Chromium extension and omit the Credential Provider.
 
-- macOS 26 Tahoe or later (Apple Silicon or Intel)
-- A built-in or connected camera
-- Your macOS login password
+See the [Password Fill guide and compatibility status](docs/password-fill-implementation-vi.md) and the [Passkeys pilot build guide](docs/passkeys-implementation-vi.md).
 
-## Installation
+## Privacy and security
 
-### Homebrew
+Gaze processes camera frames and matches faces on your Mac. It stores encrypted face templates locally. When you enable password-based unlock or save a password for filling, Gaze stores the credential in an encrypted local vault backed by the Secure Enclave. Gaze reads the Mac credential to enter it after successful verification.
 
-Install with Homebrew (automatically clears macOS quarantine on install and upgrade):
+Gaze uses a standard camera. Liveness and anti-spoofing reduce risk from replay attempts, and biometric matches can still be wrong. App Lock controls access to a window and the selected apps’ data remains subject to each app’s own protections. Report issues through [GitHub Issues](https://github.com/pearleseed/Gaze/issues).
 
-```sh
-brew install --cask pearleseed/gaze/gaze
-```
+## Source layout
 
-### GitHub Releases DMG
+Gaze is a Swift 6 package linked into the macOS targets in `Gaze.xcodeproj`.
 
-Download the latest architecture-matched DMG from [GitHub Releases](https://github.com/pearleseed/Gaze/releases) and drag **Gaze** to `/Applications`.
+| Path | Responsibility |
+| --- | --- |
+| `Sources/GazeEntry`, `Sources/GazeApp` | App entry point, lifecycle, menu bar, onboarding, Settings, and handoff to native integrations |
+| `Sources/GazeCore` | Preferences, shared identity, Keychain, Secure Enclave vault, and App Lock state |
+| `Sources/GazeDesign`, `Sources/GazeTourKit` | Appearance, SwiftUI controls, Metal companion rendering, and guided tours |
+| `Sources/GazeCamera`, `Sources/GazeRecognition` | Camera capture and frame handling, Core ML embeddings, anti-spoofing, and movement challenges |
+| `Sources/GazeLockScreen` | SkyLight space placement, notch and unlock UI, App Lock shield, and development previews |
+| `Sources/GazeSecurity` | Lock and presence lifecycle, authentication policy, guarded password entry, and administrator approval flows |
+| `Sources/GazePasskeys`, `Sources/PasskeyExtension`, `BrowserExtension` | Credential storage and verification, the optional macOS Credential Provider, and Chromium form fill |
+| `Sources/FinderExtension`, `Sources/PAM` | Finder actions and the native `sudo` authentication module |
+| `Sources/GazeUpdates` | Sparkle integration and architecture-specific update feeds |
+| `Resources`, `Tools`, `Tests` | Bundled assets and configuration, development and release tooling, and regression tests |
 
-Because release builds are not Apple-notarized, on first launch open **System Settings → Privacy & Security** and click **Open Anyway**, or run:
+## Build and test
 
-```sh
-xattr -dr com.apple.quarantine /Applications/Gaze.app
-```
-
-## Privacy & Security
-
-- **100% on-device:** Face recognition, liveness, and anti-spoofing run locally on your Mac—no biometric data or images are uploaded.
-- **Encrypted storage:** Enrollment data is encrypted locally, and your password is protected with a key from your Mac's Secure Enclave.
-- **Fail-closed design:** Because a standard webcam cannot measure depth like TrueDepth, Gaze rejects photos and screens, enforces strict frame-freshness and continuity bounds, and always lets your login password sign you in.
-- **Reporting issues:** Open bug reports or security issues at [github.com/pearleseed/Gaze/issues](https://github.com/pearleseed/Gaze/issues).
-
-## Building & Testing
-
-Requires **Xcode 26+** and **Swift 6** on macOS 26 or later.
+Use macOS 26 or later with Xcode 26 or newer. Open `Gaze.xcodeproj` and select the **Gaze** scheme, or run the local bundle build from the repository root.
 
 ```sh
-git clone https://github.com/pearleseed/Gaze.git
-cd Gaze
 ./build.sh
 open build/Gaze.app
 ```
 
-- **Xcode development:** Open `Gaze.xcodeproj` and select the **Gaze** scheme.
-- **Gaze Passkeys pilot:** See [Passkeys setup and testing](docs/passkeys-implementation-vi.md) for signing and Safari verification.
-- **Password Fill:** See [website and desktop password fill](docs/password-fill-implementation-vi.md) for setup, compatibility, and verification status.
-- **Unit tests (Swift Testing):** Run `swift test` or `./Tests/run.sh --unit`.
-- **Full local verification:** Run `./Tests/run.sh` (unit tests + release/product-boundary checks) or `./Tests/run.sh --all` (includes desktop integration harnesses).
-- **Local models, signing & DMG releases:** See [Tools/README.md](Tools/README.md) and [Tests/README.md](Tests/README.md). Source archives omit proprietary/research model weights; see [NOTICE.md](NOTICE.md).
+Source checkouts may require separately provisioned model files and local signing settings. See [build and release tooling](Tools/README.md) and [third-party notices](NOTICE.md).
 
-## Architecture
+```sh
+./Tests/run.sh          # Swift and product/release boundary checks
+./Tests/run.sh --all    # Also runs desktop integration harnesses
+```
 
-Gaze is organized as a Swift 6 multi-module Swift Package (`Package.swift`) linked into `Gaze.xcodeproj`:
+See the [testing guide](Tests/README.md) for narrower commands and local integration prerequisites.
 
-| Module / Component | Responsibility |
-|---|---|
-| `GazeCore` | `AppIdentity`, preferences, Secure Enclave vault/Keychain, App Lock state store |
-| `GazeDesign` | Theme, typography, Liquid Glass controls, companion Metal renderer |
-| `GazeTourKit` | Vendored onboarding tour UI |
-| `GazeCamera` | Camera pinning, frame leases, continuity tracking, bounded backpressure, presence-only mode |
-| `GazeRecognition` | Core ML face embeddings, model residency, anti-spoofing, iris/pupil tracking, liveness challenges |
-| `GazeLockScreen` | Lock-screen notch/Dynamic Island capsule, SkyLight space placement, unlock animation, App Lock shield |
-| `GazeSecurity` | Lock/presence watchers, lockout, password submission guards, attempt log, admin prompt & `sudo` approval |
-| `GazeUpdates` | Sparkle 2 updater integration, architecture-specific appcast feed selection, gentle update reminders |
-| `GazeApp` / `GazeEntry` | App lifecycle, menu bar, Settings UI, enrollment/setup flows, AppIntents, `LiquidGlass.metal` |
-| `FinderExtension` & `PAM` | Sandboxed `GazeFinder.appex` (`com.pearleseed.Gaze.Finder`) and `pam_gaze.so` for `sudo` |
+## License and acknowledgments
 
-## Acknowledgments & License
-
-Gaze builds on open-source software and research including [InsightFace](https://github.com/deepinsight/insightface), [Sapphire](https://sapphire-app.tech), [MediaPipe Iris](https://github.com/google-ai-edge/mediapipe), [TourKit](https://github.com/rampatra/TourKit), [Atoll](https://github.com/Ebullioscopic/Atoll), [SkyLightWindow](https://github.com/Lakr233/SkyLightWindow), [Glance](https://github.com/jonnyoo/glance), and the [Face Spoof Detection](https://universe.roboflow.com/mohammeds-workspace-ft3sn/face-spoof-detection-liika) dataset.
-
-<sub>Available under the [MIT License](LICENSE). Third-party code, models, and dataset terms are documented in [NOTICE.md](NOTICE.md). Gaze is not affiliated with Apple. Face ID, iPhone, and Mac are trademarks of Apple Inc.</sub>
+Gaze is released under the [MIT License](LICENSE). The project builds on work from InsightFace, Sapphire, MediaPipe Iris, TourKit, Atoll, SkyLightWindow, Glance, and the Face Spoof Detection dataset. Attribution, model sourcing, and applicable third-party terms are recorded in [NOTICE.md](NOTICE.md).

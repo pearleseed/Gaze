@@ -65,7 +65,7 @@ package enum NativeUnlockAssets {
 			return .success
 		case .notRecognised, .spoofRejected, .unavailable:
 			return .failure
-		case .locked, .scanning, .challenge, .pending:
+		case .locked, .preparingCamera, .scanning, .challenge, .pending:
 			return .idle
 		}
 	}

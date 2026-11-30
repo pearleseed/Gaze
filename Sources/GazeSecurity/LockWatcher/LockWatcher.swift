@@ -62,9 +62,6 @@ package final class LockWatcher {
 	/// Listens for Space on the lock screen so it retries the scan. Started with the
 	/// lock, stopped with the unlock; never runs otherwise.
 	internal let spaceMonitor = SpaceKeyMonitor()
-	/// When the monitor last saw Space. A press it saw is a retry request, not typing:
-	/// the input guard forgives exactly one keyDown within 300 ms of it.
-	internal var lastSpaceAt: Date?
 	/// Set once Gaze has explained why it isn't looking on this lock, so the reason
 	/// shows once rather than on every wake and Space press.
 	internal var explainedStandDown = false
@@ -288,14 +285,6 @@ package final class LockWatcher {
 		unlockRetryTask = nil
 		wakeProbe?.cancel()
 		wakeProbe = nil
-		// Warm the models now, while the camera is still off, so the first scan does
-		// not stall loading them mid-loop. Off the main actor, in parallel with the
-		// attempt below; warmUp reloads them if they were unloaded while idle.
-		Task.detached(priority: .userInitiated) { [embedder = store.embedder] in
-			embedder.warmUp()
-			SpoofDetector.shared?.warmUp()
-			IrisLocator.warmUp()
-		}
 		isLocked = true
 		explainedStandDown = false
 		if submissionID == nil && !didSubmitPassword {
@@ -350,6 +339,7 @@ package final class LockWatcher {
 		submissionCheckTask = nil
 		// Nobody can see it, and the brightness it boosted should come back down.
 		LockScreenLight.shared.hide()
+		capsule.hide()
 		guard attempt != nil else { return }
 		submissionID = nil
 		didSubmitPassword = false
@@ -359,7 +349,6 @@ package final class LockWatcher {
 		attempt?.cancel()
 		attempt = nil
 		attemptID = nil
-		capsule.hide()
 	}
 
 	/// The screen saver started and covers everything. Stop like the display
@@ -368,6 +357,7 @@ package final class LockWatcher {
 		screenSaverRunning = true
 		screenSaverStartedAt = .now
 		LockScreenLight.shared.hide()
+		capsule.hide()
 		pointerRetry?.cancel()
 		pointerRetry = nil
 		guard attempt != nil else { return }
@@ -379,7 +369,6 @@ package final class LockWatcher {
 		attempt?.cancel()
 		attempt = nil
 		attemptID = nil
-		capsule.hide()
 	}
 
 	/// The screen saver was dismissed. Scan only if a password is actually

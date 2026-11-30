@@ -37,7 +37,7 @@ extension NotchCapsule {
 	/// opens — "Looking for you" is something to say.
 	private var isDynamicExpanded: Bool {
 		switch model.phase {
-		case .scanning, .challenge, .notRecognised, .spoofRejected, .unavailable: true
+		case .preparingCamera, .scanning, .challenge, .notRecognised, .spoofRejected, .unavailable: true
 		case .locked, .pending, .success, .unlocked: false
 		}
 	}
@@ -69,6 +69,8 @@ extension NotchCapsule {
 		case .challenge(let prompt, _, _, _, _, _) where !prompt.isEmpty:
 			let parts = prompt.components(separatedBy: " · ")
 			return parts.count > 1 ? parts.dropLast().joined(separator: " · ") : prompt
+		case .preparingCamera:
+			return NotchCapsuleModel.Phase.preparingCameraCaption
 		case .scanning:
 			return "Looking for you"
 		case .notRecognised:

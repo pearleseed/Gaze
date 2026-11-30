@@ -5,12 +5,32 @@ import Foundation
 /// deterministically without hardware or sleep cycles.
 package enum LockWakePolicy {
 
+	/// One budget from lock-screen feedback to the first live camera frame, including retries.
+	package static let cameraStartupBudget: Duration = .milliseconds(3500)
+
+	/// Allows restarts while there is time to try again. A stream that has already
+	/// delivered frames gets its own bounded recovery from a later interruption.
+	package static func cameraRetryDelay(
+		after failures: Int,
+		startupDeadline: ContinuousClock.Instant?,
+		now: ContinuousClock.Instant
+	) -> Duration? {
+		let delay: Duration
+		switch failures {
+		case 1: delay = .milliseconds(500)
+		case 2: delay = .seconds(1)
+		default: return nil
+		}
+		if let startupDeadline, now.advanced(by: delay) >= startupDeadline { return nil }
+		return delay
+	}
+
 	/// Debounce window between duplicate wake notifications (`didWake` and `screensDidWake`).
 	package static let wakeDebounce: Duration = .seconds(3)
 
 	/// Settle time after a normal wake (Apple → Sleep, keyboard, mouse, or desktop wake)
-	/// before taking `LockScreenInputSnapshot`. Runs concurrently with camera startup so it
-	/// adds no latency to unlock while absorbing wake clicks and key releases.
+	/// before evaluating frames. Runs concurrently with camera startup so the short
+	/// camera and display transition adds no extra serial wait.
 	package static let wakeSettle: Duration = .milliseconds(650)
 
 	/// Shorter settle when the MacBook lid physically transitioned from closed to open
