@@ -2,6 +2,7 @@ import CryptoKit
 import Foundation
 import GazeCamera
 import GazeCore
+import GazeSecurity
 import Testing
 @testable import GazeApp
 
@@ -315,6 +316,7 @@ struct BrowserPasswordConnectionTests {
 			hasBuiltInCamera: Bool = true,
 			hasEnabledFaces: Bool = true,
 			hasBuiltInFace: Bool = true,
+			hasConsistentPinnedCamera: Bool = true,
 			modelsAvailable: Bool = true
 		) -> BrowserPasswordNativeHost.ReadinessSnapshot {
 			BrowserPasswordNativeHost.ReadinessSnapshot(
@@ -326,6 +328,7 @@ struct BrowserPasswordConnectionTests {
 				hasBuiltInCamera: hasBuiltInCamera,
 				hasEnabledFaces: hasEnabledFaces,
 				hasBuiltInFace: hasBuiltInFace,
+				hasConsistentPinnedCamera: hasConsistentPinnedCamera,
 				modelsAvailable: modelsAvailable
 			)
 		}
@@ -346,7 +349,9 @@ struct BrowserPasswordConnectionTests {
 		#expect(camera?.errorCode == .cameraUnauthorized)
 		#expect(camera?.settingsTarget == SettingsDestinationTarget(pane: "security", section: "permissionsSection"))
 
-		let noFace = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasEnabledFaces: false, hasBuiltInFace: false))
+		let noFace = BrowserPasswordNativeHost.readinessFailure(
+			from: makeSnapshot(hasEnabledFaces: false, hasBuiltInFace: false, hasConsistentPinnedCamera: false)
+		)
 		#expect(noFace?.errorCode == .noEnrolledFace)
 		#expect(noFace?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
 
@@ -356,7 +361,127 @@ struct BrowserPasswordConnectionTests {
 		let noBuiltInFace = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasBuiltInFace: false))
 		#expect(noBuiltInFace?.errorCode == .builtInCameraRequired)
 
+		let inconsistentCamera = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasConsistentPinnedCamera: false))
+		#expect(inconsistentCamera?.errorCode == .builtInCameraRequired)
+		#expect(inconsistentCamera?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
+
 		let noModels = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(modelsAvailable: false))
 		#expect(noModels?.errorCode == .temporarilyUnavailable)
+	}
+
+	@Test func validateOwnerApprovalPrioritizesCancellationOverOwnerAuthCancelled() throws {
+		try BrowserPasswordNativeHost.validateOwnerApproval(approved: true, isCancelled: false)
+
+		#expect(throws: CancellationError.self) {
+			try BrowserPasswordNativeHost.validateOwnerApproval(approved: false, isCancelled: true)
+		}
+		#expect(throws: CancellationError.self) {
+			try BrowserPasswordNativeHost.validateOwnerApproval(approved: true, isCancelled: true)
+		}
+
+		do {
+			try BrowserPasswordNativeHost.validateOwnerApproval(approved: false, isCancelled: false)
+			Issue.record("Expected ownerAuthCancelled failure")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure.errorCode == .ownerAuthCancelled)
+		}
+	}
+
+	@Test func resolveVerificationOutcomePreservesPostVerificationReleaseErrors() throws {
+		try BrowserPasswordNativeHost.resolveVerificationOutcome(
+			.approved,
+			releaseError: nil,
+			isStillCurrent: true,
+			isRegistered: true,
+			isLockedOut: false,
+			browserTitle: "Google Chrome",
+			readinessFailure: nil
+		)
+
+		let releaseError = BrowserHostFailure(
+			error: "Credential changed during verification.",
+			errorCode: .temporarilyUnavailable,
+			settingsTarget: nil
+		)
+		do {
+			try BrowserPasswordNativeHost.resolveVerificationOutcome(
+				.cancelled,
+				releaseError: releaseError,
+				isStillCurrent: true,
+				isRegistered: true,
+				isLockedOut: false,
+				browserTitle: "Google Chrome",
+				readinessFailure: nil
+			)
+			Issue.record("Expected releaseError to be rethrown")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure == releaseError)
+		}
+
+		do {
+			try BrowserPasswordNativeHost.resolveVerificationOutcome(
+				.cancelled,
+				releaseError: releaseError,
+				isStillCurrent: false,
+				isRegistered: true,
+				isLockedOut: false,
+				browserTitle: "Google Chrome",
+				readinessFailure: nil
+			)
+			Issue.record("Expected cancelled when no longer current")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure.errorCode == .cancelled)
+		}
+
+		do {
+			try BrowserPasswordNativeHost.resolveVerificationOutcome(
+				.cancelled,
+				releaseError: nil,
+				isStillCurrent: false,
+				isRegistered: false,
+				isLockedOut: false,
+				browserTitle: "Google Chrome",
+				readinessFailure: nil
+			)
+			Issue.record("Expected hostUnregistered")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure.errorCode == .hostUnregistered)
+			#expect(failure.settingsTarget == SettingsDestinationTarget(pane: "security", section: "browserConnectionSection"))
+		}
+
+		do {
+			try BrowserPasswordNativeHost.resolveVerificationOutcome(
+				.failed,
+				releaseError: nil,
+				isStillCurrent: true,
+				isRegistered: true,
+				isLockedOut: true,
+				browserTitle: "Google Chrome",
+				readinessFailure: nil
+			)
+			Issue.record("Expected lockedOut")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure.errorCode == .lockedOut)
+		}
+
+		let pinnedFailure = BrowserHostFailure(
+			error: "All enrolled faces must use your Mac’s built-in camera to verify website credentials.",
+			errorCode: .builtInCameraRequired,
+			settingsTarget: SettingsDestinationTarget(pane: "face", section: "hero")
+		)
+		do {
+			try BrowserPasswordNativeHost.resolveVerificationOutcome(
+				.unavailable,
+				releaseError: nil,
+				isStillCurrent: true,
+				isRegistered: true,
+				isLockedOut: false,
+				browserTitle: "Google Chrome",
+				readinessFailure: pinnedFailure
+			)
+			Issue.record("Expected readinessFailure on unavailable")
+		} catch let failure as BrowserHostFailure {
+			#expect(failure == pinnedFailure)
+		}
 	}
 }
