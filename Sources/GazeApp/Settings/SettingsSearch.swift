@@ -152,6 +152,14 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			section: "browserConnectionSection"
 		),
 		SettingsSearchItem(
+			id: "website-lock",
+			title: "Locked Websites",
+			subtitle: "Require your face to view selected websites in connected browsers",
+			keywords: ["website", "websites", "site", "sites", "lock", "locked", "shield", "browser", "domain", "privacy", "relock", "boss key"],
+			pane: "apps",
+			section: "websiteLockSection"
+		),
+		SettingsSearchItem(
 			id: "desktop-vault-passwords",
 			title: "Desktop Vault Passwords",
 			subtitle: "Assign faces to 1Password and Bitwarden",

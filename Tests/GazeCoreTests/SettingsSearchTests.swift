@@ -18,7 +18,7 @@ struct SettingsSearchTests {
 			"browserConnectionSection", "vaultPasswordsSection",
 			"behaviourSection", "onboardingSection", "updatesSection",
 			"appearanceSection", "NotchSettingsSection", "creditsSection", "aboutSection",
-			"appLockSection", "appLockListSection", "appLockOptionsSection", "unlockAttemptsSection",
+			"appLockSection", "appLockListSection", "appLockOptionsSection", "websiteLockSection", "unlockAttemptsSection",
 		]
 		#expect(all.allSatisfy { sections.contains($0.section) }, "every section is a real detail anchor")
 		#expect(all.allSatisfy { !$0.title.isEmpty && !$0.subtitle.isEmpty }, "every item has a title and subtitle")
@@ -38,6 +38,10 @@ struct SettingsSearchTests {
 		#expect(browser.pane == "security" && browser.section == "browserConnectionSection")
 		let vault = try #require(SettingsSearchItem.results(for: "bitwarden").first)
 		#expect(vault.pane == "security" && vault.section == "vaultPasswordsSection")
+		let siteLock = try #require(SettingsSearchItem.results(for: "locked websites").first(where: { $0.id == "website-lock" }))
+		#expect(siteLock.pane == "apps" && siteLock.section == "websiteLockSection")
+		let brave = try #require(SettingsSearchItem.results(for: "brave").first)
+		#expect(brave.pane == "security" && brave.section == "browserConnectionSection")
 		#expect(ids(SettingsSearchItem.results(for: "camera")).contains("camera-permission"))
 		#expect(ids(SettingsSearchItem.results(for: "walk away")).contains("walk-away"))
 		#expect(ids(SettingsSearchItem.results(for: "theme")).contains("appearance"))

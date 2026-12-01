@@ -317,6 +317,7 @@ struct SettingsView: View {
 							lockedApps: $lockedApps,
 							relockPolicy: $relockPolicy,
 							finderExtensionEnabled: finderExtensionEnabled,
+							enrollment: store,
 							highlightedSection: highlightedSection)
 					case .general:
 						// Updates first, so a waiting update is the first thing General shows.

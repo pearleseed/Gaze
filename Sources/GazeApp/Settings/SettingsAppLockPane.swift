@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 import GazeCore
 import GazeDesign
+import GazeRecognition
 
 struct SettingsAppLockPane: View {
 	let appLock: AppLockStore
@@ -10,6 +11,7 @@ struct SettingsAppLockPane: View {
 	@Binding var lockedApps: [String]
 	@Binding var relockPolicy: AppLockRelockPolicy
 	let finderExtensionEnabled: Bool
+	let enrollment: FaceEnrollmentStore
 	let highlightedSection: String?
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -18,6 +20,8 @@ struct SettingsAppLockPane: View {
 		appLockSection.settingsDestination("appLockSection", highlightedSection: highlightedSection)
 		appLockListSection.settingsDestination("appLockListSection", highlightedSection: highlightedSection)
 		appLockOptionsSection.settingsDestination("appLockOptionsSection", highlightedSection: highlightedSection)
+		SettingsWebsiteLockSection(enrollment: enrollment)
+			.settingsDestination("websiteLockSection", highlightedSection: highlightedSection)
 	}
 
 	/// Apps that need your face to open, modelled on iOS 18's "Require Face ID".
