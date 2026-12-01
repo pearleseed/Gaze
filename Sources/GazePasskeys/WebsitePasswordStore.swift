@@ -34,6 +34,54 @@ package struct WebsitePasswordAccount: Codable, Equatable, Identifiable, Sendabl
 	package let faceID: UUID
 	let profileID: UUID
 	let revision: UUID
+	package let hasTOTP: Bool
+
+	private enum CodingKeys: String, CodingKey {
+		case id, host, username, faceID, profileID, revision, hasTOTP
+	}
+
+	init(
+		id: UUID,
+		host: String,
+		username: String,
+		faceID: UUID,
+		profileID: UUID,
+		revision: UUID,
+		hasTOTP: Bool = false
+	) {
+		self.id = id
+		self.host = host
+		self.username = username
+		self.faceID = faceID
+		self.profileID = profileID
+		self.revision = revision
+		self.hasTOTP = hasTOTP
+	}
+
+	package init(from decoder: any Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		id = try container.decode(UUID.self, forKey: .id)
+		host = try container.decode(String.self, forKey: .host)
+		username = try container.decode(String.self, forKey: .username)
+		faceID = try container.decode(UUID.self, forKey: .faceID)
+		profileID = try container.decode(UUID.self, forKey: .profileID)
+		revision = try container.decode(UUID.self, forKey: .revision)
+		hasTOTP = try container.decodeIfPresent(Bool.self, forKey: .hasTOTP) ?? false
+	}
+
+	package func encode(to encoder: any Encoder) throws {
+		var container = encoder.container(keyedBy: CodingKeys.self)
+		try container.encode(id, forKey: .id)
+		try container.encode(host, forKey: .host)
+		try container.encode(username, forKey: .username)
+		try container.encode(faceID, forKey: .faceID)
+		try container.encode(profileID, forKey: .profileID)
+		try container.encode(revision, forKey: .revision)
+		// Omit false so pre-v0.21 Keychain kSecAttrGeneric metadata stays byte-identical.
+		if hasTOTP {
+			try container.encode(true, forKey: .hasTOTP)
+		}
+	}
 
 	func matches(host: String, profileID: UUID) -> Bool { self.host == host && self.profileID == profileID }
 
@@ -48,6 +96,17 @@ package struct WebsitePasswordAccount: Codable, Equatable, Identifiable, Sendabl
 		encoder.outputFormatting = .sortedKeys
 		return try encoder.encode(self)
 	}
+}
+
+package enum TOTPUpdate: Equatable, Sendable {
+	case keep
+	case clear
+	case set(String)
+}
+
+package enum WebsiteMatchKind: String, Codable, Equatable, Sendable {
+	case exact
+	case related
 }
 
 package enum WebsitePasswordError: LocalizedError {
@@ -74,12 +133,27 @@ package struct WebsitePasswordStore: Sendable {
 		package let canFill: Bool
 	}
 
+	package struct Match: Identifiable, Equatable, Sendable {
+		package var id: UUID { account.id }
+		package let account: WebsitePasswordAccount
+		package let matchKind: WebsiteMatchKind
+	}
+
 	private static let passwordService = "com.pearleseed.Gaze.WebsitePasswords.account"
+	private static let totpService = "com.pearleseed.Gaze.WebsitePasswords.totp"
 	private static let faceService = "com.pearleseed.Gaze.WebsitePasswords.face"
 	private let keychain: PasskeyStore?
-	private let local = LocalFillStorage(scope: .website)
+	private let local: LocalFillStorage
 
-	package init(keychain: PasskeyStore?) { self.keychain = keychain }
+	package init(keychain: PasskeyStore?) {
+		self.keychain = keychain
+		self.local = LocalFillStorage(scope: .website)
+	}
+
+	init(keychain: PasskeyStore?, local: LocalFillStorage) {
+		self.keychain = keychain
+		self.local = local
+	}
 
 	package var supportsSystemAutoFill: Bool { keychain != nil }
 
@@ -95,43 +169,163 @@ package struct WebsitePasswordStore: Sendable {
 		}
 	}
 
-	package func save(website: String, username: String, password: String?, face: FaceEnrollment,
-		replacing previous: WebsitePasswordAccount?) throws {
+	package func save(
+		website: String,
+		username: String,
+		password: String?,
+		totp: TOTPUpdate = .keep,
+		face: FaceEnrollment,
+		replacing previous: WebsitePasswordAccount?
+	) throws {
 		guard let host = WebsitePasswordSite.host(fromInput: website) else { throw WebsitePasswordError.invalidWebsite }
 		let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
-		guard let keychain else { return try local.save(target: host, username: username, password: password, face: face, replacing: previous) }
+		guard let keychain else {
+			return try local.save(target: host, username: username, password: password, totp: totp, face: face, replacing: previous)
+		}
 		guard !username.isEmpty else { throw WebsitePasswordError.missingUsername }
 		if password?.isEmpty != false && (previous?.host != host || previous?.username != username) {
 			throw WebsitePasswordError.missingPassword
 		}
+		let parsedTOTP: TOTPConfiguration? = switch totp {
+		case .keep, .clear: nil
+		case .set(let rawSecret): try TOTPConfiguration.parse(rawSecret)
+		}
 		guard face.isEnabled else { throw WebsitePasswordError.faceUnavailable }
 		let profile = try profile(for: face.id) ?? enroll(face)
-		let updated = WebsitePasswordAccount(id: previous?.id ?? UUID(), host: host, username: username,
-			faceID: face.id, profileID: profile.id, revision: UUID())
+		let hasTOTP: Bool = switch totp {
+		case .keep: previous?.hasTOTP ?? false
+		case .clear: false
+		case .set: true
+		}
+		let updated = WebsitePasswordAccount(
+			id: previous?.id ?? UUID(),
+			host: host,
+			username: username,
+			faceID: face.id,
+			profileID: profile.id,
+			revision: UUID(),
+			hasTOTP: hasTOTP
+		)
 		let metadata = try updated.metadata()
 		var lookup = keychain.query(service: Self.passwordService, account: previous?.storageKey ?? updated.storageKey)
-		let status: OSStatus
 		if let previous {
-			lookup[kSecAttrGeneric] = try previous.metadata()
+			let previousMetadata = try previous.metadata()
+			lookup[kSecAttrGeneric] = previousMetadata
 			var changes: [CFString: Any] = [kSecAttrGeneric: metadata]
 			if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
 			if let password, !password.isEmpty { changes[kSecValueData] = Data(password.utf8) }
-			status = SecItemUpdate(lookup as CFDictionary, changes as CFDictionary)
+			try checkWriteStatus(SecItemUpdate(lookup as CFDictionary, changes as CFDictionary))
+			do {
+				try syncKeychainTOTP(
+					totp,
+					parsed: parsedTOTP,
+					keychain: keychain,
+					previous: previous,
+					previousMetadata: previousMetadata,
+					updated: updated,
+					metadata: metadata
+				)
+			} catch {
+				if password?.isEmpty != false {
+					var revertLookup = keychain.query(service: Self.passwordService, account: updated.storageKey)
+					revertLookup[kSecAttrGeneric] = metadata
+					var revertChanges: [CFString: Any] = [kSecAttrGeneric: previousMetadata]
+					if previous.storageKey != updated.storageKey { revertChanges[kSecAttrAccount] = previous.storageKey }
+					_ = SecItemUpdate(revertLookup as CFDictionary, revertChanges as CFDictionary)
+				}
+				throw error
+			}
 		} else {
-			guard let password else { throw WebsitePasswordError.missingPassword }
+			guard let password, !password.isEmpty else { throw WebsitePasswordError.missingPassword }
 			lookup[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
 			lookup[kSecAttrGeneric] = metadata
 			lookup[kSecValueData] = Data(password.utf8)
-			status = SecItemAdd(lookup as CFDictionary, nil)
+			try checkWriteStatus(SecItemAdd(lookup as CFDictionary, nil))
+			if let parsedTOTP {
+				do {
+					try addKeychainTOTP(parsedTOTP, keychain: keychain, account: updated, metadata: metadata)
+				} catch {
+					var rollback = keychain.query(service: Self.passwordService, account: updated.storageKey)
+					rollback[kSecAttrGeneric] = metadata
+					_ = SecItemDelete(rollback as CFDictionary)
+					throw error
+				}
+			}
 		}
-		try checkWriteStatus(status)
+	}
+
+	private func addKeychainTOTP(
+		_ configuration: TOTPConfiguration,
+		keychain: PasskeyStore,
+		account: WebsitePasswordAccount,
+		metadata: Data
+	) throws {
+		var query = keychain.query(service: Self.totpService, account: account.storageKey)
+		query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+		query[kSecAttrGeneric] = metadata
+		query[kSecValueData] = try JSONEncoder().encode(configuration)
+		try checkWriteStatus(SecItemAdd(query as CFDictionary, nil))
+	}
+
+	private func syncKeychainTOTP(
+		_ update: TOTPUpdate,
+		parsed: TOTPConfiguration?,
+		keychain: PasskeyStore,
+		previous: WebsitePasswordAccount,
+		previousMetadata: Data,
+		updated: WebsitePasswordAccount,
+		metadata: Data
+	) throws {
+		switch update {
+		case .keep:
+			guard previous.hasTOTP else { return }
+			var query = keychain.query(service: Self.totpService, account: previous.storageKey)
+			query[kSecAttrGeneric] = previousMetadata
+			var changes: [CFString: Any] = [kSecAttrGeneric: metadata]
+			if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
+			try checkWriteStatus(SecItemUpdate(query as CFDictionary, changes as CFDictionary))
+		case .clear:
+			guard previous.hasTOTP else { return }
+			var query = keychain.query(service: Self.totpService, account: previous.storageKey)
+			query[kSecAttrGeneric] = previousMetadata
+			let status = SecItemDelete(query as CFDictionary)
+			guard status == errSecSuccess || status == errSecItemNotFound else {
+				throw PasskeyError.keychain(status)
+			}
+		case .set:
+			guard let parsed else { return }
+			let encoded = try JSONEncoder().encode(parsed)
+			if previous.hasTOTP {
+				var query = keychain.query(service: Self.totpService, account: previous.storageKey)
+				query[kSecAttrGeneric] = previousMetadata
+				var changes: [CFString: Any] = [kSecAttrGeneric: metadata, kSecValueData: encoded]
+				if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
+				let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+				if status == errSecItemNotFound {
+					try addKeychainTOTP(parsed, keychain: keychain, account: updated, metadata: metadata)
+				} else {
+					try checkWriteStatus(status)
+				}
+			} else {
+				try addKeychainTOTP(parsed, keychain: keychain, account: updated, metadata: metadata)
+			}
+		}
 	}
 
 	package func remove(_ account: WebsitePasswordAccount) throws {
 		guard let keychain else { return try local.remove(account) }
+		let metadata = try account.metadata()
 		var query = keychain.query(service: Self.passwordService, account: account.storageKey)
-		query[kSecAttrGeneric] = try account.metadata()
+		query[kSecAttrGeneric] = metadata
 		try checkWriteStatus(SecItemDelete(query as CFDictionary))
+		if account.hasTOTP {
+			var totpQuery = keychain.query(service: Self.totpService, account: account.storageKey)
+			totpQuery[kSecAttrGeneric] = metadata
+			let status = SecItemDelete(totpQuery as CFDictionary)
+			guard status == errSecSuccess || status == errSecItemNotFound else {
+				throw PasskeyError.keychain(status)
+			}
+		}
 	}
 
 	private func checkWriteStatus(_ status: OSStatus) throws {
@@ -150,14 +344,51 @@ package struct WebsitePasswordStore: Sendable {
 		}
 	}
 
-	package func candidates(host: String) throws -> [WebsitePasswordAccount] {
-		guard keychain != nil else {
-			return try local.candidates(host: host)
+	package static func rankMatches(
+		_ accounts: [WebsitePasswordAccount],
+		forHost host: String,
+		includeRelated: Bool
+	) -> [Match] {
+		let exactHost = WebsitePasswordSite.host(fromInput: host) ?? host
+		return accounts.compactMap { account in
+			if account.host == exactHost {
+				return Match(account: account, matchKind: .exact)
+			}
+			if includeRelated, WebsiteDomainMatcher.isSameRegistrableDomain(account.host, exactHost) {
+				return Match(account: account, matchKind: .related)
+			}
+			return nil
+		}.sorted { lhs, rhs in
+			if lhs.matchKind != rhs.matchKind {
+				return lhs.matchKind == .exact
+			}
+			return (lhs.account.host, lhs.account.username, lhs.account.id.uuidString)
+				< (rhs.account.host, rhs.account.username, rhs.account.id.uuidString)
 		}
-		// Restrict metadata to the requesting host before touching matching face profiles.
-		return try accounts().filter { account in
-			guard account.host == host, let profile = try profile(for: account.faceID) else { return false }
-			return account.matches(host: host, profileID: profile.id)
+	}
+
+	package func candidates(host: String) throws -> [WebsitePasswordAccount] {
+		try candidates(matchingHost: host, includeRelated: false).map(\.account)
+	}
+
+	package func candidates(matchingHost host: String, includeRelated: Bool = true) throws -> [Match] {
+		guard keychain != nil else {
+			return try local.candidates(matchingHost: host, includeRelated: includeRelated)
+		}
+		// Restrict metadata to matching hosts before touching matching face profiles.
+		let ranked = Self.rankMatches(try accounts(), forHost: host, includeRelated: includeRelated)
+		var profilesByFaceID: [UUID: PasskeyProfile?] = [:]
+		return try ranked.filter { match in
+			let account = match.account
+			let profile: PasskeyProfile?
+			if let cached = profilesByFaceID[account.faceID] {
+				profile = cached
+			} else {
+				profile = try self.profile(for: account.faceID)
+				profilesByFaceID[account.faceID] = profile
+			}
+			guard let profile else { return false }
+			return account.matches(host: account.host, profileID: profile.id)
 		}
 	}
 
@@ -175,17 +406,39 @@ package struct WebsitePasswordStore: Sendable {
 			return ASPasswordCredential(user: account.username, password: try local.password(afterVerifying: account, target: host))
 		}
 		_ = try verifiedProfile(for: account, host: host)
-		var query = keychain.query(service: Self.passwordService, account: account.storageKey)
+		let bytes = try readKeychainData(service: Self.passwordService, for: account, keychain: keychain)
+		guard let password = String(data: bytes, encoding: .utf8),
+			!password.isEmpty else { throw WebsitePasswordError.changed }
+		_ = try verifiedProfile(for: account, host: host)
+		return ASPasswordCredential(user: account.username, password: password)
+	}
+
+	package func totpCode(
+		afterVerifying account: WebsitePasswordAccount,
+		host: String,
+		at date: Date = Date()
+	) throws -> TOTPCode? {
+		guard let keychain else {
+			return try local.totp(afterVerifying: account, target: host, at: date)
+		}
+		_ = try verifiedProfile(for: account, host: host)
+		guard account.hasTOTP else { return nil }
+		let bytes = try readKeychainData(service: Self.totpService, for: account, keychain: keychain)
+		let configuration = try JSONDecoder().decode(TOTPConfiguration.self, from: bytes)
+		_ = try verifiedProfile(for: account, host: host)
+		return configuration.code(at: date)
+	}
+
+	private func readKeychainData(service: String, for account: WebsitePasswordAccount, keychain: PasskeyStore) throws -> Data {
+		var query = keychain.query(service: service, account: account.storageKey)
 		query[kSecAttrGeneric] = try account.metadata()
 		query[kSecReturnData] = true
 		var result: CFTypeRef?
 		let status = SecItemCopyMatching(query as CFDictionary, &result)
 		if status == errSecItemNotFound { throw WebsitePasswordError.changed }
 		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
-		guard let bytes = result as? Data, let password = String(data: bytes, encoding: .utf8),
-			!password.isEmpty else { throw WebsitePasswordError.changed }
-		_ = try verifiedProfile(for: account, host: host)
-		return ASPasswordCredential(user: account.username, password: password)
+		guard let bytes = result as? Data else { throw WebsitePasswordError.changed }
+		return bytes
 	}
 
 	private func accounts() throws -> [WebsitePasswordAccount] {

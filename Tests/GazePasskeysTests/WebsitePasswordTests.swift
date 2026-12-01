@@ -1,7 +1,84 @@
 import AuthenticationServices
+import Darwin
 import Foundation
+import Synchronization
 import Testing
 @testable import GazePasskeys
+
+private final class InMemoryLocalFillVault: LocalFillVault, Sendable {
+	private struct State: Sendable {
+		var blobs: [String: Data] = [:]
+		var onLoad: (@Sendable (String) -> Void)?
+		var failStoreKeyPrefix: String?
+	}
+
+	struct SimulatedStoreError: Error {}
+
+	private let state = Mutex(State())
+
+	func seedRaw(_ data: Data, for key: String) {
+		state.withLock { $0.blobs[key] = data }
+	}
+
+	func rawBlob(for key: String) -> Data? {
+		state.withLock { $0.blobs[key] }
+	}
+
+	func allKeys() -> [String] {
+		state.withLock { Array($0.blobs.keys).sorted() }
+	}
+
+	func setOnLoad(_ hook: (@Sendable (String) -> Void)?) {
+		state.withLock { $0.onLoad = hook }
+	}
+
+	func setFailStoreKeyPrefix(_ prefix: String?) {
+		state.withLock { $0.failStoreKeyPrefix = prefix }
+	}
+
+	func load<T: Decodable>(_ type: T.Type, from key: String) throws -> T? {
+		let hook = state.withLock { $0.onLoad }
+		hook?(key)
+		let data = state.withLock { $0.blobs[key] }
+		guard let data else { return nil }
+		return try JSONDecoder().decode(type, from: data)
+	}
+
+	func store<T: Encodable>(_ value: T, as key: String) throws {
+		if let prefix = state.withLock({ $0.failStoreKeyPrefix }), key.hasPrefix(prefix) {
+			throw SimulatedStoreError()
+		}
+		let data = try JSONEncoder().encode(value)
+		state.withLock { $0.blobs[key] = data }
+	}
+
+	func remove(_ key: String) throws {
+		state.withLock { _ = $0.blobs.removeValue(forKey: key) }
+	}
+}
+
+private func makeFixtureProfile(
+	id: UUID = UUID(),
+	faceID: UUID = UUID(),
+	name: String = "Owner",
+	isEnabled: Bool = true
+) throws -> PasskeyProfile {
+	let json = """
+	{
+	  "id": "\(id.uuidString)",
+	  "face": {
+	    "id": "\(faceID.uuidString)",
+	    "name": "\(name)",
+	    "prints": [],
+	    "embedder": "coreml:test",
+	    "cameraID": "built-in-test",
+	    "enrolledAt": 0,
+	    "isEnabled": \(isEnabled)
+	  }
+	}
+	"""
+	return try JSONDecoder().decode(PasskeyProfile.self, from: Data(json.utf8))
+}
 
 struct WebsitePasswordTests {
 	@Test func settingsNormalizesHTTPSAndPreservesSubdomains() {
@@ -37,5 +114,336 @@ struct WebsitePasswordTests {
 		#expect(anotherAssignment != saved)
 		#expect(anotherAssignment.storageKey == saved.storageKey)
 		#expect(anotherWebsite.storageKey != saved.storageKey)
+	}
+
+	@Test func legacyAccountJSONWithoutHasTOTPDecodesAsFalse() throws {
+		let id = UUID(), face = UUID(), profile = UUID(), revision = UUID()
+		let legacyJSON = """
+		{"faceID":"\(face.uuidString)","host":"login.example.com","id":"\(id.uuidString)","profileID":"\(profile.uuidString)","revision":"\(revision.uuidString)","username":"alice"}
+		"""
+		let decoded = try JSONDecoder().decode(WebsitePasswordAccount.self, from: Data(legacyJSON.utf8))
+		#expect(decoded.id == id)
+		#expect(decoded.hasTOTP == false)
+		// Metadata for accounts without TOTP must stay byte-identical to pre-v0.21 Keychain attributes.
+		#expect(String(decoding: try decoded.metadata(), as: UTF8.self) == legacyJSON)
+
+		let withTOTP = WebsitePasswordAccount(
+			id: id,
+			host: "login.example.com",
+			username: "alice",
+			faceID: face,
+			profileID: profile,
+			revision: revision,
+			hasTOTP: true
+		)
+		let roundTripped = try JSONDecoder().decode(WebsitePasswordAccount.self, from: try withTOTP.metadata())
+		#expect(roundTripped == withTOTP)
+		#expect(roundTripped.hasTOTP == true)
+	}
+
+	@Test func matchRankingPlacesExactHostsBeforeRelatedHosts() {
+		let face = UUID(), profile = UUID()
+		let exact = WebsitePasswordAccount(id: UUID(), host: "login.example.com", username: "a", faceID: face, profileID: profile, revision: UUID(), hasTOTP: true)
+		let related = WebsitePasswordAccount(id: UUID(), host: "example.com", username: "b", faceID: face, profileID: profile, revision: UUID())
+		let unrelated = WebsitePasswordAccount(id: UUID(), host: "other.com", username: "c", faceID: face, profileID: profile, revision: UUID())
+		let matches = WebsitePasswordStore.rankMatches([unrelated, related, exact], forHost: "login.example.com", includeRelated: true)
+		#expect(matches.map(\.account.id) == [exact.id, related.id])
+		#expect(matches.map(\.matchKind) == [.exact, .related])
+		let exactOnly = WebsitePasswordStore.rankMatches([unrelated, related, exact], forHost: "login.example.com", includeRelated: false)
+		#expect(exactOnly.map(\.account.id) == [exact.id])
+
+		let tenantA = WebsitePasswordAccount(id: UUID(), host: "alice.github.io", username: "a", faceID: face, profileID: profile, revision: UUID())
+		let tenantB = WebsitePasswordAccount(id: UUID(), host: "bob.github.io", username: "b", faceID: face, profileID: profile, revision: UUID())
+		let sharedMatches = WebsitePasswordStore.rankMatches([tenantA, tenantB], forHost: "alice.github.io", includeRelated: true)
+		#expect(sharedMatches.map(\.account.id) == [tenantA.id])
+		#expect(sharedMatches.map(\.matchKind) == [.exact])
+	}
+
+	@Test func legacyLocalFillStorageIndexDecodesWithoutTOTPSecretIDAndKeepsPassword() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let profile = try makeFixtureProfile()
+		let accountID = UUID()
+		let revision = UUID()
+		let secretID = UUID()
+		let profileData = try JSONEncoder().encode(profile)
+		let profileJSON = String(decoding: profileData, as: UTF8.self)
+		let legacyIndexJSON = """
+		{
+		  "entries": [
+		    {
+		      "account": {
+		        "id": "\(accountID.uuidString)",
+		        "host": "login.example.com",
+		        "username": "alice",
+		        "faceID": "\(profile.face.id.uuidString)",
+		        "profileID": "\(profile.id.uuidString)",
+		        "revision": "\(revision.uuidString)"
+		      },
+		      "secretID": "\(secretID.uuidString)"
+		    }
+		  ],
+		  "faces": [\(profileJSON)]
+		}
+		"""
+		vault.seedRaw(Data(legacyIndexJSON.utf8), for: "fill-index-v1-website")
+		try vault.store("s3cret-legacy-pw", as: "fill-secret-v1-website-\(secretID.uuidString)")
+
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in profile }
+		let store = WebsitePasswordStore(keychain: nil, local: local)
+
+		let listed = try store.list()
+		#expect(listed.count == 1)
+		#expect(listed[0].canFill == true)
+		#expect(listed[0].account.id == accountID)
+		#expect(listed[0].account.hasTOTP == false)
+
+		let credential = try store.credential(afterVerifying: listed[0].account, host: "login.example.com")
+		#expect(credential.user == "alice")
+		#expect(credential.password == "s3cret-legacy-pw")
+		#expect(try store.totpCode(afterVerifying: listed[0].account, host: "login.example.com", at: Date(timeIntervalSince1970: 59)) == nil)
+
+		// Upgrading a legacy entry with empty password and .set(...) keeps the legacy password intact.
+		try store.save(website: "login.example.com", username: "alice", password: "", totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: profile.face, replacing: listed[0].account)
+		let upgraded = try #require(try store.list().first?.account)
+		#expect(upgraded.hasTOTP == true)
+		#expect(try store.credential(afterVerifying: upgraded, host: "login.example.com").password == "s3cret-legacy-pw")
+		#expect(try store.totpCode(afterVerifying: upgraded, host: "login.example.com", at: Date(timeIntervalSince1970: 59))?.code == "287082")
+	}
+
+	@Test func totpLifecycleSetKeepClearAndValidation() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let profile = try makeFixtureProfile()
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in profile }
+		let store = WebsitePasswordStore(keychain: nil, local: local)
+		let rfcBase32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+		let otherBase32 = "JBSWY3DPEHPK3PXP"
+		let checkDate = Date(timeIntervalSince1970: 59)
+
+		// Reject invalid TOTP secret without leaving partial vault entries.
+		#expect(throws: TOTPError.invalidSecret) {
+			try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set("not-valid-base32!"), face: profile.face, replacing: nil)
+		}
+		#expect(vault.allKeys().isEmpty)
+
+		// Save with TOTP.
+		try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set(rfcBase32), face: profile.face, replacing: nil)
+		let created = try #require(try store.list().first?.account)
+		#expect(created.hasTOTP == true)
+		let code1 = try #require(try store.totpCode(afterVerifying: created, host: "login.example.com", at: checkDate))
+		#expect(code1.code == "287082")
+		#expect(code1.secondsRemaining == 1)
+		#expect(code1.period == 30)
+		let firstTOTPKeys = vault.allKeys().filter { $0.hasPrefix("fill-totp-v1-website-") }
+		#expect(firstTOTPKeys.count == 1)
+
+		// Update with empty password and .keep preserves password and TOTP, but rotates revision.
+		try store.save(website: "login.example.com", username: "alice", password: "", totp: .keep, face: profile.face, replacing: created)
+		let kept = try #require(try store.list().first?.account)
+		#expect(kept.hasTOTP == true)
+		#expect(kept != created)
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: created, host: "login.example.com", at: checkDate)
+		}
+		#expect(try store.credential(afterVerifying: kept, host: "login.example.com").password == "pw1")
+		#expect(try store.totpCode(afterVerifying: kept, host: "login.example.com", at: checkDate)?.code == "287082")
+
+		// Invalid TOTP on update preserves previous valid state.
+		#expect(throws: TOTPError.invalidSecret) {
+			try store.save(website: "login.example.com", username: "alice", password: "", totp: .set("bad"), face: profile.face, replacing: kept)
+		}
+		#expect(try store.list().first?.account == kept)
+		#expect(try store.totpCode(afterVerifying: kept, host: "login.example.com", at: checkDate)?.code == "287082")
+
+		// Replace TOTP with empty password and .set(newSecret); old TOTP blob is cleaned up.
+		try store.save(website: "login.example.com", username: "alice", password: nil, totp: .set(otherBase32), face: profile.face, replacing: kept)
+		let replaced = try #require(try store.list().first?.account)
+		#expect(replaced.hasTOTP == true)
+		let expectedOtherCode = try TOTPConfiguration.parse(otherBase32).code(at: checkDate)
+		#expect(try store.totpCode(afterVerifying: replaced, host: "login.example.com", at: checkDate) == expectedOtherCode)
+		#expect(try store.credential(afterVerifying: replaced, host: "login.example.com").password == "pw1")
+		let secondTOTPKeys = vault.allKeys().filter { $0.hasPrefix("fill-totp-v1-website-") }
+		#expect(secondTOTPKeys.count == 1)
+		#expect(secondTOTPKeys != firstTOTPKeys)
+
+		// Clear TOTP with empty password and .clear; TOTP blob is removed, password remains intact.
+		try store.save(website: "login.example.com", username: "alice", password: "", totp: .clear, face: profile.face, replacing: replaced)
+		let cleared = try #require(try store.list().first?.account)
+		#expect(cleared.hasTOTP == false)
+		#expect(vault.allKeys().filter { $0.hasPrefix("fill-totp-v1-website-") }.isEmpty)
+		#expect(try store.totpCode(afterVerifying: cleared, host: "login.example.com", at: checkDate) == nil)
+		#expect(try store.credential(afterVerifying: cleared, host: "login.example.com").password == "pw1")
+
+		// Re-add TOTP then remove account: both password and TOTP blobs are removed.
+		try store.save(website: "login.example.com", username: "alice", password: "", totp: .set(rfcBase32), face: profile.face, replacing: cleared)
+		let reAdded = try #require(try store.list().first?.account)
+		try store.remove(reAdded)
+		#expect(try store.list().isEmpty)
+		#expect(vault.allKeys().filter { $0.hasPrefix("fill-secret-v1-website-") }.isEmpty)
+		#expect(vault.allKeys().filter { $0.hasPrefix("fill-totp-v1-website-") }.isEmpty)
+	}
+
+	@Test func totpReadsFailClosedOnRevocationHostMismatchAndTOCTOU() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let profile = try makeFixtureProfile()
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in profile }
+		let store = WebsitePasswordStore(keychain: nil, local: local)
+		try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: profile.face, replacing: nil)
+		let account = try #require(try store.list().first?.account)
+
+		// Related host does not pass verified host check; caller must pass resolvedHost (account.host).
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: account, host: "example.com", at: Date(timeIntervalSince1970: 59))
+		}
+
+		// Simulate TOCTOU mutation while reading the TOTP secret from vault: post-read check fails closed.
+		let totpKey = try #require(vault.allKeys().first { $0.hasPrefix("fill-totp-v1-website-") })
+		vault.setOnLoad { key in
+			if key == totpKey {
+				try? vault.remove("fill-index-v1-website")
+			}
+		}
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try local.totp(afterVerifying: account, target: "login.example.com", at: Date(timeIntervalSince1970: 59))
+		}
+		vault.setOnLoad(nil)
+
+		// Revoking the face omits the account from candidates and blocks TOTP code generation.
+		try store.save(website: "example.com", username: "bob", password: "pw2", totp: .set("JBSWY3DPEHPK3PXP"), face: profile.face, replacing: nil)
+		let activeAccount = try #require(try store.candidates(matchingHost: "example.com", includeRelated: false).first?.account)
+		try store.revokeFaces([profile.face.id])
+		#expect(try store.candidates(matchingHost: "example.com", includeRelated: true).isEmpty)
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: activeAccount, host: "example.com", at: Date(timeIntervalSince1970: 59))
+		}
+	}
+
+	@Test func storeCandidatesRanksExactBeforeRelatedAndRespectsFaceStatus() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let activeProfile = try makeFixtureProfile(name: "Active")
+		let revokedProfile = try makeFixtureProfile(name: "Revoked")
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { face in
+			face.id == activeProfile.face.id ? activeProfile : revokedProfile
+		}
+		let store = WebsitePasswordStore(keychain: nil, local: local)
+
+		try store.save(website: "example.com", username: "root", password: "p1", face: activeProfile.face, replacing: nil)
+		try store.save(website: "login.example.com", username: "exact", password: "p2", totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: activeProfile.face, replacing: nil)
+		try store.save(website: "app.example.com", username: "revoked", password: "p3", face: revokedProfile.face, replacing: nil)
+		try store.save(website: "other.org", username: "other", password: "p4", face: activeProfile.face, replacing: nil)
+		try store.revokeFaces([revokedProfile.face.id])
+
+		let withRelated = try store.candidates(matchingHost: "login.example.com", includeRelated: true)
+		#expect(withRelated.map(\.account.username) == ["exact", "root"])
+		#expect(withRelated.map(\.matchKind) == [.exact, .related])
+		#expect(withRelated.map(\.account.hasTOTP) == [true, false])
+
+		let exactOnly = try store.candidates(matchingHost: "login.example.com", includeRelated: false)
+		#expect(exactOnly.map(\.account.username) == ["exact"])
+		#expect(exactOnly.map(\.matchKind) == [.exact])
+	}
+
+	@Test func withFileLockCreatesSecureLockFileRejectsSymlinkAndSerializesAccess() async throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let profile = try makeFixtureProfile()
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in profile }
+		let expectedLockURL = lockDir.appendingPathComponent("com.pearleseed.Gaze.local-fill-website.lock")
+
+		let value = try local.withFileLock { 42 }
+		#expect(value == 42)
+		let attrs = try FileManager.default.attributesOfItem(atPath: expectedLockURL.path)
+		let permissions = attrs[.posixPermissions] as? Int
+		#expect(permissions == 0o600)
+
+		// Concurrent callers on separate fds must serialize via flock rather than overlapping.
+		let activeCount = Mutex(0)
+		let maxConcurrent = Mutex(0)
+		try await withThrowingTaskGroup(of: Void.self) { group in
+			for _ in 0..<6 {
+				group.addTask {
+					try local.withFileLock {
+						let current = activeCount.withLock { count -> Int in
+							count += 1
+							return count
+						}
+						maxConcurrent.withLock { $0 = max($0, current) }
+						Thread.sleep(forTimeInterval: 0.015)
+						activeCount.withLock { $0 -= 1 }
+					}
+				}
+			}
+			try await group.waitForAll()
+		}
+		#expect(maxConcurrent.withLock { $0 } == 1)
+
+		// Symlink at lock path must fail closed due to O_NOFOLLOW.
+		try FileManager.default.removeItem(at: expectedLockURL)
+		let decoy = lockDir.appendingPathComponent("decoy")
+		try Data().write(to: decoy)
+		try FileManager.default.createSymbolicLink(at: expectedLockURL, withDestinationURL: decoy)
+		#expect(throws: (any Error).self) {
+			try local.withFileLock { }
+		}
+	}
+
+	@Test func saveRollsBackNewSecretsOnVaultWriteFailureAndPreservesTOTPOnRename() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent("gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let profile = try makeFixtureProfile()
+		let local = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in profile }
+		let store = WebsitePasswordStore(keychain: nil, local: local)
+		let rfcBase32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+		let checkDate = Date(timeIntervalSince1970: 59)
+
+		// If TOTP write fails after password write, the newly created password secret must be rolled back.
+		vault.setFailStoreKeyPrefix("fill-totp-v1-website-")
+		#expect(throws: InMemoryLocalFillVault.SimulatedStoreError.self) {
+			try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set(rfcBase32), face: profile.face, replacing: nil)
+		}
+		#expect(vault.allKeys().isEmpty)
+
+		// If index write fails, both newly created password and TOTP secrets must be rolled back.
+		vault.setFailStoreKeyPrefix("fill-index-v1-website")
+		#expect(throws: InMemoryLocalFillVault.SimulatedStoreError.self) {
+			try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set(rfcBase32), face: profile.face, replacing: nil)
+		}
+		#expect(vault.allKeys().isEmpty)
+		vault.setFailStoreKeyPrefix(nil)
+
+		// Save valid entry, then verify host/username change requires password and keeps TOTP when password is provided.
+		try store.save(website: "login.example.com", username: "alice", password: "pw1", totp: .set(rfcBase32), face: profile.face, replacing: nil)
+		let initial = try #require(try store.list().first?.account)
+		#expect(throws: WebsitePasswordError.missingPassword) {
+			try store.save(website: "auth.example.com", username: "alice", password: "", totp: .keep, face: profile.face, replacing: initial)
+		}
+		try store.save(website: "auth.example.com", username: "alice-renamed", password: "pw2", totp: .keep, face: profile.face, replacing: initial)
+		let renamed = try #require(try store.list().first?.account)
+		#expect(renamed.host == "auth.example.com")
+		#expect(renamed.username == "alice-renamed")
+		#expect(renamed.hasTOTP == true)
+		#expect(try store.credential(afterVerifying: renamed, host: "auth.example.com").password == "pw2")
+		#expect(try store.totpCode(afterVerifying: renamed, host: "auth.example.com", at: checkDate)?.code == "287082")
 	}
 }
