@@ -242,25 +242,37 @@ struct BrowserPasswordConnectionTests {
 
 		let status = BrowserStatusResponse(
 			protocolVersion: 2,
-			ready: true,
-			readinessIssue: nil,
+			ready: false,
+			readinessIssue: "Camera access is required. Allow Camera in Gaze Settings.",
+			readinessTarget: SettingsDestinationTarget(pane: "security", section: "permissionsSection"),
 			appVersion: "0.21.0",
 			browserTitle: "Google Chrome",
 			isPaused: false,
 			isLockedOut: false,
-			cameraAuthorized: true,
+			cameraAuthorized: false,
 			enrolledFaces: [BrowserEnrolledFaceSummary(id: faceID, name: "Owner", builtInCamera: true)],
 			websiteLockEnabled: false,
 			lockedSiteCount: 0,
 			lockEpoch: nil
 		)
-		let statusJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(status)) as? [String: Any])
+		let statusData = try JSONEncoder().encode(status)
+		let statusJSON = try #require(JSONSerialization.jsonObject(with: statusData) as? [String: Any])
 		#expect(statusJSON["protocolVersion"] as? Int == 2)
-		#expect(statusJSON["ready"] as? Bool == true)
+		#expect(statusJSON["ready"] as? Bool == false)
+		let readinessTargetJSON = try #require(statusJSON["readinessTarget"] as? [String: Any])
+		#expect(readinessTargetJSON["pane"] as? String == "security")
+		#expect(readinessTargetJSON["section"] as? String == "permissionsSection")
 		#expect(statusJSON["appVersion"] as? String == "0.21.0")
 		#expect(statusJSON["browserTitle"] as? String == "Google Chrome")
 		#expect(statusJSON["websiteLockEnabled"] as? Bool == false)
 		#expect(statusJSON["lockedSiteCount"] as? Int == 0)
+
+		// Legacy status payload without readinessTarget decodes cleanly as nil.
+		var legacyStatusDict = statusJSON
+		legacyStatusDict.removeValue(forKey: "readinessTarget")
+		let legacyStatusData = try JSONSerialization.data(withJSONObject: legacyStatusDict)
+		let decodedLegacyStatus = try JSONDecoder().decode(BrowserStatusResponse.self, from: legacyStatusData)
+		#expect(decodedLegacyStatus.readinessTarget == nil)
 
 		let summary = BrowserAccountSummary(
 			id: accountID,
@@ -367,6 +379,33 @@ struct BrowserPasswordConnectionTests {
 
 		let noModels = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(modelsAvailable: false))
 		#expect(noModels?.errorCode == .temporarilyUnavailable)
+
+		let cameraDeniedAndNoFaceStatus = BrowserPasswordNativeHost.makeStatusResponse(
+			browserTitle: "Google Chrome",
+			appVersion: "0.21.0",
+			snapshot: makeSnapshot(cameraAuthorized: false, hasEnabledFaces: false, hasBuiltInFace: false, hasConsistentPinnedCamera: false),
+			enrolledFaces: [],
+			websiteLockEnabled: false,
+			lockedSiteCount: 0,
+			lockEpoch: nil
+		)
+		#expect(!cameraDeniedAndNoFaceStatus.ready)
+		#expect(cameraDeniedAndNoFaceStatus.readinessTarget == SettingsDestinationTarget(pane: "security", section: "permissionsSection"))
+
+		let mixedCameraStatus = BrowserPasswordNativeHost.makeStatusResponse(
+			browserTitle: "Google Chrome",
+			appVersion: "0.21.0",
+			snapshot: makeSnapshot(hasConsistentPinnedCamera: false),
+			enrolledFaces: [
+				BrowserEnrolledFaceSummary(id: UUID(), name: "Built-In", builtInCamera: true),
+				BrowserEnrolledFaceSummary(id: UUID(), name: "External", builtInCamera: false),
+			],
+			websiteLockEnabled: false,
+			lockedSiteCount: 0,
+			lockEpoch: nil
+		)
+		#expect(!mixedCameraStatus.ready)
+		#expect(mixedCameraStatus.readinessTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
 	}
 
 	@Test func validateOwnerApprovalPrioritizesCancellationOverOwnerAuthCancelled() throws {

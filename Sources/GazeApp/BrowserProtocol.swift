@@ -201,6 +201,7 @@ struct BrowserStatusResponse: Codable, Equatable, Sendable {
 	let protocolVersion: Int
 	let ready: Bool
 	let readinessIssue: String?
+	let readinessTarget: SettingsDestinationTarget?
 	let appVersion: String
 	let browserTitle: String
 	let isPaused: Bool
@@ -210,6 +211,36 @@ struct BrowserStatusResponse: Codable, Equatable, Sendable {
 	let websiteLockEnabled: Bool
 	let lockedSiteCount: Int
 	let lockEpoch: String?
+
+	init(
+		protocolVersion: Int,
+		ready: Bool,
+		readinessIssue: String?,
+		readinessTarget: SettingsDestinationTarget? = nil,
+		appVersion: String,
+		browserTitle: String,
+		isPaused: Bool,
+		isLockedOut: Bool,
+		cameraAuthorized: Bool,
+		enrolledFaces: [BrowserEnrolledFaceSummary],
+		websiteLockEnabled: Bool,
+		lockedSiteCount: Int,
+		lockEpoch: String?
+	) {
+		self.protocolVersion = protocolVersion
+		self.ready = ready
+		self.readinessIssue = readinessIssue
+		self.readinessTarget = readinessTarget
+		self.appVersion = appVersion
+		self.browserTitle = browserTitle
+		self.isPaused = isPaused
+		self.isLockedOut = isLockedOut
+		self.cameraAuthorized = cameraAuthorized
+		self.enrolledFaces = enrolledFaces
+		self.websiteLockEnabled = websiteLockEnabled
+		self.lockedSiteCount = lockedSiteCount
+		self.lockEpoch = lockEpoch
+	}
 }
 
 struct BrowserLockRuleSummary: Codable, Equatable, Sendable {

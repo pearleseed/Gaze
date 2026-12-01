@@ -8,6 +8,7 @@ import {
   performSiteUnlock,
   requestOriginPermissionAndLock,
   requestPendingHostPermission,
+  resolveReadinessSettingsTarget,
   setTabsBadgePreference,
   writeClipboardText,
 } from '../../BrowserExtension/popup.mjs';
@@ -355,5 +356,124 @@ test('permission request rejections return structured failure and performSiteUnl
     /Background unavailable\./,
   );
   assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1], { type: 'status:lastActionResult', clear: true });
+});
+
+test('resolveReadinessSettingsTarget prefers status.readinessTarget and aligns fallback ordering with native host', () => {
+  // Explicit native readinessTarget wins
+  assert.deepEqual(
+    resolveReadinessSettingsTarget({
+      isPaused: false,
+      isLockedOut: false,
+      cameraAuthorized: true,
+      enrolledFaces: [{ id: '1', name: 'BuiltIn', builtInCamera: true }],
+      readinessTarget: { pane: 'face', section: 'hero' },
+    }),
+    { pane: 'face', section: 'hero' },
+  );
+
+  // Fallback: camera denied + no built-in face prioritizes security/permissionsSection before face checks
+  assert.deepEqual(
+    resolveReadinessSettingsTarget({
+      isPaused: false,
+      isLockedOut: false,
+      cameraAuthorized: false,
+      enrolledFaces: [],
+    }),
+    { pane: 'security', section: 'permissionsSection' },
+  );
+
+  // Fallback: paused or lockedOut takes precedence over cameraAuthorized
+  assert.deepEqual(
+    resolveReadinessSettingsTarget({
+      isPaused: true,
+      isLockedOut: false,
+      cameraAuthorized: false,
+      enrolledFaces: [],
+    }),
+    { pane: 'face', section: 'hero' },
+  );
+
+  // Fallback: mixed built-in + external camera faces routes to face/hero via every()
+  assert.deepEqual(
+    resolveReadinessSettingsTarget({
+      isPaused: false,
+      isLockedOut: false,
+      cameraAuthorized: true,
+      enrolledFaces: [
+        { id: '1', name: 'BuiltIn', builtInCamera: true },
+        { id: '2', name: 'External', builtInCamera: false },
+      ],
+    }),
+    { pane: 'face', section: 'hero' },
+  );
+
+  // Fallback: camera authorized + all built-in faces -> browserConnectionSection
+  assert.deepEqual(
+    resolveReadinessSettingsTarget({
+      isPaused: false,
+      isLockedOut: false,
+      cameraAuthorized: true,
+      enrolledFaces: [{ id: '1', name: 'BuiltIn', builtInCamera: true }],
+    }),
+    { pane: 'security', section: 'browserConnectionSection' },
+  );
+});
+
+test('performSiteUnlock waits for port readiness on face unlock and aborts cleanly if disconnected', async () => {
+  const messages = [];
+  let resolveReady;
+  const readyWait = new Promise(resolve => {
+    resolveReady = resolve;
+  });
+
+  const disconnectedPromise = performSiteUnlock({
+    origin: 'https://mail.google.com',
+    tabId: 10,
+    mode: 'face',
+    requestId: 'req-face-1',
+    clientId: 'client-1',
+    ensurePortReady: () => readyWait,
+    runtime: {
+      async sendMessage(msg) {
+        messages.push(msg);
+        return { ok: true };
+      },
+    },
+  });
+
+  // Must not send siteLock:unlock before port readiness settles
+  assert.equal(messages.length, 0);
+  resolveReady(false);
+  const aborted = await disconnectedPromise;
+  assert.equal(aborted.ok, false);
+  assert.equal(aborted.errorCode, 'cancelled');
+  assert.deepEqual(messages, [{ type: 'status:lastActionResult', clear: true }]);
+
+  // Connected path sends siteLock:unlock only after ensurePortReady resolves true
+  messages.length = 0;
+  let resolveConnected;
+  const connectedPromise = performSiteUnlock({
+    origin: 'https://mail.google.com',
+    tabId: 10,
+    mode: 'face',
+    requestId: 'req-face-2',
+    clientId: 'client-1',
+    ensurePortReady: () => new Promise(resolve => {
+      resolveConnected = resolve;
+    }),
+    runtime: {
+      async sendMessage(msg) {
+        messages.push(msg);
+        if (msg.type === 'siteLock:unlock') return { ok: true, unlocked: true };
+        return { ok: true };
+      },
+    },
+  });
+  assert.equal(messages.length, 0);
+  resolveConnected(true);
+  const okRes = await connectedPromise;
+  assert.equal(okRes.ok, true);
+  assert.equal(messages[0].type, 'siteLock:unlock');
   assert.deepEqual(messages[1], { type: 'status:lastActionResult', clear: true });
 });

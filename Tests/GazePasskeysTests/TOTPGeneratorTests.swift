@@ -110,4 +110,29 @@ struct TOTPGeneratorTests {
 		#expect(decoded == original)
 		#expect(decoded.code(at: Date(timeIntervalSince1970: 1_234_567_890)) == original.code(at: Date(timeIntervalSince1970: 1_234_567_890)))
 	}
+
+	@Test func decodableRejectsCorruptedPeriodDigitsAndShortSecret() {
+		let validSecretBase64 = Data(repeating: 0x42, count: 10).base64EncodedString()
+		let shortSecretBase64 = Data(repeating: 0x42, count: 9).base64EncodedString()
+
+		let zeroPeriodJSON = Data(#"{"algorithm":"sha1","digits":6,"period":0,"secret":"\#(validSecretBase64)"}"#.utf8)
+		#expect(throws: TOTPError.invalidPeriod) {
+			try JSONDecoder().decode(TOTPConfiguration.self, from: zeroPeriodJSON)
+		}
+
+		let oversizedPeriodJSON = Data(#"{"algorithm":"sha1","digits":6,"period":121,"secret":"\#(validSecretBase64)"}"#.utf8)
+		#expect(throws: TOTPError.invalidPeriod) {
+			try JSONDecoder().decode(TOTPConfiguration.self, from: oversizedPeriodJSON)
+		}
+
+		let invalidDigitsJSON = Data(#"{"algorithm":"sha1","digits":7,"period":30,"secret":"\#(validSecretBase64)"}"#.utf8)
+		#expect(throws: TOTPError.invalidDigits) {
+			try JSONDecoder().decode(TOTPConfiguration.self, from: invalidDigitsJSON)
+		}
+
+		let shortSecretJSON = Data(#"{"algorithm":"sha1","digits":6,"period":30,"secret":"\#(shortSecretBase64)"}"#.utf8)
+		#expect(throws: TOTPError.invalidSecret) {
+			try JSONDecoder().decode(TOTPConfiguration.self, from: shortSecretJSON)
+		}
+	}
 }

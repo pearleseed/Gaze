@@ -4,6 +4,7 @@
   var SVG_NS = 'http://www.w3.org/2000/svg';
   var HOST_ATTR = 'data-gaze-shield';
   var HOST_STYLES = {
+    all: 'initial',
     position: 'fixed',
     inset: '0',
     top: '0',
@@ -29,13 +30,32 @@
     opacity: '1',
   };
 
-  function applyStyles(el, styles) {
+  function toCssProp(key) {
+    var kebab = key.replace(/[A-Z]/g, function (ch) {
+      return '-' + ch.toLowerCase();
+    });
+    if (
+      kebab.indexOf('webkit-') === 0 ||
+      kebab.indexOf('moz-') === 0 ||
+      kebab.indexOf('ms-') === 0 ||
+      kebab.indexOf('o-') === 0
+    ) {
+      return '-' + kebab;
+    }
+    return kebab;
+  }
+
+  function applyStyles(el, styles, important) {
     if (!el || !el.style || !styles) return;
+    var useImportantSetProperty = Boolean(important) && typeof el.style.setProperty === 'function';
     var keys = Object.keys(styles);
     for (var i = 0; i < keys.length; i += 1) {
       var key = keys[i];
-      if (el.style[key] !== styles[key]) {
-        el.style[key] = styles[key];
+      var value = styles[key];
+      if (useImportantSetProperty) {
+        el.style.setProperty(toCssProp(key), value, 'important');
+      } else if (el.style[key] !== value) {
+        el.style[key] = value;
       }
     }
   }
@@ -102,7 +122,7 @@
     host.setAttribute('role', 'dialog');
     host.setAttribute('aria-modal', 'true');
     host.setAttribute('aria-label', 'Locked by Gaze');
-    applyStyles(host, HOST_STYLES);
+    applyStyles(host, HOST_STYLES, true);
 
     var shadow = host.attachShadow({ mode: 'closed' });
 
@@ -260,7 +280,7 @@
         if (host.hidden) {
           host.hidden = false;
         }
-        applyStyles(host, HOST_STYLES);
+        applyStyles(host, HOST_STYLES, true);
         if (observer && typeof observer.takeRecords === 'function') {
           observer.takeRecords();
         }
@@ -282,7 +302,7 @@
       if (host.hidden) {
         host.hidden = false;
       }
-      applyStyles(host, HOST_STYLES);
+      applyStyles(host, HOST_STYLES, true);
       if (host.parentNode !== doc.documentElement) {
         doc.documentElement.append(host);
       }
@@ -303,8 +323,15 @@
     }
 
     function setButtonsDisabled(disabled) {
-      faceButton.disabled = disabled;
-      ownerFallbackButton.disabled = disabled;
+      var isDisabled = Boolean(disabled);
+      faceButton.disabled = isDisabled;
+      ownerFallbackButton.disabled = isDisabled;
+      var feedback = {
+        opacity: isDisabled ? '0.5' : '1',
+        cursor: isDisabled ? 'not-allowed' : 'pointer',
+      };
+      applyStyles(faceButton, feedback);
+      applyStyles(ownerFallbackButton, feedback);
     }
 
     function unmount() {

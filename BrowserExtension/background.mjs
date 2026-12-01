@@ -1403,7 +1403,7 @@ export function createLockController(chromeApi, broker, options = {}) {
       await _reconcileAlarms({ relockExpired: false });
 
       const hasActiveLease = Object.values(nextLeases).some(lease => lease?.origin === normalizedOrigin);
-      if (hasPerm && (shouldRelockOrigin || (action === 'add' && !hasActiveLease))) {
+      if (updatedState.websiteLockEnabled && hasPerm && (shouldRelockOrigin || (action === 'add' && !hasActiveLease))) {
         await sendRelockForOrigins([normalizedOrigin], { allowInjectFallback: true });
       }
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
@@ -1492,10 +1492,14 @@ export function createLockController(chromeApi, broker, options = {}) {
       if (windowId !== WINDOW_ID_NONE) {
         const state = await readLockSession();
         if (Object.keys(state.siteLeases).length > 0) {
-          const currentNow = now();
-          if (lastEpochCheckMs === null || currentNow - lastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
-            lastEpochCheckMs = currentNow;
-            await _checkEpoch();
+          await _reconcileAlarms({ relockExpired: true });
+          const afterReconcile = await readLockSession();
+          if (Object.keys(afterReconcile.siteLeases).length > 0) {
+            const currentNow = now();
+            if (lastEpochCheckMs === null || currentNow - lastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
+              lastEpochCheckMs = currentNow;
+              await _checkEpoch();
+            }
           }
         }
       }

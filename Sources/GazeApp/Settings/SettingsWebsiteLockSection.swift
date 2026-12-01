@@ -253,7 +253,9 @@ struct SettingsWebsiteLockSection: View {
 		}
 		.contextMenu {
 			Button("Edit…") { editor = .init(rule: rule) }
+				.disabled(pending)
 			Button("Remove \(rule.host)", role: .destructive) { removeRule(rule) }
+				.disabled(pending)
 		}
 	}
 
@@ -485,28 +487,40 @@ private struct WebsiteLockEditor: View {
 	}
 
 	var body: some View {
-		VStack(alignment: .leading, spacing: 15) {
+		VStack(alignment: .leading, spacing: 0) {
 			HStack(spacing: 9) {
 				IconTile(symbol: "lock.shield")
 				Text(draft.rule == nil ? "Add Locked Website" : "Edit Locked Website")
 					.font(.title2.weight(.semibold))
 					.accessibilityAddTraits(.isHeader)
 			}
+			.padding(.horizontal, 22)
+			.padding(.top, 22)
+			.padding(.bottom, 15)
 
-			websiteSection.disabled(saving)
-			facesSection.disabled(saving)
-			relockSection.disabled(saving)
+			ScrollView {
+				VStack(alignment: .leading, spacing: 15) {
+					websiteSection.disabled(saving)
+					facesSection.disabled(saving)
+					relockSection.disabled(saving)
 
-			if let message {
-				Label(message, systemImage: "exclamationmark.circle")
-					.font(Typography.detail)
-					.foregroundStyle(Theme.warning)
-					.fixedSize(horizontal: false, vertical: true)
+					if let message {
+						Label(message, systemImage: "exclamationmark.circle")
+							.font(Typography.detail)
+							.foregroundStyle(Theme.warning)
+							.fixedSize(horizontal: false, vertical: true)
+					}
+				}
+				.padding(.horizontal, 22)
+				.padding(.vertical, 2)
 			}
+			.scrollBounceBehavior(.basedOnSize)
 
 			footer
+				.padding(.horizontal, 22)
+				.padding(.top, 15)
+				.padding(.bottom, 22)
 		}
-		.padding(22)
 		.frame(width: 490)
 		.environment(\.nativeSettingsForm, false)
 		.defaultFocus($focusedField, .website)

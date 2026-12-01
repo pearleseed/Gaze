@@ -43,6 +43,13 @@ package struct TOTPConfiguration: Codable, Equatable, Sendable {
 	package let period: Int
 	private let secret: Data
 
+	private enum CodingKeys: String, CodingKey {
+		case algorithm
+		case digits
+		case period
+		case secret
+	}
+
 	package init(
 		secret: Data,
 		algorithm: TOTPAlgorithm = .sha1,
@@ -62,6 +69,15 @@ package struct TOTPConfiguration: Codable, Equatable, Sendable {
 		self.algorithm = algorithm
 		self.digits = digits
 		self.period = period
+	}
+
+	package init(from decoder: any Decoder) throws {
+		let container = try decoder.container(keyedBy: CodingKeys.self)
+		let secret = try container.decode(Data.self, forKey: .secret)
+		let algorithm = try container.decode(TOTPAlgorithm.self, forKey: .algorithm)
+		let digits = try container.decode(Int.self, forKey: .digits)
+		let period = try container.decode(Int.self, forKey: .period)
+		try self.init(secret: secret, algorithm: algorithm, digits: digits, period: period)
 	}
 
 	package static func parse(_ input: String) throws -> Self {

@@ -135,15 +135,47 @@ export async function requestPendingHostPermission({
   return { ok: true, data };
 }
 
+export function resolveReadinessSettingsTarget(status) {
+  if (status?.readinessTarget?.pane && status?.readinessTarget?.section) {
+    return {
+      pane: status.readinessTarget.pane,
+      section: status.readinessTarget.section,
+    };
+  }
+  if (status?.isPaused || status?.isLockedOut) {
+    return { pane: 'face', section: 'hero' };
+  }
+  if (!status?.cameraAuthorized) {
+    return { pane: 'security', section: 'permissionsSection' };
+  }
+  const faces = Array.isArray(status?.enrolledFaces) ? status.enrolledFaces : [];
+  if (faces.length === 0 || !faces.every(face => face.builtInCamera)) {
+    return { pane: 'face', section: 'hero' };
+  }
+  return { pane: 'security', section: 'browserConnectionSection' };
+}
+
 export async function performSiteUnlock({
   origin,
   tabId = null,
   mode = 'face',
   requestId = null,
   clientId = null,
+  ensurePortReady = null,
   runtime = globalThis.chrome?.runtime,
 }) {
   try {
+    if (mode === 'face' && typeof ensurePortReady === 'function') {
+      const connected = await ensurePortReady();
+      if (!connected) {
+        return {
+          ok: false,
+          errorCode: 'cancelled',
+          error: 'Popup connection closed.',
+          settingsTarget: null,
+        };
+      }
+    }
     return await runtime.sendMessage({
       type: 'siteLock:unlock',
       origin,
@@ -1254,6 +1286,10 @@ async function handleUnlockCurrentSite(mode) {
       mode,
       requestId,
       clientId,
+      ensurePortReady: async () => {
+        await readyPromise;
+        return portConnected;
+      },
       runtime: chrome.runtime,
     });
     if (!response?.ok) {
@@ -1278,12 +1314,10 @@ async function handleUnlockCurrentSite(mode) {
 async function handleUpdateLockRule(patch, successMessage) {
   if (!state.origin || state.busy) return;
   setBusy(true);
-  if (patch.allowedFaceIDs === null || patch.relockPolicy) {
-    showBanner({
-      kind: 'info',
-      text: 'Updating Website Lock rule…',
-    });
-  }
+  showBanner({
+    kind: 'info',
+    text: 'Updating Website Lock rule…',
+  });
   try {
     const result = await performMutateLockRule({
       payload: {
@@ -1571,11 +1605,7 @@ async function init() {
     } else {
       setReadiness('warning', status.isPaused ? 'Paused' : 'Needs Setup');
       if (status.readinessIssue) {
-        const target = status.isPaused || status.isLockedOut || !status.enrolledFaces?.some(f => f.builtInCamera)
-          ? { pane: 'face', section: 'hero' }
-          : !status.cameraAuthorized
-            ? { pane: 'security', section: 'permissionsSection' }
-            : { pane: 'security', section: 'browserConnectionSection' };
+        const target = resolveReadinessSettingsTarget(status);
         state.headerSettingsTarget = target;
         if (els.banner.hidden) {
           showBanner({

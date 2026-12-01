@@ -576,3 +576,85 @@ test('remount cancels in-flight attemptUnlock so buttons remain usable and stale
   await shield.attemptUnlock('face', { ok: false, error: 'Miss 3' });
   assert.equal(shield.ownerFallbackButton.dataset.prominent, 'true');
 });
+
+test('shield uses setProperty(..., "important") including all: initial on host.style, enforces on heal, and updates disabled button feedback', async () => {
+  const { mountShield } = require('../../BrowserExtension/shield.js');
+  const env = createMockDomEnv();
+  const hostCalls = [];
+  const origCreateElement = env.doc.createElement.bind(env.doc);
+  let createdFirstDiv = false;
+
+  env.doc.createElement = tag => {
+    const el = origCreateElement(tag);
+    if (!createdFirstDiv && String(tag).toLowerCase() === 'div') {
+      createdFirstDiv = true;
+      el._styleData = {};
+      el.style = {
+        setProperty(prop, value, priority) {
+          hostCalls.push({ prop, value, priority });
+          el._styleData[prop] = { value, priority };
+        },
+        getPropertyValue(prop) {
+          return el._styleData[prop]?.value ?? '';
+        },
+        getPropertyPriority(prop) {
+          return el._styleData[prop]?.priority ?? '';
+        },
+      };
+    }
+    return el;
+  };
+
+  let resolveUnlock;
+  const shield = mountShield(env.doc, {
+    host: 'mail.google.com',
+    onUnlock: () => new Promise(resolve => {
+      resolveUnlock = resolve;
+    }),
+  });
+
+  assert.ok(hostCalls.length > 0);
+  assert.deepEqual(hostCalls[0], { prop: 'all', value: 'initial', priority: 'important' });
+
+  for (const expectedProp of [
+    'all',
+    'position',
+    'inset',
+    'z-index',
+    'display',
+    'backdrop-filter',
+    '-webkit-backdrop-filter',
+    'pointer-events',
+    'visibility',
+    'opacity',
+  ]) {
+    const match = hostCalls.find(call => call.prop === expectedProp);
+    assert.ok(match, `Expected setProperty call for ${expectedProp}`);
+    assert.equal(match.priority, 'important');
+  }
+
+  // Tamper and trigger observer -> heal() must re-enforce all: initial and critical host styles with !important
+  hostCalls.length = 0;
+  shield.host.style.setProperty('display', 'none', '');
+  env.triggerObserver();
+  assert.deepEqual(hostCalls[1], { prop: 'all', value: 'initial', priority: 'important' });
+  const healedDisplay = hostCalls.find((call, idx) => idx > 0 && call.prop === 'display');
+  assert.deepEqual(healedDisplay, { prop: 'display', value: 'flex', priority: 'important' });
+
+  // Disabled button feedback during pending unlock
+  const unlockPromise = shield.attemptUnlock('face');
+  assert.equal(shield.faceButton.disabled, true);
+  assert.equal(shield.ownerFallbackButton.disabled, true);
+  assert.equal(shield.faceButton.style.opacity, '0.5');
+  assert.equal(shield.faceButton.style.cursor, 'not-allowed');
+  assert.equal(shield.ownerFallbackButton.style.opacity, '0.5');
+  assert.equal(shield.ownerFallbackButton.style.cursor, 'not-allowed');
+
+  resolveUnlock({ ok: false, error: 'Try again.' });
+  await unlockPromise;
+  assert.equal(shield.faceButton.disabled, false);
+  assert.equal(shield.faceButton.style.opacity, '1');
+  assert.equal(shield.faceButton.style.cursor, 'pointer');
+  assert.equal(shield.ownerFallbackButton.style.opacity, '1');
+  assert.equal(shield.ownerFallbackButton.style.cursor, 'pointer');
+});

@@ -204,23 +204,44 @@ public enum BrowserPasswordNativeHost {
 		let lockout = LockoutManager()
 		let lockStore = WebsiteLockStore()
 		let (snapshot, enrolledSummaries) = readinessSnapshot(enrollment: enrollment, lockout: lockout)
-		let issue = readinessFailure(from: snapshot)
 		let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
-		try reply(BrowserStatusResponse(
-			protocolVersion: 2,
-			ready: issue == nil,
-			readinessIssue: issue?.error,
-			appVersion: appVersion,
+		try reply(makeStatusResponse(
 			browserTitle: browser.title,
-			isPaused: snapshot.isPaused,
-			isLockedOut: snapshot.isLockedOut,
-			cameraAuthorized: snapshot.cameraAuthorized,
+			appVersion: appVersion,
+			snapshot: snapshot,
 			enrolledFaces: enrolledSummaries,
 			websiteLockEnabled: lockStore.isEnabled,
 			lockedSiteCount: lockStore.rules.count,
 			lockEpoch: lockStore.lockEpoch
 		))
+	}
+
+	nonisolated static func makeStatusResponse(
+		browserTitle: String,
+		appVersion: String,
+		snapshot: ReadinessSnapshot,
+		enrolledFaces: [BrowserEnrolledFaceSummary],
+		websiteLockEnabled: Bool,
+		lockedSiteCount: Int,
+		lockEpoch: String?
+	) -> BrowserStatusResponse {
+		let issue = readinessFailure(from: snapshot)
+		return BrowserStatusResponse(
+			protocolVersion: 2,
+			ready: issue == nil,
+			readinessIssue: issue?.error,
+			readinessTarget: issue?.settingsTarget,
+			appVersion: appVersion,
+			browserTitle: browserTitle,
+			isPaused: snapshot.isPaused,
+			isLockedOut: snapshot.isLockedOut,
+			cameraAuthorized: snapshot.cameraAuthorized,
+			enrolledFaces: enrolledFaces,
+			websiteLockEnabled: websiteLockEnabled,
+			lockedSiteCount: lockedSiteCount,
+			lockEpoch: lockEpoch
+		)
 	}
 
 	private static func handleList(request: BrowserPasswordRequest) throws {
