@@ -1,0 +1,1135 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { initBackground, sha256Hex } from '../../BrowserExtension/background.mjs';
+import * as backgroundModule from '../../BrowserExtension/background.mjs';
+
+function createEventTarget() {
+  const listeners = new Set();
+  return {
+    addListener(fn) {
+      listeners.add(fn);
+    },
+    removeListener(fn) {
+      listeners.delete(fn);
+    },
+    emit(...args) {
+      for (const fn of [...listeners]) {
+        fn(...args);
+      }
+    },
+    async emitAsync(...args) {
+      for (const fn of [...listeners]) {
+        await fn(...args);
+      }
+    },
+  };
+}
+
+function createDeferred() {
+  let resolve;
+  let reject;
+  const promise = new Promise((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+function mockLockWorkerEnv({
+  grantedOrigins = [],
+  hasTabsPermission = false,
+  nativeRules = [],
+  lockEnabled = true,
+  initialEpoch = 'e1',
+  nextEpoch = null,
+  initialRevision = 'r1',
+  nextRevision = null,
+  openTabs = [{ id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' }],
+  focusedWindowId = 1,
+  initialRegisteredScripts = [],
+  nowMs = 100_000,
+  rejectSendMessageForTabIds = new Set(),
+} = {}) {
+  let currentTimeMs = nowMs;
+  let currentEpoch = initialEpoch;
+  let currentRevision = initialRevision;
+  let currentEnabled = lockEnabled;
+  let currentRules = nativeRules.map((rule, index) => ({
+    id: rule.id ?? `rule-${index + 1}`,
+    host: rule.host,
+    allowedFaceIDs: rule.allowedFaceIDs ?? null,
+    allowedFaceNames: rule.allowedFaceNames ?? [],
+    relockPolicy: rule.relockPolicy ?? 'afterFiveMinutes',
+  }));
+  let currentFocusedWindowId = focusedWindowId;
+  let tabsGranted = hasTabsPermission;
+  const originsSet = new Set(grantedOrigins);
+  const tabsList = openTabs.map(tab => ({ ...tab }));
+
+  const nativePorts = [];
+  const nativeCalls = [];
+  const popupPorts = [];
+  const sentTabMessages = [];
+  const executedScripts = [];
+  const badgeCalls = [];
+  const timers = [];
+  const alarms = new Map();
+  const registeredScripts = initialRegisteredScripts.map(s => ({ ...s, matches: [...(s.matches || [])], js: [...(s.js || [])] }));
+  const removedPermissions = [];
+
+  const sessionData = {};
+  const session = {
+    async get(keys) {
+      if (typeof keys === 'string') {
+        return keys in sessionData ? { [keys]: sessionData[keys] } : {};
+      }
+      if (Array.isArray(keys)) {
+        const result = {};
+        for (const key of keys) {
+          if (key in sessionData) result[key] = sessionData[key];
+        }
+        return result;
+      }
+      return { ...sessionData };
+    },
+    async set(items) {
+      Object.assign(sessionData, items);
+      Object.assign(session, items);
+    },
+    async remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const key of list) {
+        delete sessionData[key];
+        delete session[key];
+      }
+    },
+  };
+
+  const localData = {};
+  const local = {
+    async get(keys) {
+      if (typeof keys === 'string') {
+        return keys in localData ? { [keys]: localData[keys] } : {};
+      }
+      if (Array.isArray(keys)) {
+        const result = {};
+        for (const key of keys) {
+          if (key in localData) result[key] = localData[key];
+        }
+        return result;
+      }
+      return { ...localData };
+    },
+    async set(items) {
+      Object.assign(localData, items);
+    },
+    async remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const key of list) {
+        delete localData[key];
+      }
+    },
+  };
+
+  const action = {
+    async setBadgeText(details = {}) {
+      badgeCalls.push({ type: 'text', ...details });
+    },
+    async setBadgeBackgroundColor(details = {}) {
+      badgeCalls.push({ type: 'bg', ...details });
+    },
+    async setBadgeTextColor(details = {}) {
+      badgeCalls.push({ type: 'fg', ...details });
+    },
+  };
+
+  const permissions = {
+    onAdded: createEventTarget(),
+    onRemoved: createEventTarget(),
+    async getAll() {
+      return {
+        permissions: tabsGranted ? ['tabs'] : [],
+        origins: [...originsSet],
+      };
+    },
+    async contains(query = {}) {
+      if (query.permissions?.includes('tabs')) return tabsGranted;
+      if (query.origins?.length) {
+        return query.origins.every(o => originsSet.has(o));
+      }
+      return false;
+    },
+    async remove(query = {}) {
+      removedPermissions.push(query);
+      let removedAny = false;
+      for (const origin of query.origins ?? []) {
+        if (originsSet.delete(origin)) removedAny = true;
+      }
+      if (query.permissions?.includes('tabs') && tabsGranted) {
+        tabsGranted = false;
+        removedAny = true;
+      }
+      return removedAny;
+    },
+  };
+
+  const scripting = {
+    async getRegisteredContentScripts() {
+      return registeredScripts.map(s => ({ ...s, matches: [...s.matches], js: [...s.js] }));
+    },
+    async registerContentScripts(scripts) {
+      for (const script of scripts) {
+        const existingIndex = registeredScripts.findIndex(s => s.id === script.id);
+        const copy = { ...script, matches: [...(script.matches || [])], js: [...(script.js || [])] };
+        if (existingIndex >= 0) {
+          registeredScripts[existingIndex] = copy;
+        } else {
+          registeredScripts.push(copy);
+        }
+      }
+    },
+    async unregisterContentScripts({ ids } = {}) {
+      if (!ids) {
+        registeredScripts.length = 0;
+        return;
+      }
+      for (let i = registeredScripts.length - 1; i >= 0; i -= 1) {
+        if (ids.includes(registeredScripts[i].id)) {
+          registeredScripts.splice(i, 1);
+        }
+      }
+    },
+    async executeScript(injection) {
+      executedScripts.push(injection);
+      return [{ result: true }];
+    },
+  };
+
+  const onAlarm = createEventTarget();
+  const alarmsApi = {
+    onAlarm,
+    async get(name) {
+      return alarms.get(name) ?? null;
+    },
+    async getAll() {
+      return [...alarms.values()];
+    },
+    async create(name, info = {}) {
+      alarms.set(name, { name, ...info });
+    },
+    async clear(name) {
+      return alarms.delete(name);
+    },
+  };
+
+  const idle = {
+    onStateChanged: createEventTarget(),
+  };
+
+  const commands = {
+    onCommand: createEventTarget(),
+  };
+
+  const windows = {
+    onFocusChanged: createEventTarget(),
+    async getLastFocused() {
+      if (currentFocusedWindowId === -1) {
+        return { id: -1, focused: false };
+      }
+      return { id: currentFocusedWindowId, focused: true };
+    },
+  };
+
+  const tabs = {
+    onActivated: createEventTarget(),
+    onUpdated: createEventTarget(),
+    onRemoved: createEventTarget(),
+    async get(tabId) {
+      return tabsList.find(t => t.id === tabId) || null;
+    },
+    async query(queryInfo = {}) {
+      let result = [...tabsList];
+      if (queryInfo.active !== undefined) {
+        result = result.filter(t => Boolean(t.active) === Boolean(queryInfo.active));
+      }
+      if (queryInfo.windowId !== undefined) {
+        result = result.filter(t => t.windowId === queryInfo.windowId);
+      }
+      if (queryInfo.currentWindow) {
+        result = result.filter(t => t.windowId === currentFocusedWindowId);
+      }
+      if (queryInfo.url) {
+        const patterns = Array.isArray(queryInfo.url) ? queryInfo.url : [queryInfo.url];
+        result = result.filter(t => patterns.some(pat => {
+          if (pat.endsWith('/*')) {
+            const prefix = pat.slice(0, -1);
+            return typeof t.url === 'string' && t.url.startsWith(prefix);
+          }
+          return t.url === pat;
+        }));
+      }
+      return result;
+    },
+    async sendMessage(tabId, message) {
+      sentTabMessages.push({ tabId, ...message });
+      if (rejectSendMessageForTabIds.has(tabId)) {
+        throw new Error('Could not establish connection. Receiving end does not exist.');
+      }
+      return { ok: true };
+    },
+  };
+
+  const onConnect = createEventTarget();
+  const onMessage = createEventTarget();
+  let customNativeResponder = null;
+  let manualNativeMode = false;
+
+  const runtime = {
+    id: 'hoheimnlobcbodibboojfkingiloblmf',
+    lastError: null,
+    onConnect,
+    onMessage,
+    onStartup: createEventTarget(),
+    onInstalled: createEventTarget(),
+    connectNative(hostName) {
+      const onPortMessage = createEventTarget();
+      const onDisconnect = createEventTarget();
+      const sent = [];
+      const port = {
+        hostName,
+        sent,
+        disconnected: false,
+        onMessage: onPortMessage,
+        onDisconnect,
+        postMessage(message) {
+          if (port.disconnected) throw new Error('Port already disconnected');
+          sent.push(message);
+          nativeCalls.push(message);
+          if (manualNativeMode) return;
+          queueMicrotask(() => {
+            if (port.disconnected) return;
+            if (customNativeResponder) {
+              const custom = customNativeResponder(message, port);
+              if (custom !== undefined) {
+                if (custom !== null) onPortMessage.emit(custom);
+                return;
+              }
+            }
+            switch (message.command) {
+              case 'lockEpoch': {
+                const epochToReturn = nextEpoch ?? currentEpoch;
+                const revToReturn = nextRevision ?? currentRevision;
+                onPortMessage.emit({
+                  enabled: currentEnabled,
+                  lockEpoch: epochToReturn,
+                  rulesRevision: revToReturn,
+                });
+                break;
+              }
+              case 'lockRules':
+                onPortMessage.emit({
+                  enabled: currentEnabled,
+                  lockEpoch: currentEpoch,
+                  rulesRevision: currentRevision,
+                  defaultRelockPolicy: 'afterFiveMinutes',
+                  rules: currentRules,
+                });
+                break;
+              case 'mutateLockRule': {
+                const host = new URL(message.origin).hostname;
+                if (message.action === 'remove') {
+                  currentRules = currentRules.filter(r => r.host !== host);
+                  currentRevision = `${currentRevision}-next`;
+                  onPortMessage.emit({
+                    ok: true,
+                    action: 'remove',
+                    origin: message.origin,
+                    enabled: currentEnabled,
+                    lockEpoch: currentEpoch,
+                    rulesRevision: currentRevision,
+                    rule: null,
+                  });
+                } else {
+                  const rule = {
+                    id: 'rule-mutated',
+                    host,
+                    allowedFaceIDs: message.allowedFaceIDs ?? null,
+                    allowedFaceNames: [],
+                    relockPolicy: message.relockPolicy ?? 'afterFiveMinutes',
+                  };
+                  currentRules = [...currentRules.filter(r => r.host !== host), rule];
+                  currentEnabled = true;
+                  currentRevision = `${currentRevision}-next`;
+                  onPortMessage.emit({
+                    ok: true,
+                    action: message.action,
+                    origin: message.origin,
+                    enabled: currentEnabled,
+                    lockEpoch: currentEpoch,
+                    rulesRevision: currentRevision,
+                    rule,
+                  });
+                }
+                break;
+              }
+              case 'unlockSite': {
+                const host = new URL(message.origin).hostname;
+                const matchedRule = currentRules.find(r => r.host === host);
+                const relockPolicy = matchedRule?.relockPolicy ?? 'afterFiveMinutes';
+                const ttlSeconds = relockPolicy === 'afterFiveMinutes'
+                  ? 300
+                  : relockPolicy === 'afterFifteenMinutes'
+                    ? 900
+                    : null;
+                onPortMessage.emit({
+                  unlocked: true,
+                  origin: message.origin,
+                  lockEpoch: currentEpoch,
+                  verifiedFaceName: message.mode === 'ownerAuth' ? 'Mac Owner' : 'Nam',
+                  relockPolicy,
+                  ttlSeconds,
+                });
+                break;
+              }
+              default:
+                onPortMessage.emit({ error: `Unexpected command: ${message.command}`, errorCode: 'validationFailed' });
+            }
+          });
+        },
+        disconnect() {
+          port.disconnected = true;
+        },
+        emitMessage(message) {
+          onPortMessage.emit(message);
+        },
+        emitDisconnect(errorMessage = null) {
+          if (port.disconnected) return;
+          port.disconnected = true;
+          runtime.lastError = errorMessage ? { message: errorMessage } : null;
+          onDisconnect.emit(port);
+          runtime.lastError = null;
+        },
+      };
+      nativePorts.push(port);
+      return port;
+    },
+  };
+
+  function connectPopup(name = 'gaze-popup') {
+    const onPopupMessage = createEventTarget();
+    const onDisconnect = createEventTarget();
+    const port = {
+      name,
+      disconnected: false,
+      onMessage: onPopupMessage,
+      onDisconnect,
+      sent: [],
+      postMessage(message) {
+        port.sent.push(message);
+      },
+      disconnect() {
+        if (port.disconnected) return;
+        port.disconnected = true;
+        onDisconnect.emit(port);
+      },
+      emitMessage(message) {
+        onPopupMessage.emit(message);
+      },
+    };
+    popupPorts.push(port);
+    onConnect.emit(port);
+    return port;
+  }
+
+  const chromeApi = {
+    runtime,
+    storage: { session, local },
+    action,
+    permissions,
+    tabs,
+    scripting,
+    alarms: alarmsApi,
+    idle,
+    commands,
+    windows,
+  };
+
+  const bg = initBackground(chromeApi, {
+    now: () => currentTimeMs,
+    setTimer(fn, delay) {
+      const entry = { fn, delay, cleared: false };
+      timers.push(entry);
+      return entry;
+    },
+    clearTimer(entry) {
+      if (entry) entry.cleared = true;
+    },
+  });
+
+  async function flushMicrotasks() {
+    for (let i = 0; i < 6; i += 1) {
+      await Promise.resolve();
+    }
+    await new Promise(resolve => setImmediate(resolve));
+  }
+
+  async function sendRuntimeMessage(message, sender = {}) {
+    return new Promise((resolve) => {
+      let settled = false;
+      const sendResponse = resp => {
+        if (!settled) {
+          settled = true;
+          resolve(resp);
+        }
+      };
+      onMessage.emit(message, sender, sendResponse);
+    });
+  }
+
+  return {
+    controller: bg.lockController,
+    broker: bg.broker,
+    bg,
+    storage: { session, local },
+    sessionData,
+    localData,
+    alarms,
+    nativeCalls,
+    nativePorts,
+    popupPorts,
+    sentTabMessages,
+    executedScripts,
+    registeredScripts,
+    removedPermissions,
+    badgeCalls,
+    timers,
+    tabsList,
+    originsSet,
+    connectPopup,
+    flushMicrotasks,
+    sendRuntimeMessage,
+    setNow(ms) {
+      currentTimeMs = ms;
+    },
+    advanceNow(deltaMs) {
+      currentTimeMs += deltaMs;
+      return currentTimeMs;
+    },
+    setNativeState({ enabled, epoch, revision, rules } = {}) {
+      if (enabled !== undefined) currentEnabled = enabled;
+      if (epoch !== undefined) currentEpoch = epoch;
+      if (revision !== undefined) currentRevision = revision;
+      if (rules !== undefined) currentRules = rules;
+    },
+    setManualNativeMode(enabled) {
+      manualNativeMode = enabled;
+    },
+    setCustomNativeResponder(fn) {
+      customNativeResponder = fn;
+    },
+    setTabsGranted(granted) {
+      tabsGranted = granted;
+    },
+    async fireIdle(state) {
+      idle.onStateChanged.emit(state);
+      await flushMicrotasks();
+    },
+    async fireCommand(command) {
+      commands.onCommand.emit(command);
+      await flushMicrotasks();
+    },
+    async fireAlarm(name) {
+      onAlarm.emit({ name, scheduledTime: currentTimeMs });
+      await flushMicrotasks();
+    },
+    async fireTabActivated(tabId, windowId = 1) {
+      for (const tab of tabsList) {
+        if (tab.windowId === windowId) {
+          tab.active = tab.id === tabId;
+        }
+      }
+      tabs.onActivated.emit({ tabId, windowId });
+      await flushMicrotasks();
+    },
+    async fireWindowFocusChanged(windowId) {
+      currentFocusedWindowId = windowId;
+      windows.onFocusChanged.emit(windowId);
+      await flushMicrotasks();
+    },
+    async fireTabRemoved(tabId, removeInfo = { windowId: 1, isWindowClosing: false }) {
+      const idx = tabsList.findIndex(t => t.id === tabId);
+      if (idx >= 0) tabsList.splice(idx, 1);
+      tabs.onRemoved.emit(tabId, removeInfo);
+      await flushMicrotasks();
+    },
+    async fireTabUpdated(tabId, changeInfo, tabOverride = null) {
+      const tab = tabsList.find(t => t.id === tabId);
+      if (tab && changeInfo.url) tab.url = changeInfo.url;
+      tabs.onUpdated.emit(tabId, changeInfo, tabOverride ?? tab ?? { id: tabId });
+      await flushMicrotasks();
+    },
+  };
+}
+
+test('createLockController is exported from background.mjs', () => {
+  assert.equal(typeof backgroundModule.createLockController, 'function');
+});
+
+test('chrome.idle locked event immediately purges all session leases and sends siteLock:relock to open locked tabs', async () => {
+  const { controller, storage, sentTabMessages, fireIdle, tabsList } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://example.com/news' },
+    ],
+  });
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+  await fireIdle('locked');
+  assert.deepEqual(storage.session.siteLeases, {});
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+  assert.equal(sentTabMessages.some(m => m.tabId === 11), false);
+  assert.equal(tabsList.length, 2);
+});
+
+test('syncLockedSites registers document_start shield only for granted origins and reports missing permissions', async () => {
+  const { controller, registeredScripts, storage, localData, setNativeState } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [
+      { host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' },
+      { host: 'www.notion.so', relockPolicy: 'everyTime' },
+    ],
+  });
+  await controller.syncLockedSites();
+  assert.deepEqual(
+    registeredScripts.map(s => ({ matches: s.matches, runAt: s.runAt, js: s.js, persistAcrossSessions: s.persistAcrossSessions })),
+    [{ matches: ['https://mail.google.com/*'], runAt: 'document_start', js: ['shield.js'], persistAcrossSessions: true }],
+  );
+  assert.deepEqual(storage.session.pendingPermissionHosts, ['www.notion.so']);
+  assert.deepEqual(storage.session.lockedHosts, ['mail.google.com', 'www.notion.so']);
+  assert.deepEqual(localData, {});
+
+  // Removing or disabling Website Lock unregisters gaze-shield-* scripts cleanly
+  setNativeState({ enabled: false, revision: 'r2' });
+  await controller.syncLockedSites();
+  assert.deepEqual(registeredScripts, []);
+  assert.deepEqual(storage.session.pendingPermissionHosts, []);
+});
+
+test('Boss Key command lock-all-sites clears all leases and shields open locked tabs immediately', async () => {
+  const { controller, storage, sentTabMessages, badgeCalls, timers, fireCommand } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFifteenMinutes' }],
+  });
+  await controller.syncLockedSites();
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFifteenMinutes' });
+  await fireCommand('lock-all-sites');
+  assert.deepEqual(storage.session.siteLeases, {});
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock'), true);
+  const badgeTexts = badgeCalls.filter(c => c.type === 'text');
+  assert.equal(badgeTexts.at(-1).text, '✓');
+
+  // After confirmation flash expires, badge restores to LOCK
+  const activeTimer = timers.find(t => !t.cleared);
+  assert.ok(activeTimer);
+  badgeCalls.length = 0;
+  await activeTimer.fn();
+  assert.ok(badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'LOCK'));
+});
+
+test('epoch polling alarm runs only while at least one lease is active and uses lightweight lockEpoch command', async () => {
+  const { controller, alarms, nativeCalls, fireAlarm } = mockLockWorkerEnv({ nextEpoch: 'e2' });
+  await controller.reconcileAlarms();
+  assert.equal(alarms.has('gaze-epoch-check'), false);
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+  await controller.reconcileAlarms();
+  assert.equal(alarms.has('gaze-epoch-check'), true);
+  await fireAlarm('gaze-epoch-check');
+  assert.deepEqual(nativeCalls.map(c => c.command), ['lockEpoch']);
+  assert.equal(alarms.has('gaze-epoch-check'), false);
+});
+
+test('epoch check triggers syncLockedSites when rulesRevision changes and lockAllSites when disabled', async () => {
+  const { controller, alarms, nativeCalls, storage, sentTabMessages, fireAlarm, setNativeState } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+  });
+  await controller.syncLockedSites();
+  nativeCalls.length = 0;
+
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+  await controller.reconcileAlarms();
+  assert.equal(alarms.has('gaze-epoch-check'), true);
+
+  // rulesRevision bump triggers lockRules sync without dropping valid lease when rule is unchanged
+  setNativeState({
+    revision: 'r2',
+    rules: [
+      { id: 'rule-1', host: 'mail.google.com', allowedFaceIDs: null, allowedFaceNames: [], relockPolicy: 'afterFiveMinutes' },
+      { id: 'rule-2', host: 'www.notion.so', allowedFaceIDs: null, allowedFaceNames: [], relockPolicy: 'everyTime' },
+    ],
+  });
+  await fireAlarm('gaze-epoch-check');
+  assert.deepEqual(nativeCalls.map(c => c.command), ['lockEpoch', 'lockRules']);
+  assert.deepEqual(storage.session.pendingPermissionHosts, ['www.notion.so']);
+  assert.ok(storage.session.siteLeases['https://mail.google.com']);
+
+  // Tightening relockPolicy on existing rule revokes its lease and sends siteLock:relock
+  nativeCalls.length = 0;
+  setNativeState({
+    revision: 'r3',
+    rules: [
+      { id: 'rule-1', host: 'mail.google.com', allowedFaceIDs: null, allowedFaceNames: [], relockPolicy: 'everyTime' },
+    ],
+  });
+  await fireAlarm('gaze-epoch-check');
+  assert.deepEqual(storage.session.siteLeases, {});
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+});
+
+test('everyTime leases are tab-scoped and revoked on tab switch, window switch, or macOS app switch (WINDOW_ID_NONE)', async () => {
+  const { controller, storage, sentTabMessages, fireTabActivated, fireWindowFocusChanged } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*', 'https://chatgpt.com/*'],
+    nativeRules: [
+      { host: 'mail.google.com', relockPolicy: 'everyTime' },
+      { host: 'chatgpt.com', relockPolicy: 'afterFiveMinutes' },
+    ],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://mail.google.com/mail/u/1/' },
+      { id: 20, windowId: 2, active: true, url: 'https://chatgpt.com/' },
+    ],
+  });
+
+  await controller.syncLockedSites();
+  await controller.seedLease('https://mail.google.com', { tabId: 10, lockEpoch: 'e1', relockPolicy: 'everyTime' });
+  await controller.seedLease('https://chatgpt.com', { tabId: 20, lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+
+  // Switching to another tab in window 1 revokes everyTime on tab 10, keeps afterFiveMinutes on chatgpt.com
+  await fireTabActivated(11, 1);
+  assert.equal(storage.session.siteLeases['https://mail.google.com#10'], undefined);
+  assert.ok(storage.session.siteLeases['https://chatgpt.com']);
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+
+  // Re-seed everyTime on tab 11 and switch to another macOS app (-1)
+  sentTabMessages.length = 0;
+  await controller.seedLease('https://mail.google.com', { tabId: 11, lockEpoch: 'e1', relockPolicy: 'everyTime' });
+  await fireWindowFocusChanged(-1);
+  assert.equal(storage.session.siteLeases['https://mail.google.com#11'], undefined);
+  assert.ok(storage.session.siteLeases['https://chatgpt.com']);
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 11), true);
+
+  // Re-seed everyTime on tab 11 (window 1) and focus window 2
+  sentTabMessages.length = 0;
+  await controller.seedLease('https://mail.google.com', { tabId: 11, lockEpoch: 'e1', relockPolicy: 'everyTime' });
+  await fireWindowFocusChanged(2);
+  assert.equal(storage.session.siteLeases['https://mail.google.com#11'], undefined);
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 11), true);
+});
+
+test('onTabClose leases persist until the last tab for that origin closes, while closing an everyTime tab revokes only that tab', async () => {
+  const { controller, storage, alarms, fireTabRemoved, fireTabActivated, fireWindowFocusChanged } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*', 'https://www.notion.so/*'],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://mail.google.com/mail/u/1/' },
+      { id: 12, windowId: 1, active: false, url: 'https://www.notion.so/doc' },
+    ],
+  });
+
+  await controller.seedLease('https://mail.google.com', { tabId: 10, lockEpoch: 'e1', relockPolicy: 'onTabClose' });
+  await controller.seedLease('https://www.notion.so', { tabId: 12, lockEpoch: 'e1', relockPolicy: 'everyTime' });
+  await controller.reconcileAlarms();
+
+  // Tab switch and app switch do NOT revoke onTabClose
+  await fireTabActivated(11, 1);
+  await fireWindowFocusChanged(-1);
+  assert.ok(storage.session.siteLeases['https://mail.google.com']);
+  assert.equal(storage.session.siteLeases['https://www.notion.so#12'], undefined);
+
+  // Closing first mail.google.com tab leaves tab 11 open, so onTabClose lease stays alive
+  await fireTabRemoved(10);
+  assert.ok(storage.session.siteLeases['https://mail.google.com']);
+
+  // Closing last mail.google.com tab revokes the onTabClose lease and clears epoch alarm
+  await fireTabRemoved(11);
+  assert.deepEqual(storage.session.siteLeases, {});
+  assert.equal(alarms.has('gaze-epoch-check'), false);
+});
+
+test('gaze-lease-expiry alarm prunes expired leases, relocks open tabs, and schedules next future expiry cleanly', async () => {
+  const { controller, storage, alarms, sentTabMessages, badgeCalls, setNow, fireAlarm } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*', 'https://chatgpt.com/*'],
+    nativeRules: [
+      { host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' },
+      { host: 'chatgpt.com', relockPolicy: 'afterFifteenMinutes' },
+    ],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 20, windowId: 1, active: false, url: 'https://chatgpt.com/' },
+    ],
+    nowMs: 1_000_000,
+  });
+
+  await controller.syncLockedSites();
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes', nowMs: 1_000_000 });
+  await controller.seedLease('https://chatgpt.com', { lockEpoch: 'e1', relockPolicy: 'afterFifteenMinutes', nowMs: 1_000_000 });
+  await controller.reconcileAlarms();
+  sentTabMessages.length = 0;
+
+  assert.equal(alarms.get('gaze-lease-expiry').when, 1_300_000);
+  assert.equal(alarms.has('gaze-epoch-check'), true);
+
+  // Advance exactly to mail.google.com expiry boundary (nowMs === expiresAtMs === 1_300_000)
+  setNow(1_300_000);
+  await fireAlarm('gaze-lease-expiry');
+
+  assert.equal(storage.session.siteLeases['https://mail.google.com'], undefined);
+  assert.ok(storage.session.siteLeases['https://chatgpt.com']);
+  assert.equal(sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+  assert.equal(sentTabMessages.some(m => m.tabId === 20), false);
+  // Next expiry must be chatgpt.com (1_900_000), never the already-expired 1_300_000!
+  assert.equal(alarms.get('gaze-lease-expiry').when, 1_900_000);
+  assert.ok(badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'LOCK'));
+
+  // Advance past chatgpt.com expiry -> clears both alarms
+  setNow(1_900_000);
+  await fireAlarm('gaze-lease-expiry');
+  assert.deepEqual(storage.session.siteLeases, {});
+  assert.equal(alarms.has('gaze-lease-expiry'), false);
+  assert.equal(alarms.has('gaze-epoch-check'), false);
+});
+
+test('windows.onFocusChanged debounces lightweight lockEpoch check to >= 5s while leases exist', async () => {
+  const { controller, nativeCalls, storage, advanceNow, fireWindowFocusChanged, setNativeState } = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    nowMs: 100_000,
+  });
+
+  await controller.syncLockedSites();
+  nativeCalls.length = 0;
+
+  // No leases -> no lockEpoch on window focus change
+  await fireWindowFocusChanged(1);
+  assert.equal(nativeCalls.length, 0);
+
+  // With an active lease -> runs lockEpoch once, skips within 5s, runs again at +5s
+  await controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes', nowMs: 100_000 });
+  await fireWindowFocusChanged(1);
+  assert.deepEqual(nativeCalls.map(c => c.command), ['lockEpoch']);
+
+  advanceNow(4_999);
+  await fireWindowFocusChanged(2);
+  assert.deepEqual(nativeCalls.map(c => c.command), ['lockEpoch']);
+
+  advanceNow(1); // total +5000ms
+  setNativeState({ epoch: 'e2' });
+  await fireWindowFocusChanged(1);
+  assert.deepEqual(nativeCalls.map(c => c.command), ['lockEpoch', 'lockEpoch']);
+  assert.deepEqual(storage.session.siteLeases, {});
+});
+
+test('mutateLockRule remove cleans up host permission, dynamic script, leases, and notifies open tabs even if popup closes during Touch ID', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+  });
+  await env.controller.syncLockedSites();
+  await env.controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+  await env.controller.reconcileAlarms();
+  assert.equal(env.registeredScripts.length, 1);
+
+  env.setManualNativeMode(true);
+  const popup = env.connectPopup();
+  popup.emitMessage({ type: 'popup:register', clientId: 'popup-lock-1' });
+
+  const removePromise = env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-remove-1',
+    clientId: 'popup-lock-1',
+    request: { command: 'mutateLockRule', action: 'remove', origin: 'https://mail.google.com' },
+  });
+  await env.flushMicrotasks();
+
+  // Touch ID takes focus and closes Chrome popup; native port must stay open
+  popup.disconnect();
+  const nativePort = env.nativePorts.at(-1);
+  assert.equal(nativePort.disconnected, false);
+
+  nativePort.emitMessage({
+    ok: true,
+    action: 'remove',
+    origin: 'https://mail.google.com',
+    enabled: false,
+    lockEpoch: 'e1',
+    rulesRevision: 'r2',
+    rule: null,
+  });
+
+  const resp = await removePromise;
+  assert.equal(resp.ok, true);
+  assert.equal(env.originsSet.has('https://mail.google.com/*'), false);
+  assert.deepEqual(env.removedPermissions, [{ origins: ['https://mail.google.com/*'] }]);
+  assert.deepEqual(env.registeredScripts, []);
+  assert.deepEqual(env.storage.session.siteLeases, {});
+  assert.deepEqual(env.storage.session.lockedHosts, []);
+  assert.equal(env.alarms.has('gaze-epoch-check'), false);
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.origin === 'https://mail.google.com'), true);
+});
+
+test('siteLock:unlock handles split cancellation (face aborts on tab navigate/close & popup disconnect, ownerAuth survives) and updates session + tabs', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://mail.google.com/mail/u/1/' },
+    ],
+    nowMs: 500_000,
+  });
+  await env.controller.syncLockedSites();
+
+  env.setManualNativeMode(true);
+
+  // 1) face unlock from tab 10 cancels when tab navigates
+  const faceNavPromise = env.sendRuntimeMessage(
+    { type: 'siteLock:unlock', mode: 'face' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/mail/u/0/' }, frameId: 0, url: 'https://mail.google.com/mail/u/0/' },
+  );
+  await env.flushMicrotasks();
+  const facePort1 = env.nativePorts.at(-1);
+  assert.equal(facePort1.disconnected, false);
+  await env.fireTabUpdated(10, { url: 'https://evil.example.com/' });
+  const navResp = await faceNavPromise;
+  assert.equal(navResp.ok, false);
+  assert.equal(navResp.errorCode, 'cancelled');
+  assert.equal(facePort1.disconnected, true);
+
+  // Restore tab 10 URL and test face unlock from tab 10 cancels on tab close
+  env.tabsList[0].url = 'https://mail.google.com/mail/u/0/';
+  const faceClosePromise = env.sendRuntimeMessage(
+    { type: 'siteLock:unlock', mode: 'face' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/mail/u/0/' }, frameId: 0, url: 'https://mail.google.com/mail/u/0/' },
+  );
+  await env.flushMicrotasks();
+  const facePort2 = env.nativePorts.at(-1);
+  await env.fireTabRemoved(10);
+  const closeResp = await faceClosePromise;
+  assert.equal(closeResp.ok, false);
+  assert.equal(closeResp.errorCode, 'cancelled');
+  assert.equal(facePort2.disconnected, true);
+
+  // 2) face unlock from popup cancels on popup disconnect
+  const popup1 = env.connectPopup();
+  popup1.emitMessage({ type: 'popup:register', clientId: 'popup-face-1' });
+  const popupFacePromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'face',
+    origin: 'https://mail.google.com',
+    clientId: 'popup-face-1',
+  });
+  await env.flushMicrotasks();
+  const facePort3 = env.nativePorts.at(-1);
+  popup1.disconnect();
+  const popupFaceResp = await popupFacePromise;
+  assert.equal(popupFaceResp.ok, false);
+  assert.equal(popupFaceResp.errorCode, 'cancelled');
+  assert.equal(facePort3.disconnected, true);
+
+  // 3) ownerAuth unlock survives popup disconnect, persists lease, schedules alarms, and notifies open tabs
+  const popup2 = env.connectPopup();
+  popup2.emitMessage({ type: 'popup:register', clientId: 'popup-owner-1' });
+  const ownerPromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'ownerAuth',
+    origin: 'https://mail.google.com',
+    clientId: 'popup-owner-1',
+  });
+  await env.flushMicrotasks();
+  const ownerPort = env.nativePorts.at(-1);
+  popup2.disconnect();
+  assert.equal(ownerPort.disconnected, false);
+  ownerPort.emitMessage({
+    unlocked: true,
+    origin: 'https://mail.google.com',
+    lockEpoch: 'e1',
+    verifiedFaceName: 'Mac Owner',
+    relockPolicy: 'afterFiveMinutes',
+    ttlSeconds: 300,
+  });
+  const ownerResp = await ownerPromise;
+  assert.equal(ownerResp.ok, true);
+  assert.equal(ownerResp.unlocked, true);
+  assert.equal(ownerResp.lease.origin, 'https://mail.google.com');
+  assert.equal(ownerResp.lease.verifiedFaceName, 'Mac Owner');
+  assert.ok(env.storage.session.siteLeases['https://mail.google.com']);
+  assert.equal(env.alarms.get('gaze-lease-expiry').when, 800_000);
+  assert.equal(env.alarms.has('gaze-epoch-check'), true);
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.tabId === 11), true);
+  // ownerAuth flashes ✓ confirmation immediately and restores OPEN badge on open tabs after flash timer expires
+  assert.equal(env.badgeCalls.filter(c => c.type === 'text').at(-1).text, '✓');
+  const activeTimer = env.timers.find(t => !t.cleared);
+  assert.ok(activeTimer);
+  env.badgeCalls.length = 0;
+  await activeTimer.fn();
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === 'OPEN'));
+});
+
+test('siteLock message handlers enforce sender boundaries and siteLock:status checks leases accurately', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    nowMs: 100_000,
+  });
+  await env.controller.syncLockedSites();
+
+  // Subframe cannot query status or unlock
+  const subframeResp = await env.sendRuntimeMessage(
+    { type: 'siteLock:status' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/' }, frameId: 1, url: 'https://tracker.example/' },
+  );
+  assert.equal(subframeResp.ok, false);
+
+  // Content script cannot call privileged popup-only commands
+  for (const type of ['siteLock:sync', 'siteLock:lockAll', 'siteLock:pendingPermissions']) {
+    const blocked = await env.sendRuntimeMessage(
+      { type },
+      { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/' }, frameId: 0, url: 'https://mail.google.com/' },
+    );
+    assert.equal(blocked.ok, false, `${type} must reject tab senders`);
+  }
+
+  // Locked top-level tab initially gets locked: true
+  const lockedStatus = await env.sendRuntimeMessage(
+    { type: 'siteLock:status' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/mail/u/0/' }, frameId: 0, url: 'https://mail.google.com/mail/u/0/' },
+  );
+  assert.equal(lockedStatus.ok, true);
+  assert.equal(lockedStatus.enabled, true);
+  assert.equal(lockedStatus.locked, true);
+  assert.equal(lockedStatus.lease, null);
+  assert.equal(lockedStatus.lockEpoch, 'e1');
+  assert.equal(lockedStatus.rulesRevision, 'r1');
+
+  // After unlock, locked becomes false with active lease
+  await env.controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes', nowMs: 100_000 });
+  const unlockedStatus = await env.sendRuntimeMessage(
+    { type: 'siteLock:status' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/mail/u/0/' }, frameId: 0, url: 'https://mail.google.com/mail/u/0/' },
+  );
+  assert.equal(unlockedStatus.ok, true);
+  assert.equal(unlockedStatus.locked, false);
+  assert.equal(unlockedStatus.lease.origin, 'https://mail.google.com');
+
+  // Popup can query pendingPermissions and trigger siteLock:lockAll
+  const pendingResp = await env.sendRuntimeMessage({ type: 'siteLock:pendingPermissions' });
+  assert.equal(pendingResp.ok, true);
+  assert.deepEqual(pendingResp.pendingPermissionHosts, []);
+
+  const lockAllResp = await env.sendRuntimeMessage({ type: 'siteLock:lockAll' });
+  assert.equal(lockAllResp.ok, true);
+  assert.deepEqual(env.storage.session.siteLeases, {});
+});
+
+test('lockAllSites falls back to scripting.executeScript shield.js when an open locked tab has no active content-script listener', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://example.com/' },
+    ],
+    rejectSendMessageForTabIds: new Set([10]),
+  });
+  await env.controller.syncLockedSites();
+  env.executedScripts.length = 0;
+  await env.controller.lockAllSites();
+  assert.deepEqual(env.executedScripts, [{ target: { tabId: 10 }, files: ['shield.js'] }]);
+});
+
+test('siteLock:unlock with everyTime scopes unlock message and badge to the unlocking tab only', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'everyTime' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://mail.google.com/mail/u/1/' },
+    ],
+  });
+  await env.controller.syncLockedSites();
+  env.sentTabMessages.length = 0;
+  env.badgeCalls.length = 0;
+
+  const resp = await env.sendRuntimeMessage(
+    { type: 'siteLock:unlock', mode: 'face' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/mail/u/0/' }, frameId: 0, url: 'https://mail.google.com/mail/u/0/' },
+  );
+  assert.equal(resp.ok, true);
+  assert.equal(resp.lease.key, 'https://mail.google.com#10');
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.tabId === 10), true);
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.tabId === 11), false);
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'OPEN'));
+
+  const status11 = await env.sendRuntimeMessage(
+    { type: 'siteLock:status' },
+    { tab: { id: 11, windowId: 1, url: 'https://mail.google.com/mail/u/1/' }, frameId: 0, url: 'https://mail.google.com/mail/u/1/' },
+  );
+  assert.equal(status11.locked, true);
+});
+
+test('mutateLockRule add registers dynamic script and shields already-open tabs immediately', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [],
+    lockEnabled: false,
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+    ],
+  });
+  await env.controller.syncLockedSites();
+  assert.deepEqual(env.registeredScripts, []);
+
+  const resp = await env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-add-1',
+    request: { command: 'mutateLockRule', action: 'add', origin: 'https://mail.google.com', relockPolicy: 'afterFiveMinutes' },
+  });
+  assert.equal(resp.ok, true);
+  assert.equal(env.registeredScripts.length, 1);
+  assert.equal(env.registeredScripts[0].id, 'gaze-shield-mail.google.com');
+  assert.deepEqual(env.storage.session.lockedHosts, ['mail.google.com']);
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+});
+
+test('badge updates prioritize LOCK/OPEN over hostIndex account counts and respect optional tabs permission', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    hasTabsPermission: false,
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 11, windowId: 1, active: false, url: 'https://accounts.example.com/' },
+    ],
+  });
+
+  await env.broker.seedHostIndex({
+    salt: 's1',
+    counts: {
+      [await sha256Hex('s1:mail.google.com')]: 3,
+      [await sha256Hex('s1:accounts.example.com')]: 2,
+    },
+  });
+
+  await env.controller.syncLockedSites();
+
+  // Locked tab shows LOCK even with 3 saved accounts and without optional 'tabs' permission; unlocked site is untouched
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'LOCK'));
+  assert.equal(env.badgeCalls.some(c => c.tabId === 11), false);
+
+  // When optional 'tabs' permission is granted, non-locked tab shows '2' while locked tab keeps 'LOCK'
+  env.badgeCalls.length = 0;
+  env.setTabsGranted(true);
+  await env.bg.syncActiveTabBadge();
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'LOCK'));
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === '2'));
+});

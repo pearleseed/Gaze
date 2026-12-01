@@ -1,8 +1,24 @@
 import { siteOrigin } from './domains.mjs';
+import {
+  computeBadgeState,
+  createLease,
+  isLeaseActive,
+  leasesToRevokeOnFocusChange,
+  leasesToRevokeOnTabClose,
+  nextExpiryMs,
+  originPattern,
+} from './lock_state.mjs';
 
 const NATIVE_HOST_NAME = 'com.pearleseed.gaze';
 const SUCCESS_BADGE_MS = 4000;
 const ERROR_BADGE_MS = 6000;
+const BOSS_KEY_BADGE_MS = 2000;
+const WINDOW_ID_NONE = -1;
+const LEASE_EXPIRY_ALARM = 'gaze-lease-expiry';
+const EPOCH_CHECK_ALARM = 'gaze-epoch-check';
+const EPOCH_CHECK_PERIOD_MINUTES = 1;
+const FOCUS_EPOCH_DEBOUNCE_MS = 5000;
+const SHIELD_SCRIPT_PREFIX = 'gaze-shield-';
 
 export async function sha256Hex(input) {
   const bytes = new TextEncoder().encode(String(input ?? ''));
@@ -83,10 +99,17 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const popupPortsByClientId = new Map();
   const popupCancelCallbacks = new Map();
   const perTabBadgeTabIds = new Set();
+  const commandSuccessListeners = new Set();
 
   let cachedHostIndex = null;
   let flashTimer = null;
   let flashGeneration = 0;
+
+  function onCommandSuccess(listener) {
+    if (typeof listener !== 'function') return () => {};
+    commandSuccessListeners.add(listener);
+    return () => commandSuccessListeners.delete(listener);
+  }
 
   function registerPopupPort(port) {
     if (!port || popupPorts.has(port)) return;
@@ -171,6 +194,31 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
     } else {
       await clearTabOverride(tabId);
     }
+  }
+
+  async function setTabBadgeState(tabId, { text = '', color = null, textColor = '#ffffff' } = {}) {
+    if (typeof tabId !== 'number') return;
+    if (isFlashActive()) return;
+    if (text) {
+      perTabBadgeTabIds.add(tabId);
+      try {
+        if (color) {
+          await action?.setBadgeBackgroundColor?.({ color, tabId });
+        }
+        if (textColor) {
+          await action?.setBadgeTextColor?.({ color: textColor, tabId });
+        }
+        await action?.setBadgeText?.({ text: String(text), tabId });
+      } catch {
+        // Ignore badge errors for closed tabs.
+      }
+    } else {
+      await clearTabOverride(tabId);
+    }
+  }
+
+  function hasTabBadgeOverride(tabId) {
+    return typeof tabId === 'number' && perTabBadgeTabIds.has(tabId);
   }
 
   async function clearAllTabOverrides({ extraTabIds = [] } = {}) {
@@ -437,6 +485,14 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
           }
         }
 
+        for (const listener of [...commandSuccessListeners]) {
+          try {
+            await listener(request, response);
+          } catch {
+            // Best-effort post-response hook; must not block native response delivery.
+          }
+        }
+
         resolve(response);
       }
 
@@ -606,25 +662,1234 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   return {
     send,
     cancel,
+    onCommandSuccess,
     seedHostIndex,
     lookupHostCount,
     refreshHostIndex,
     getLastActionResult,
     clearLastActionResult,
     setTabBadge,
+    setTabBadgeState,
+    hasTabBadgeOverride,
     clearTabOverride,
     forgetTabBadge,
+    flashBadge,
     handleMessage,
     isFlashActive,
   };
 }
 
+function isValidTabId(tabId) {
+  return typeof tabId === 'number' && Number.isInteger(tabId) && tabId >= 0;
+}
+
+function sameStringArray(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  return a.every((value, index) => value === b[index]);
+}
+
+function scriptMatchesDefinition(existing, desired) {
+  if (!existing || !desired) return false;
+  if (existing.runAt !== desired.runAt) return false;
+  if (Boolean(existing.persistAcrossSessions) !== Boolean(desired.persistAcrossSessions)) return false;
+  return sameStringArray(existing.matches, desired.matches) && sameStringArray(existing.js, desired.js);
+}
+
+function lockRuleChanged(previousRule, nextRule) {
+  if (!previousRule || !nextRule) return false;
+  if (previousRule.relockPolicy !== nextRule.relockPolicy) return true;
+  const prevFaces = Array.isArray(previousRule.allowedFaceIDs) ? [...previousRule.allowedFaceIDs].sort() : null;
+  const nextFaces = Array.isArray(nextRule.allowedFaceIDs) ? [...nextRule.allowedFaceIDs].sort() : null;
+  if (prevFaces === null && nextFaces === null) return false;
+  if (prevFaces === null || nextFaces === null) return true;
+  return !sameStringArray(prevFaces, nextFaces);
+}
+
+/**
+ * Creates the MV3 Website Lock controller coordinating session leases, dynamic
+ * content scripts, optional per-origin host permissions, alarms, idle relock,
+ * focus policies, and the Boss Key shortcut.
+ */
+export function createLockController(chromeApi, broker, options = {}) {
+  const {
+    now = () => Date.now(),
+    updateBadgeForTab = null,
+  } = options;
+
+  const LOCK_SESSION_KEYS = [
+    'siteLeases',
+    'lockedHosts',
+    'lockRulesByHost',
+    'pendingPermissionHosts',
+    'websiteLockEnabled',
+    'lockEpoch',
+    'rulesRevision',
+  ];
+
+  const pendingTabUnlocks = new Map();
+  let lockQueue = Promise.resolve();
+  let lastEpochCheckMs = null;
+
+  function enqueue(work) {
+    const run = lockQueue.then(work, work);
+    lockQueue = run.catch(() => {});
+    return run;
+  }
+
+  function whenIdle() {
+    return lockQueue;
+  }
+
+  async function readLockSession() {
+    const stored = (await chromeApi.storage?.session?.get?.(LOCK_SESSION_KEYS).catch(() => ({}))) ?? {};
+    return {
+      siteLeases: stored.siteLeases && typeof stored.siteLeases === 'object' ? { ...stored.siteLeases } : {},
+      lockedHosts: Array.isArray(stored.lockedHosts) ? [...stored.lockedHosts] : [],
+      lockRulesByHost: stored.lockRulesByHost && typeof stored.lockRulesByHost === 'object'
+        ? { ...stored.lockRulesByHost }
+        : {},
+      pendingPermissionHosts: Array.isArray(stored.pendingPermissionHosts)
+        ? [...stored.pendingPermissionHosts]
+        : [],
+      websiteLockEnabled: typeof stored.websiteLockEnabled === 'boolean' ? stored.websiteLockEnabled : undefined,
+      lockEpoch: typeof stored.lockEpoch === 'string' && stored.lockEpoch ? stored.lockEpoch : null,
+      rulesRevision: typeof stored.rulesRevision === 'string' && stored.rulesRevision ? stored.rulesRevision : null,
+    };
+  }
+
+  async function writeLockSession(patch) {
+    await chromeApi.storage?.session?.set?.(patch);
+  }
+
+  async function getGrantedOriginsSet() {
+    const perms = await chromeApi.permissions?.getAll?.().catch(() => null);
+    return new Set(Array.isArray(perms?.origins) ? perms.origins : []);
+  }
+
+  function hasOriginPermission(grantedOrigins, pattern) {
+    return Boolean(pattern && (grantedOrigins.has(pattern) || grantedOrigins.has('https://*/*')));
+  }
+
+  async function findTabsForOrigin(origin) {
+    const normalized = siteOrigin(origin);
+    const pattern = originPattern(normalized);
+    if (!normalized || !pattern || !chromeApi.tabs?.query) return [];
+    const queried = await chromeApi.tabs.query({ url: pattern }).catch(() => []);
+    return (queried ?? []).filter(
+      tab => isValidTabId(tab?.id) && (tab.url === undefined || siteOrigin(tab.url) === normalized),
+    );
+  }
+
+  async function refreshBadgeForTab(tab, stateSnapshot = null) {
+    if (!tab || !isValidTabId(tab.id)) return;
+    if (typeof updateBadgeForTab === 'function') {
+      await updateBadgeForTab(tab, { waitForLockQueue: false });
+      return;
+    }
+    if (broker?.isFlashActive?.()) return;
+
+    const origin = siteOrigin(tab.url);
+    const state = stateSnapshot ?? await readLockSession();
+    const host = origin ? origin.slice('https://'.length) : null;
+    const isProtected = Boolean(
+      host && state.websiteLockEnabled === true && (state.lockedHosts.includes(host) || state.lockRulesByHost[host]),
+    );
+    if (isProtected) {
+      const focusCtx = await getFocusContext();
+      const hasUnlockedLease = Boolean(findActiveLeaseForOrigin(state.siteLeases, {
+        origin,
+        lockEpoch: state.lockEpoch,
+        tabId: tab.id,
+        activeTabId: focusCtx.activeTabId,
+        focusedWindowId: focusCtx.focusedWindowId,
+        nowMs: now(),
+      }));
+      const badge = computeBadgeState({
+        isLocked: true,
+        hasUnlockedLease,
+        accountCount: 0,
+      });
+      await broker?.setTabBadgeState?.(tab.id, {
+        text: badge.text,
+        color: badge.color,
+        textColor: '#ffffff',
+      });
+      return;
+    }
+
+    if (broker?.hasTabBadgeOverride?.(tab.id)) {
+      await broker.clearTabOverride(tab.id);
+    }
+  }
+
+  async function refreshBadgesForOrigins(origins, stateSnapshot = null) {
+    const seenTabIds = new Set();
+    for (const rawOrigin of origins) {
+      const origin = siteOrigin(rawOrigin);
+      if (!origin) continue;
+      const tabs = await findTabsForOrigin(origin);
+      for (const tab of tabs) {
+        if (seenTabIds.has(tab.id)) continue;
+        seenTabIds.add(tab.id);
+        await refreshBadgeForTab(tab, stateSnapshot);
+      }
+    }
+  }
+
+  async function refreshLockedTabBadges() {
+    const state = await readLockSession();
+    const origins = state.lockedHosts.map(host => `https://${host}`);
+    await refreshBadgesForOrigins(origins, state);
+  }
+
+  async function sendRelockToTab(tabId, origin, { allowInjectFallback = true } = {}) {
+    if (!isValidTabId(tabId)) return;
+    try {
+      await chromeApi.tabs?.sendMessage?.(tabId, { type: 'siteLock:relock', origin });
+    } catch {
+      if (!allowInjectFallback || !chromeApi.scripting?.executeScript) return;
+      const granted = await getGrantedOriginsSet();
+      if (!hasOriginPermission(granted, originPattern(origin))) return;
+      await chromeApi.scripting.executeScript({ target: { tabId }, files: ['shield.js'] }).catch(() => {});
+    }
+  }
+
+  async function sendRelockForOrigins(origins, { allowInjectFallback = true } = {}) {
+    const uniqueOrigins = [...new Set(origins.map(siteOrigin).filter(Boolean))];
+    for (const origin of uniqueOrigins) {
+      const tabs = await findTabsForOrigin(origin);
+      for (const tab of tabs) {
+        await sendRelockToTab(tab.id, origin, { allowInjectFallback });
+      }
+    }
+  }
+
+  async function sendUnlockedForOrigin(origin, lease = null, { targetTabId = null } = {}) {
+    const normalized = siteOrigin(origin);
+    if (!normalized) return;
+    if (isValidTabId(targetTabId)) {
+      await chromeApi.tabs?.sendMessage?.(targetTabId, {
+        type: 'siteLock:unlocked',
+        origin: normalized,
+        lease,
+      }).catch(() => {});
+      return;
+    }
+    const tabs = await findTabsForOrigin(normalized);
+    for (const tab of tabs) {
+      await chromeApi.tabs?.sendMessage?.(tab.id, {
+        type: 'siteLock:unlocked',
+        origin: normalized,
+        lease,
+      }).catch(() => {});
+    }
+  }
+
+  async function getFocusContext() {
+    let focusedWindowId;
+    if (chromeApi.windows?.getLastFocused) {
+      const win = await chromeApi.windows.getLastFocused({ populate: false }).catch(() => null);
+      if (win) {
+        focusedWindowId = win.focused === false ? WINDOW_ID_NONE : win.id;
+      }
+    }
+    let activeTabId;
+    if (chromeApi.tabs?.query && focusedWindowId !== undefined && focusedWindowId !== WINDOW_ID_NONE) {
+      const activeTabs = await chromeApi.tabs.query({ active: true, windowId: focusedWindowId }).catch(() => []);
+      if (activeTabs?.length > 0 && isValidTabId(activeTabs[0]?.id)) {
+        activeTabId = activeTabs[0].id;
+      }
+    }
+    return { activeTabId, focusedWindowId };
+  }
+
+  function findActiveLeaseForOrigin(siteLeases, {
+    origin,
+    lockEpoch,
+    tabId,
+    activeTabId,
+    focusedWindowId,
+    nowMs,
+  }) {
+    for (const lease of Object.values(siteLeases ?? {})) {
+      if (!lease || lease.origin !== origin) continue;
+      if (isLeaseActive(lease, { nowMs, lockEpoch, tabId, activeTabId, focusedWindowId })) {
+        return lease;
+      }
+    }
+    return null;
+  }
+
+  async function _reconcileAlarms({ relockExpired = true } = {}) {
+    const state = await readLockSession();
+    const nowMs = now();
+    const nextLeases = {};
+    const expiredOrigins = new Set();
+    let prunedAny = false;
+
+    // Prune all expired leases BEFORE calling nextExpiryMs so alarms are never scheduled in the past.
+    for (const [key, lease] of Object.entries(state.siteLeases)) {
+      if (!lease || typeof lease !== 'object') {
+        prunedAny = true;
+        continue;
+      }
+      if (lease.expiresAtMs != null && nowMs >= lease.expiresAtMs) {
+        prunedAny = true;
+        if (lease.origin) expiredOrigins.add(lease.origin);
+        continue;
+      }
+      nextLeases[key] = lease;
+    }
+
+    if (prunedAny) {
+      await writeLockSession({ siteLeases: nextLeases });
+      state.siteLeases = nextLeases;
+    }
+
+    const activeLeases = Object.values(nextLeases);
+    if (activeLeases.length === 0) {
+      await chromeApi.alarms?.clear?.(LEASE_EXPIRY_ALARM);
+      await chromeApi.alarms?.clear?.(EPOCH_CHECK_ALARM);
+    } else {
+      const existingEpoch = await chromeApi.alarms?.get?.(EPOCH_CHECK_ALARM)?.catch?.(() => null) ?? null;
+      if (!existingEpoch) {
+        await chromeApi.alarms?.create?.(EPOCH_CHECK_ALARM, { periodInMinutes: EPOCH_CHECK_PERIOD_MINUTES });
+      }
+      const earliest = nextExpiryMs(activeLeases, nowMs);
+      if (earliest !== null) {
+        await chromeApi.alarms?.create?.(LEASE_EXPIRY_ALARM, { when: earliest });
+      } else {
+        await chromeApi.alarms?.clear?.(LEASE_EXPIRY_ALARM);
+      }
+    }
+
+    if (relockExpired && expiredOrigins.size > 0) {
+      const stillUnlockedOrigins = new Set(activeLeases.map(lease => lease.origin));
+      const originsToRelock = [...expiredOrigins].filter(origin => !stillUnlockedOrigins.has(origin));
+      if (originsToRelock.length > 0) {
+        await sendRelockForOrigins(originsToRelock, { allowInjectFallback: false });
+        await refreshBadgesForOrigins(originsToRelock, state);
+      }
+    }
+  }
+
+  async function _reconcileContentScripts(desiredMap) {
+    if (!chromeApi.scripting) return;
+    const existing = (await chromeApi.scripting.getRegisteredContentScripts?.().catch(() => [])) ?? [];
+    const existingGaze = existing.filter(
+      script => typeof script?.id === 'string' && script.id.startsWith(SHIELD_SCRIPT_PREFIX),
+    );
+    const toUnregister = [];
+    const alreadyGood = new Set();
+
+    for (const script of existingGaze) {
+      const desired = desiredMap.get(script.id);
+      if (desired && scriptMatchesDefinition(script, desired)) {
+        alreadyGood.add(script.id);
+      } else {
+        toUnregister.push(script.id);
+      }
+    }
+
+    const toRegister = [];
+    for (const [id, desired] of desiredMap.entries()) {
+      if (!alreadyGood.has(id)) {
+        toRegister.push(desired);
+      }
+    }
+
+    if (toUnregister.length > 0) {
+      await chromeApi.scripting.unregisterContentScripts?.({ ids: toUnregister });
+    }
+    if (toRegister.length > 0) {
+      await chromeApi.scripting.registerContentScripts?.(toRegister);
+    }
+  }
+
+  async function _lockAllSites({ flash = false } = {}) {
+    for (const requestId of [...pendingTabUnlocks.keys()]) {
+      broker?.cancel?.(requestId);
+    }
+
+    const prev = await readLockSession();
+    const originsToRelock = new Set();
+    for (const host of prev.lockedHosts) {
+      const origin = siteOrigin(`https://${host}`);
+      if (origin) originsToRelock.add(origin);
+    }
+    for (const lease of Object.values(prev.siteLeases)) {
+      const origin = siteOrigin(lease?.origin);
+      if (origin) originsToRelock.add(origin);
+    }
+
+    await writeLockSession({ siteLeases: {} });
+    await _reconcileAlarms({ relockExpired: false });
+
+    const originsList = [...originsToRelock];
+    await sendRelockForOrigins(originsList, { allowInjectFallback: true });
+
+    if (flash && typeof broker?.flashBadge === 'function') {
+      await broker.flashBadge(true, BOSS_KEY_BADGE_MS);
+    } else {
+      const updatedState = { ...prev, siteLeases: {} };
+      await refreshBadgesForOrigins(originsList, updatedState);
+    }
+  }
+
+  async function _syncLockedSites() {
+    const response = await broker.send({ command: 'lockRules' });
+    const prev = await readLockSession();
+    const grantedOrigins = await getGrantedOriginsSet();
+
+    const enabled = Boolean(response?.enabled);
+    const nextEpoch = typeof response?.lockEpoch === 'string' && response.lockEpoch ? response.lockEpoch : null;
+    const nextRevision = typeof response?.rulesRevision === 'string' && response.rulesRevision ? response.rulesRevision : null;
+    const rawRules = Array.isArray(response?.rules) ? response.rules : [];
+
+    const desiredScripts = new Map();
+    const lockedHosts = [];
+    const grantedHosts = [];
+    const pendingPermissionHosts = [];
+    const lockRulesByHost = {};
+
+    if (enabled) {
+      const seenHosts = new Set();
+      for (const rule of rawRules) {
+        const origin = siteOrigin(typeof rule?.host === 'string' ? `https://${rule.host}` : '');
+        const pattern = originPattern(origin);
+        if (!origin || !pattern) continue;
+        const host = origin.slice('https://'.length);
+        if (seenHosts.has(host)) continue;
+        seenHosts.add(host);
+
+        lockedHosts.push(host);
+        lockRulesByHost[host] = {
+          id: rule.id ?? null,
+          host,
+          allowedFaceIDs: Array.isArray(rule.allowedFaceIDs) ? [...rule.allowedFaceIDs] : null,
+          allowedFaceNames: Array.isArray(rule.allowedFaceNames) ? [...rule.allowedFaceNames] : [],
+          relockPolicy: rule.relockPolicy ?? response?.defaultRelockPolicy ?? 'afterFiveMinutes',
+        };
+
+        if (hasOriginPermission(grantedOrigins, pattern)) {
+          grantedHosts.push(host);
+          const id = `${SHIELD_SCRIPT_PREFIX}${host}`;
+          desiredScripts.set(id, {
+            id,
+            matches: [pattern],
+            js: ['shield.js'],
+            runAt: 'document_start',
+            persistAcrossSessions: true,
+          });
+        } else {
+          pendingPermissionHosts.push(host);
+        }
+      }
+    }
+
+    await _reconcileContentScripts(desiredScripts);
+
+    const epochChanged = Boolean(prev.lockEpoch && nextEpoch && prev.lockEpoch !== nextEpoch);
+    const nextLeases = {};
+    const unlockedOrigins = new Set();
+    const relockedOrigins = new Set();
+    const prevHostSet = new Set(prev.lockedHosts);
+    const prevPendingSet = new Set(prev.pendingPermissionHosts);
+    const nextHostSet = new Set(lockedHosts);
+    const grantedHostSet = new Set(grantedHosts);
+
+    if (!enabled) {
+      for (const host of prev.lockedHosts) {
+        unlockedOrigins.add(`https://${host}`);
+      }
+    } else {
+      for (const host of prev.lockedHosts) {
+        if (!nextHostSet.has(host)) {
+          unlockedOrigins.add(`https://${host}`);
+        }
+      }
+
+      if (!epochChanged) {
+        for (const [key, lease] of Object.entries(prev.siteLeases)) {
+          if (!lease?.origin) continue;
+          const leaseHost = lease.origin.slice('https://'.length);
+          const nextRule = lockRulesByHost[leaseHost];
+          if (!nextRule) {
+            unlockedOrigins.add(lease.origin);
+            continue;
+          }
+          if (!grantedHostSet.has(leaseHost)) {
+            continue;
+          }
+          const prevRule = prev.lockRulesByHost[leaseHost];
+          if (lockRuleChanged(prevRule, nextRule)) {
+            relockedOrigins.add(lease.origin);
+            continue;
+          }
+          nextLeases[key] = lease;
+        }
+      }
+    }
+
+    const updatedState = {
+      websiteLockEnabled: enabled,
+      lockEpoch: nextEpoch,
+      rulesRevision: nextRevision,
+      lockedHosts,
+      lockRulesByHost,
+      pendingPermissionHosts,
+      siteLeases: nextLeases,
+    };
+    await writeLockSession(updatedState);
+    await _reconcileAlarms({ relockExpired: false });
+
+    if (!enabled) {
+      for (const origin of unlockedOrigins) {
+        await sendUnlockedForOrigin(origin, null);
+      }
+      await refreshBadgesForOrigins([...unlockedOrigins], updatedState);
+    } else {
+      for (const origin of unlockedOrigins) {
+        await sendUnlockedForOrigin(origin, null);
+      }
+      if (epochChanged) {
+        await sendRelockForOrigins(grantedHosts.map(h => `https://${h}`), { allowInjectFallback: true });
+      } else {
+        const newlyGrantedWithoutLease = grantedHosts
+          .filter(host => !prevHostSet.has(host) || prevPendingSet.has(host))
+          .map(host => `https://${host}`)
+          .filter(origin => !Object.values(nextLeases).some(lease => lease.origin === origin));
+
+        await sendRelockForOrigins([...relockedOrigins, ...newlyGrantedWithoutLease], { allowInjectFallback: true });
+      }
+      const badgeOrigins = new Set([
+        ...grantedHosts.map(h => `https://${h}`),
+        ...unlockedOrigins,
+      ]);
+      await refreshBadgesForOrigins([...badgeOrigins], updatedState);
+    }
+
+    return {
+      enabled,
+      lockEpoch: nextEpoch,
+      rulesRevision: nextRevision,
+      lockedHosts,
+      pendingPermissionHosts,
+      rules: Object.values(lockRulesByHost),
+    };
+  }
+
+  async function _checkEpoch() {
+    const prev = await readLockSession();
+    const response = await broker.send({ command: 'lockEpoch' });
+    const nextEpoch = typeof response?.lockEpoch === 'string' && response.lockEpoch ? response.lockEpoch : null;
+    const nextRevision = typeof response?.rulesRevision === 'string' && response.rulesRevision ? response.rulesRevision : null;
+    const nextEnabled = response?.enabled !== false;
+
+    const hasStaleLeaseEpoch = Object.values(prev.siteLeases).some(
+      lease => lease && nextEpoch && lease.lockEpoch !== nextEpoch,
+    );
+    const epochChanged = Boolean(nextEpoch && ((prev.lockEpoch && prev.lockEpoch !== nextEpoch) || hasStaleLeaseEpoch));
+    const revisionChanged = Boolean(prev.rulesRevision && nextRevision && prev.rulesRevision !== nextRevision);
+
+    const patch = { websiteLockEnabled: nextEnabled };
+    if (nextEpoch !== null) patch.lockEpoch = nextEpoch;
+    if (nextRevision !== null && !revisionChanged) patch.rulesRevision = nextRevision;
+    await writeLockSession(patch);
+
+    if (epochChanged || !nextEnabled) {
+      await _lockAllSites({ flash: false });
+    }
+    if (revisionChanged) {
+      await _syncLockedSites();
+    }
+  }
+
+  async function _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId }) {
+    const state = await readLockSession();
+    const leases = Object.values(state.siteLeases);
+    if (!leases.some(lease => lease?.relockPolicy === 'everyTime')) {
+      return;
+    }
+
+    const tabWindowMap = new Map();
+    if (focusedWindowId !== undefined && focusedWindowId !== WINDOW_ID_NONE && chromeApi.tabs?.get) {
+      for (const lease of leases) {
+        if (lease?.relockPolicy !== 'everyTime' || !isValidTabId(lease.tabId)) continue;
+        const tab = await chromeApi.tabs.get(lease.tabId).catch(() => null);
+        if (tab && typeof tab.windowId === 'number') {
+          tabWindowMap.set(lease.tabId, tab.windowId);
+        }
+      }
+    }
+
+    const revokedKeys = leasesToRevokeOnFocusChange(leases, {
+      activeTabId,
+      focusedWindowId,
+      tabWindowMap: tabWindowMap.size > 0 ? tabWindowMap : undefined,
+    });
+    if (revokedKeys.length === 0) return;
+
+    const nextLeases = { ...state.siteLeases };
+    const revokedTabs = [];
+    for (const key of revokedKeys) {
+      const lease = nextLeases[key];
+      if (lease) revokedTabs.push({ tabId: lease.tabId, origin: lease.origin });
+      delete nextLeases[key];
+    }
+
+    const updatedState = { ...state, siteLeases: nextLeases };
+    await writeLockSession({ siteLeases: nextLeases });
+    await _reconcileAlarms({ relockExpired: false });
+
+    for (const { tabId, origin } of revokedTabs) {
+      await sendRelockToTab(tabId, origin, { allowInjectFallback: false });
+      const tab = await chromeApi.tabs?.get?.(tabId).catch(() => null);
+      if (tab) {
+        await refreshBadgeForTab(tab, updatedState);
+      }
+    }
+  }
+
+  async function _handleTabRemoved(tabId) {
+    const state = await readLockSession();
+    const leases = Object.values(state.siteLeases);
+    const hasEveryTime = leases.some(lease => lease?.relockPolicy === 'everyTime' && lease.tabId === tabId);
+    const onTabCloseOrigins = [
+      ...new Set(leases.filter(lease => lease?.relockPolicy === 'onTabClose').map(lease => lease.origin)),
+    ];
+    if (!hasEveryTime && onTabCloseOrigins.length === 0) return;
+
+    const revokedSet = new Set(
+      leasesToRevokeOnTabClose(leases, {
+        closedTabId: tabId,
+        closedOrigin: null,
+        remainingTabCountForOrigin: 1,
+      }),
+    );
+
+    for (const origin of onTabCloseOrigins) {
+      const openForOrigin = await findTabsForOrigin(origin);
+      const remainingTabCountForOrigin = openForOrigin.filter(tab => tab.id !== tabId).length;
+      for (const key of leasesToRevokeOnTabClose(leases, {
+        closedTabId: tabId,
+        closedOrigin: origin,
+        remainingTabCountForOrigin,
+      })) {
+        revokedSet.add(key);
+      }
+    }
+
+    if (revokedSet.size === 0) return;
+
+    const nextLeases = { ...state.siteLeases };
+    for (const key of revokedSet) {
+      delete nextLeases[key];
+    }
+    await writeLockSession({ siteLeases: nextLeases });
+    await _reconcileAlarms({ relockExpired: false });
+  }
+
+  async function _handleMutateLockRuleSuccess(request, response) {
+    const action = response?.action ?? request?.action;
+    const normalizedOrigin = siteOrigin(response?.origin ?? request?.origin);
+    if (!action || !normalizedOrigin) return;
+
+    const host = normalizedOrigin.slice('https://'.length);
+    const pattern = originPattern(normalizedOrigin);
+    const prev = await readLockSession();
+
+    if (action === 'remove') {
+      await chromeApi.permissions?.remove?.({ origins: [pattern] }).catch(() => {});
+      await chromeApi.scripting?.unregisterContentScripts?.({ ids: [`${SHIELD_SCRIPT_PREFIX}${host}`] }).catch(() => {});
+
+      const nextLeases = {};
+      for (const [key, lease] of Object.entries(prev.siteLeases)) {
+        if (lease?.origin !== normalizedOrigin) nextLeases[key] = lease;
+      }
+      const nextRulesByHost = { ...prev.lockRulesByHost };
+      delete nextRulesByHost[host];
+      const nextLockedHosts = prev.lockedHosts.filter(item => item !== host);
+      const nextPending = prev.pendingPermissionHosts.filter(item => item !== host);
+
+      const updatedState = {
+        websiteLockEnabled: typeof response?.enabled === 'boolean' ? response.enabled : prev.websiteLockEnabled,
+        lockEpoch: response?.lockEpoch ?? prev.lockEpoch,
+        rulesRevision: response?.rulesRevision ?? prev.rulesRevision,
+        lockedHosts: nextLockedHosts,
+        lockRulesByHost: nextRulesByHost,
+        pendingPermissionHosts: nextPending,
+        siteLeases: nextLeases,
+      };
+      await writeLockSession(updatedState);
+      await _reconcileAlarms({ relockExpired: false });
+      await sendUnlockedForOrigin(normalizedOrigin, null);
+      await refreshBadgesForOrigins([normalizedOrigin], updatedState);
+      return;
+    }
+
+    if (action === 'add' || action === 'update') {
+      const grantedOrigins = await getGrantedOriginsSet();
+      const hasPerm = hasOriginPermission(grantedOrigins, pattern);
+      const nextRulesByHost = { ...prev.lockRulesByHost };
+      const prevRule = nextRulesByHost[host] ?? null;
+
+      if (response?.rule) {
+        nextRulesByHost[host] = {
+          id: response.rule.id ?? null,
+          host,
+          allowedFaceIDs: Array.isArray(response.rule.allowedFaceIDs) ? [...response.rule.allowedFaceIDs] : null,
+          allowedFaceNames: Array.isArray(response.rule.allowedFaceNames) ? [...response.rule.allowedFaceNames] : [],
+          relockPolicy: response.rule.relockPolicy ?? 'afterFiveMinutes',
+        };
+      }
+
+      const nextLockedHosts = prev.lockedHosts.includes(host) ? [...prev.lockedHosts] : [...prev.lockedHosts, host];
+      const nextPending = hasPerm
+        ? prev.pendingPermissionHosts.filter(item => item !== host)
+        : (prev.pendingPermissionHosts.includes(host)
+          ? [...prev.pendingPermissionHosts]
+          : [...prev.pendingPermissionHosts, host]);
+
+      if (hasPerm && response?.enabled !== false) {
+        const scriptId = `${SHIELD_SCRIPT_PREFIX}${host}`;
+        const existing = (await chromeApi.scripting?.getRegisteredContentScripts?.().catch(() => [])) ?? [];
+        const currentScript = existing.find(s => s?.id === scriptId);
+        const desired = {
+          id: scriptId,
+          matches: [pattern],
+          js: ['shield.js'],
+          runAt: 'document_start',
+          persistAcrossSessions: true,
+        };
+        if (!currentScript || !scriptMatchesDefinition(currentScript, desired)) {
+          if (currentScript) {
+            await chromeApi.scripting?.unregisterContentScripts?.({ ids: [scriptId] }).catch(() => {});
+          }
+          await chromeApi.scripting?.registerContentScripts?.([desired]).catch(() => {});
+        }
+      }
+
+      const nextRule = nextRulesByHost[host] ?? null;
+      const shouldRelockOrigin = action === 'update' && lockRuleChanged(prevRule, nextRule);
+      const nextLeases = {};
+      for (const [key, lease] of Object.entries(prev.siteLeases)) {
+        if (shouldRelockOrigin && lease?.origin === normalizedOrigin) continue;
+        nextLeases[key] = lease;
+      }
+
+      const updatedState = {
+        websiteLockEnabled: typeof response?.enabled === 'boolean' ? response.enabled : true,
+        lockEpoch: response?.lockEpoch ?? prev.lockEpoch,
+        rulesRevision: response?.rulesRevision ?? prev.rulesRevision,
+        lockedHosts: nextLockedHosts,
+        lockRulesByHost: nextRulesByHost,
+        pendingPermissionHosts: nextPending,
+        siteLeases: nextLeases,
+      };
+      await writeLockSession(updatedState);
+      await _reconcileAlarms({ relockExpired: false });
+
+      const hasActiveLease = Object.values(nextLeases).some(lease => lease?.origin === normalizedOrigin);
+      if (hasPerm && (shouldRelockOrigin || (action === 'add' && !hasActiveLease))) {
+        await sendRelockForOrigins([normalizedOrigin], { allowInjectFallback: true });
+      }
+      await refreshBadgesForOrigins([normalizedOrigin], updatedState);
+    }
+  }
+
+  function cancelPendingTabUnlocksForTab(tabId) {
+    for (const [requestId, entry] of pendingTabUnlocks.entries()) {
+      if (entry.tabId === tabId) {
+        pendingTabUnlocks.delete(requestId);
+        broker?.cancel?.(requestId);
+      }
+    }
+  }
+
+  if (typeof broker?.onCommandSuccess === 'function') {
+    broker.onCommandSuccess(async (request, response) => {
+      if (request?.command === 'mutateLockRule') {
+        await enqueue(() => _handleMutateLockRuleSuccess(request, response));
+      }
+    });
+  }
+
+  chromeApi.idle?.onStateChanged?.addListener?.(newState => {
+    if (newState === 'locked') {
+      void enqueue(() => _lockAllSites({ flash: false })).catch(() => {});
+    }
+  });
+
+  chromeApi.commands?.onCommand?.addListener?.(command => {
+    if (command === 'lock-all-sites') {
+      void enqueue(() => _lockAllSites({ flash: true })).catch(() => {});
+    }
+  });
+
+  chromeApi.alarms?.onAlarm?.addListener?.(alarm => {
+    if (alarm?.name === LEASE_EXPIRY_ALARM) {
+      void enqueue(() => _reconcileAlarms({ relockExpired: true })).catch(() => {});
+    } else if (alarm?.name === EPOCH_CHECK_ALARM) {
+      void enqueue(async () => {
+        const state = await readLockSession();
+        if (Object.keys(state.siteLeases).length === 0) {
+          await _reconcileAlarms({ relockExpired: false });
+          return;
+        }
+        await _checkEpoch();
+      }).catch(() => {});
+    }
+  });
+
+  chromeApi.tabs?.onActivated?.addListener?.(activeInfo => {
+    void enqueue(async () => {
+      let focusedWindowId = activeInfo?.windowId;
+      let activeTabId = activeInfo?.tabId;
+      if (chromeApi.windows?.getLastFocused) {
+        const win = await chromeApi.windows.getLastFocused({ populate: false }).catch(() => null);
+        if (win) {
+          if (win.focused === false) {
+            focusedWindowId = WINDOW_ID_NONE;
+          } else if (typeof win.id === 'number') {
+            focusedWindowId = win.id;
+            if (activeInfo?.windowId !== undefined && win.id !== activeInfo.windowId && chromeApi.tabs?.query) {
+              const activeTabs = await chromeApi.tabs.query({ active: true, windowId: win.id }).catch(() => []);
+              if (activeTabs?.length > 0 && isValidTabId(activeTabs[0]?.id)) {
+                activeTabId = activeTabs[0].id;
+              }
+            }
+          }
+        }
+      }
+      await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId });
+    }).catch(() => {});
+  });
+
+  chromeApi.windows?.onFocusChanged?.addListener?.(windowId => {
+    void enqueue(async () => {
+      let activeTabId;
+      if (windowId !== WINDOW_ID_NONE && chromeApi.tabs?.query) {
+        const activeTabs = await chromeApi.tabs.query({ active: true, windowId }).catch(() => []);
+        if (activeTabs?.length > 0 && isValidTabId(activeTabs[0]?.id)) {
+          activeTabId = activeTabs[0].id;
+        }
+      }
+      await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId: windowId });
+
+      if (windowId !== WINDOW_ID_NONE) {
+        const state = await readLockSession();
+        if (Object.keys(state.siteLeases).length > 0) {
+          const currentNow = now();
+          if (lastEpochCheckMs === null || currentNow - lastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
+            lastEpochCheckMs = currentNow;
+            await _checkEpoch();
+          }
+        }
+      }
+    }).catch(() => {});
+  });
+
+  chromeApi.tabs?.onUpdated?.addListener?.((tabId, changeInfo) => {
+    for (const [requestId, entry] of pendingTabUnlocks.entries()) {
+      if (entry.tabId !== tabId) continue;
+      const originChanged = Boolean(changeInfo?.url && siteOrigin(changeInfo.url) !== entry.origin);
+      if (originChanged || changeInfo?.status === 'loading') {
+        pendingTabUnlocks.delete(requestId);
+        broker?.cancel?.(requestId);
+      }
+    }
+  });
+
+  chromeApi.tabs?.onRemoved?.addListener?.(tabId => {
+    cancelPendingTabUnlocksForTab(tabId);
+    void enqueue(() => _handleTabRemoved(tabId)).catch(() => {});
+  });
+
+  chromeApi.permissions?.onAdded?.addListener?.(added => {
+    if (Array.isArray(added?.origins) && added.origins.length > 0) {
+      void enqueue(() => _syncLockedSites()).catch(() => {});
+    }
+  });
+
+  chromeApi.permissions?.onRemoved?.addListener?.(removed => {
+    if (Array.isArray(removed?.origins) && removed.origins.length > 0) {
+      void enqueue(() => _syncLockedSites()).catch(() => {});
+    }
+  });
+
+  async function seedLease(origin, {
+    tabId = null,
+    lockEpoch = 'e1',
+    relockPolicy = 'afterFiveMinutes',
+    ttlSeconds = undefined,
+    verifiedFaceName = 'Test Face',
+    nowMs = now(),
+    registerHost = true,
+  } = {}) {
+    return enqueue(async () => {
+      const state = await readLockSession();
+      const effectiveEpoch = lockEpoch || state.lockEpoch || 'e1';
+      const lease = createLease({
+        origin,
+        tabId,
+        lockEpoch: effectiveEpoch,
+        relockPolicy,
+        ttlSeconds,
+        verifiedFaceName,
+        nowMs,
+      });
+      const host = lease.origin.slice('https://'.length);
+      const nextLeases = { ...state.siteLeases, [lease.key]: lease };
+      const nextLockedHosts = registerHost && !state.lockedHosts.includes(host)
+        ? [...state.lockedHosts, host]
+        : state.lockedHosts;
+      const patch = {
+        siteLeases: nextLeases,
+        lockedHosts: nextLockedHosts,
+      };
+      if (state.lockEpoch === null) patch.lockEpoch = effectiveEpoch;
+      if (state.websiteLockEnabled === undefined) patch.websiteLockEnabled = true;
+      await writeLockSession(patch);
+      return lease;
+    });
+  }
+
+  async function syncLockedSites() {
+    return enqueue(() => _syncLockedSites());
+  }
+
+  async function lockAllSites(opts = {}) {
+    return enqueue(() => _lockAllSites(opts));
+  }
+
+  async function reconcileAlarms(opts = {}) {
+    return enqueue(() => _reconcileAlarms(opts));
+  }
+
+  async function getOriginBadgeContext(origin, tab = null) {
+    const normalized = siteOrigin(origin);
+    if (!normalized) return { isLocked: false, hasUnlockedLease: false };
+    const state = await readLockSession();
+    if (state.websiteLockEnabled !== true) {
+      return { isLocked: false, hasUnlockedLease: false };
+    }
+    const host = normalized.slice('https://'.length);
+    const isLocked = state.lockedHosts.includes(host) || Boolean(state.lockRulesByHost[host]);
+    if (!isLocked) return { isLocked: false, hasUnlockedLease: false };
+
+    const focusCtx = await getFocusContext();
+    const activeLease = findActiveLeaseForOrigin(state.siteLeases, {
+      origin: normalized,
+      lockEpoch: state.lockEpoch,
+      tabId: isValidTabId(tab?.id) ? tab.id : undefined,
+      activeTabId: focusCtx.activeTabId,
+      focusedWindowId: focusCtx.focusedWindowId,
+      nowMs: now(),
+    });
+    return { isLocked: true, hasUnlockedLease: Boolean(activeLease) };
+  }
+
+  async function hasLockedHosts() {
+    const state = await readLockSession();
+    return Boolean(state.websiteLockEnabled === true && state.lockedHosts.length > 0);
+  }
+
+  function validationFailure(message, errorCode = 'validationFailed', settingsTarget = null) {
+    return { ok: false, error: message, errorCode, settingsTarget };
+  }
+
+  async function resolveSenderContext(message, sender, { requireTrustedPopup = false } = {}) {
+    if (sender?.tab) {
+      if (requireTrustedPopup) {
+        return { error: validationFailure('This operation is only allowed from the Gaze popup.') };
+      }
+      if (sender.frameId != null && sender.frameId !== 0) {
+        return { error: validationFailure('Website Lock is only available in the top-level frame.') };
+      }
+      const senderOrigin = siteOrigin(sender.url || sender.origin || sender.tab.url);
+      if (!senderOrigin) {
+        return { error: validationFailure('Website Lock supports only valid HTTPS pages.', 'invalidOrigin') };
+      }
+      if (message?.origin != null && siteOrigin(message.origin) !== senderOrigin) {
+        return { error: validationFailure('Origin mismatch for Website Lock request.', 'invalidOrigin') };
+      }
+      return {
+        origin: senderOrigin,
+        tabId: isValidTabId(sender.tab.id) ? sender.tab.id : null,
+      };
+    }
+
+    let origin = siteOrigin(message?.origin);
+    let tabId = isValidTabId(message?.tabId) ? message.tabId : null;
+    if (!origin && chromeApi.tabs?.query) {
+      const [active] = await chromeApi.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+      origin = siteOrigin(active?.url);
+      if (tabId === null && isValidTabId(active?.id)) tabId = active.id;
+    }
+    if (!origin) {
+      return { error: validationFailure('Gaze can only check Website Lock for valid HTTPS websites.', 'invalidOrigin') };
+    }
+    return { origin, tabId };
+  }
+
+  async function handleMessage(message, sender = null) {
+    switch (message?.type) {
+      case 'siteLock:status': {
+        const resolved = await resolveSenderContext(message, sender);
+        if (resolved.error) return resolved.error;
+        const { origin, tabId } = resolved;
+
+        let state = await readLockSession();
+        if (state.websiteLockEnabled === undefined) {
+          try {
+            await syncLockedSites();
+            state = await readLockSession();
+          } catch (error) {
+            // Fail-closed for content script shield when native host cannot confirm lock state yet.
+            if (sender?.tab) {
+              return {
+                ok: true,
+                enabled: true,
+                locked: true,
+                isProtected: true,
+                lease: null,
+                rule: null,
+                lockEpoch: null,
+                rulesRevision: null,
+                error: error?.message || null,
+              };
+            }
+            return validationFailure(
+              error?.message || 'Could not read Website Lock status.',
+              error?.errorCode || 'temporarilyUnavailable',
+              error?.settingsTarget ?? null,
+            );
+          }
+        }
+
+        const focusCtx = await getFocusContext();
+        const activeLease = state.websiteLockEnabled === true
+          ? findActiveLeaseForOrigin(state.siteLeases, {
+              origin,
+              lockEpoch: state.lockEpoch,
+              tabId: tabId ?? undefined,
+              activeTabId: focusCtx.activeTabId,
+              focusedWindowId: focusCtx.focusedWindowId,
+              nowMs: now(),
+            })
+          : null;
+
+        const host = origin.slice('https://'.length);
+        const rule = state.lockRulesByHost[host] ?? null;
+        const isProtected = Boolean(
+          state.websiteLockEnabled === true && (state.lockedHosts.includes(host) || rule),
+        );
+        return {
+          ok: true,
+          enabled: Boolean(state.websiteLockEnabled),
+          locked: isProtected && !activeLease,
+          isProtected,
+          lease: activeLease,
+          rule,
+          lockEpoch: state.lockEpoch,
+          rulesRevision: state.rulesRevision,
+        };
+      }
+
+      case 'siteLock:unlock': {
+        const resolved = await resolveSenderContext(message, sender);
+        if (resolved.error) return resolved.error;
+        const { origin } = resolved;
+        let { tabId } = resolved;
+
+        const mode = message.mode === undefined ? 'face' : message.mode;
+        if (mode !== 'face' && mode !== 'ownerAuth') {
+          return validationFailure('Unsupported unlock mode.');
+        }
+
+        const requestId = typeof message.requestId === 'string' && message.requestId
+          ? message.requestId
+          : `unlock-${now()}-${Math.random().toString(16).slice(2)}`;
+
+        if (mode === 'face' && sender?.tab && isValidTabId(tabId)) {
+          pendingTabUnlocks.set(requestId, { tabId, origin });
+        }
+
+        let response;
+        try {
+          const sendOptions = { requestId };
+          if (mode === 'face' && !sender?.tab && typeof message.clientId === 'string' && message.clientId) {
+            sendOptions.clientId = message.clientId;
+          }
+          response = await broker.send({ command: 'unlockSite', origin, mode }, sendOptions);
+        } catch (error) {
+          return validationFailure(
+            error?.message || 'Could not unlock website.',
+            error?.errorCode || 'internalError',
+            error?.settingsTarget ?? null,
+          );
+        } finally {
+          pendingTabUnlocks.delete(requestId);
+        }
+
+        const unlockedOrigin = siteOrigin(response?.origin ?? origin);
+        if (!response?.unlocked || unlockedOrigin !== origin) {
+          return validationFailure('Invalid unlock response from Gaze.');
+        }
+
+        if (response.relockPolicy === 'everyTime' && !isValidTabId(tabId) && chromeApi.tabs?.query) {
+          const [active] = await chromeApi.tabs.query({ active: true, currentWindow: true }).catch(() => []);
+          if (isValidTabId(active?.id)) tabId = active.id;
+        }
+        if (response.relockPolicy === 'everyTime' && !isValidTabId(tabId)) {
+          return validationFailure('A valid tab is required for per-tab unlock.');
+        }
+
+        const lease = await enqueue(async () => {
+          const state = await readLockSession();
+          const created = createLease({
+            origin: unlockedOrigin,
+            tabId,
+            lockEpoch: response.lockEpoch,
+            relockPolicy: response.relockPolicy,
+            ttlSeconds: response.ttlSeconds,
+            verifiedFaceName: response.verifiedFaceName,
+            nowMs: now(),
+          });
+          const host = unlockedOrigin.slice('https://'.length);
+          const nextLeases = { ...state.siteLeases, [created.key]: created };
+          const nextLockedHosts = state.lockedHosts.includes(host)
+            ? state.lockedHosts
+            : [...state.lockedHosts, host];
+          const updatedState = {
+            ...state,
+            websiteLockEnabled: true,
+            lockEpoch: response.lockEpoch,
+            lockedHosts: nextLockedHosts,
+            siteLeases: nextLeases,
+          };
+          await writeLockSession(updatedState);
+          await _reconcileAlarms({ relockExpired: false });
+          await sendUnlockedForOrigin(unlockedOrigin, created, {
+            targetTabId: created.relockPolicy === 'everyTime' ? tabId : null,
+          });
+          if (created.relockPolicy === 'everyTime' && isValidTabId(tabId)) {
+            const tab = await chromeApi.tabs?.get?.(tabId).catch(() => null);
+            if (tab) await refreshBadgeForTab(tab, updatedState);
+          } else {
+            await refreshBadgesForOrigins([unlockedOrigin], updatedState);
+          }
+          return created;
+        });
+
+        return {
+          ok: true,
+          unlocked: true,
+          origin: unlockedOrigin,
+          lease,
+        };
+      }
+
+      case 'siteLock:sync': {
+        if (sender?.tab) {
+          return validationFailure('This operation is only allowed from the Gaze popup.');
+        }
+        try {
+          const synced = await syncLockedSites();
+          return { ok: true, ...synced };
+        } catch (error) {
+          return validationFailure(
+            error?.message || 'Could not sync Website Lock rules.',
+            error?.errorCode || 'internalError',
+            error?.settingsTarget ?? null,
+          );
+        }
+      }
+
+      case 'siteLock:lockAll': {
+        if (sender?.tab) {
+          return validationFailure('This operation is only allowed from the Gaze popup.');
+        }
+        await lockAllSites({ flash: Boolean(message.flash) });
+        return { ok: true, lockedAll: true };
+      }
+
+      case 'siteLock:pendingPermissions': {
+        if (sender?.tab) {
+          return validationFailure('This operation is only allowed from the Gaze popup.');
+        }
+        let state = await readLockSession();
+        if (state.websiteLockEnabled === undefined && message.refresh !== false) {
+          try {
+            await syncLockedSites();
+            state = await readLockSession();
+          } catch (error) {
+            return validationFailure(
+              error?.message || 'Could not inspect Website Lock permissions.',
+              error?.errorCode || 'temporarilyUnavailable',
+              error?.settingsTarget ?? null,
+            );
+          }
+        }
+        const granted = await getGrantedOriginsSet();
+        const pendingPermissionHosts = state.websiteLockEnabled === true
+          ? state.pendingPermissionHosts.filter(host => !hasOriginPermission(granted, originPattern(`https://${host}`)))
+          : [];
+        return {
+          ok: true,
+          enabled: Boolean(state.websiteLockEnabled),
+          lockedHosts: state.lockedHosts,
+          pendingPermissionHosts,
+        };
+      }
+
+      default:
+        return null;
+    }
+  }
+
+  return {
+    syncLockedSites,
+    lockAllSites,
+    reconcileAlarms,
+    seedLease,
+    handleMessage,
+    whenIdle,
+    getOriginBadgeContext,
+    hasLockedHosts,
+    refreshLockedTabBadges,
+  };
+}
+
 export function initBackground(chromeApi, options = {}) {
   let broker = null;
+  let lockController = null;
 
-  async function updateBadgeForTab(tab) {
+  async function updateBadgeForTab(tab, { waitForLockQueue = true } = {}) {
     if (!broker || broker.isFlashActive()) return;
     if (!tab || typeof tab.id !== 'number') return;
+
+    if (waitForLockQueue) {
+      await lockController?.whenIdle?.();
+      if (broker.isFlashActive()) return;
+    }
+
+    const origin = siteOrigin(tab.url);
+    const lockState = origin ? await lockController?.getOriginBadgeContext?.(origin, tab) : null;
+    if (lockState?.isLocked) {
+      const badge = computeBadgeState({
+        isLocked: true,
+        hasUnlockedLease: lockState.hasUnlockedLease,
+        accountCount: 0,
+      });
+      await broker.setTabBadgeState(tab.id, {
+        text: badge.text,
+        color: badge.color,
+        textColor: '#ffffff',
+      });
+      return;
+    }
 
     let hasTabs = false;
     try {
@@ -634,10 +1899,12 @@ export function initBackground(chromeApi, options = {}) {
     }
 
     if (!hasTabs) {
+      if (broker.hasTabBadgeOverride?.(tab.id)) {
+        await broker.clearTabOverride(tab.id);
+      }
       return;
     }
 
-    const origin = siteOrigin(tab.url);
     if (!origin) {
       if (!broker.isFlashActive()) {
         await broker.clearTabOverride(tab.id);
@@ -656,18 +1923,26 @@ export function initBackground(chromeApi, options = {}) {
 
     const count = await broker.lookupHostCount(origin);
     if (broker.isFlashActive()) return;
-    await broker.setTabBadge(tab.id, count);
+    const badge = computeBadgeState({
+      isLocked: false,
+      hasUnlockedLease: false,
+      accountCount: count,
+    });
+    await broker.setTabBadge(tab.id, badge.text ? Number(badge.text) : 0);
   }
 
   async function syncActiveTabBadge() {
     try {
       const hasTabs = await chromeApi.permissions.contains({ permissions: ['tabs'] });
-      if (!hasTabs) return;
-      const openTabs = await chromeApi.tabs.query({});
-      for (const tab of openTabs ?? []) {
-        if (broker?.isFlashActive()) return;
-        await updateBadgeForTab(tab);
+      if (hasTabs) {
+        const openTabs = await chromeApi.tabs.query({});
+        for (const tab of openTabs ?? []) {
+          if (broker?.isFlashActive()) return;
+          await updateBadgeForTab(tab);
+        }
+        return;
       }
+      await lockController?.refreshLockedTabBadges?.();
     } catch {
       // Ignore if tabs cannot be queried.
     }
@@ -680,9 +1955,17 @@ export function initBackground(chromeApi, options = {}) {
     ...options,
   });
 
+  lockController = createLockController(chromeApi, broker, {
+    updateBadgeForTab,
+    ...options,
+  });
+
   chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender?.id && sender.id !== chromeApi.runtime.id) return false;
-    broker.handleMessage(message, sender).then(
+    const handler = typeof message?.type === 'string' && message.type.startsWith('siteLock:')
+      ? lockController.handleMessage(message, sender)
+      : broker.handleMessage(message, sender);
+    Promise.resolve(handler).then(
       response => sendResponse(response),
       error => sendResponse({
         ok: false,
@@ -696,8 +1979,10 @@ export function initBackground(chromeApi, options = {}) {
 
   chromeApi.tabs?.onActivated?.addListener?.(activeInfo => {
     void (async () => {
+      await lockController.whenIdle();
       const hasTabs = await chromeApi.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false);
-      if (!hasTabs) return;
+      const hasLocks = await lockController.hasLockedHosts();
+      if (!hasTabs && !hasLocks) return;
       const tab = await chromeApi.tabs.get(activeInfo.tabId);
       await updateBadgeForTab(tab);
     })().catch(() => {});
@@ -723,8 +2008,17 @@ export function initBackground(chromeApi, options = {}) {
     }
   });
 
-  // Task 11: attach createLockController(chromeApi, broker) here for Website Lock & Boss Key.
-  return { broker, updateBadgeForTab, syncActiveTabBadge };
+  chromeApi.runtime?.onStartup?.addListener?.(() => {
+    void lockController.syncLockedSites().catch(() => {});
+    void syncActiveTabBadge();
+  });
+
+  chromeApi.runtime?.onInstalled?.addListener?.(() => {
+    void lockController.syncLockedSites().catch(() => {});
+    void syncActiveTabBadge();
+  });
+
+  return { broker, lockController, updateBadgeForTab, syncActiveTabBadge };
 }
 
 if (
