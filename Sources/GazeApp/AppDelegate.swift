@@ -10,6 +10,8 @@ import os
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
 	private var invisibleWindowSweep: Timer?
+	private var websiteLockDistributedObserver: NSObjectProtocol?
+	private var websiteLockWorkspaceObserver: NSObjectProtocol?
 
 	/// Handles `gaze://settings?...` deep links and the Finder extension's
 	/// `gaze://app-lock/toggle` link. Settings links only navigate without mutating
@@ -88,6 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		StartupTiming.measure(label: "tamper-guard") { TamperGuard.shared.start() }
 		StartupTiming.measure(label: "unlock-triggers") { AppServices.shared.startUnlockTrigger() }
 		StartupTiming.measure(label: "app-lock") { AppServices.shared.syncAppLock() }
+		StartupTiming.measure(label: "website-lock-epoch") { self.startWebsiteLockEpochObservers() }
 		// Sparkle 2 updater: checks the architecture-matched appcast with EdDSA verification.
 		AppUpdater.shared.onWillRelaunch = { TamperGuard.shared.prepareForAuthorizedUpdateRelaunch() }
 		if AppServices.executionPolicy == .normal {
@@ -224,6 +227,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 				.notice("Made an invisible window click-through: \(number)")
 		}
 		return fixed
+	}
+
+	@MainActor
+	private func startWebsiteLockEpochObservers() {
+		stopWebsiteLockEpochObservers()
+		websiteLockDistributedObserver = DistributedNotificationCenter.default().addObserver(
+			forName: Notification.Name("com.apple.screenIsLocked"),
+			object: nil,
+			queue: .main
+		) { _ in
+			WebsiteLockStore().bumpLockEpoch()
+		}
+		websiteLockWorkspaceObserver = NSWorkspace.shared.notificationCenter.addObserver(
+			forName: NSWorkspace.screensDidSleepNotification,
+			object: nil,
+			queue: .main
+		) { _ in
+			WebsiteLockStore().bumpLockEpoch()
+		}
+	}
+
+	@MainActor
+	private func stopWebsiteLockEpochObservers() {
+		if let observer = websiteLockDistributedObserver {
+			DistributedNotificationCenter.default().removeObserver(observer)
+			websiteLockDistributedObserver = nil
+		}
+		if let observer = websiteLockWorkspaceObserver {
+			NSWorkspace.shared.notificationCenter.removeObserver(observer)
+			websiteLockWorkspaceObserver = nil
+		}
+	}
+
+	func applicationWillTerminate(_ notification: Notification) {
+		stopWebsiteLockEpochObservers()
+	}
+
+	isolated deinit {
+		stopWebsiteLockEpochObservers()
 	}
 
 	func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
