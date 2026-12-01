@@ -1,16 +1,58 @@
 {
   "manifest_version": 3,
-  "name": "Gaze Password Fill",
-  "version": "0.1.0",
+  "name": "Gaze Browser Companion",
+  "version": "0.2.0",
   "minimum_chrome_version": "106",
-  "description": "Fill a website password after confirming your face in Gaze.",
+  "description": "Fill website passwords, generate strong passwords, enter 2FA codes, and protect sites after verifying your face in Gaze.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqtaM9zxdGmZsEaRc6ntS2Jmkg2QOLw1yhKMf1ORF8IPgbkPR18sj1Rxo/1UnIyxk/WFOepTWiSHAUXgNUiO1G/URP7c9URlgaaT6+XcISLuIRJXfmAHhXw1edog3JUzEV+VgkdFOUAn2ZMPFR4EX0ddZMAMWsifhKUmSfboO9cuspMActu9sqTmdFXgVi1n4hyvvWYB3/S4Q5DmOQTSk26YHSMnWlcy4uSGF0PyP4UlndDvkApBgKHbURNoCJDfMU/KfSwh24Y8rXUA3kkQ6K/ACzC5BUeyqfxqrZe4t2nos03kKZ/mEzv9jjOLUuXgdC6bzDjkRU24t7eXCC9n9OwIDAQAB",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": [
     "activeTab",
     "scripting",
-    "nativeMessaging"
+    "nativeMessaging",
+    "storage",
+    "alarms",
+    "idle"
   ],
+  "optional_permissions": [
+    "tabs"
+  ],
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "background": {
+    "service_worker": "background.mjs",
+    "type": "module"
+  },
   "action": {
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    },
+    "default_title": "Gaze Browser Companion"
+  },
+  "commands": {
+    "_execute_action": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+G",
+        "mac": "Command+Shift+G"
+      },
+      "description": "Open Gaze Browser Companion"
+    },
+    "lock-all-sites": {
+      "suggested_key": {
+        "default": "Ctrl+Shift+L",
+        "mac": "Command+Shift+L"
+      },
+      "description": "Lock all protected websites immediately"
+    }
   }
 }

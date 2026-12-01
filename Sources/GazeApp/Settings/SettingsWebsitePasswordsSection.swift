@@ -72,10 +72,10 @@ struct SettingsWebsitePasswordsSection: View {
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
 		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
 		.sheet(item: $editor) { draft in
-			WebsitePasswordEditor(draft: draft, faces: activeFaces) { website, username, password, faceID in
+			WebsitePasswordEditor(draft: draft, faces: activeFaces) { website, username, password, totp, faceID in
 				guard await BiometricGate.require(.saveWebsitePassword) else { throw CancellationError() }
 				guard let face = activeFaces.first(where: { $0.id == faceID }) else { throw WebsitePasswordError.faceUnavailable }
-				try storage.save(website: website, username: username, password: password, face: face, replacing: draft.account)
+				try storage.save(website: website, username: username, password: password, totp: totp, face: face, replacing: draft.account)
 				message = nil
 				reload()
 			}
@@ -91,7 +91,7 @@ struct SettingsWebsitePasswordsSection: View {
 	private var footer: String? {
 		if loadError != nil { return nil }
 		if activeFaces.isEmpty { return accounts.isEmpty ? nil : "Enroll a face to add or edit accounts." }
-		return storage.supportsSystemAutoFill ? nil : "Set up Chrome or Edge in Browser Connection."
+		return storage.supportsSystemAutoFill ? nil : "Set up your browser in Browser Connection."
 	}
 
 	private var addButton: some View {
@@ -125,7 +125,8 @@ struct SettingsWebsitePasswordsSection: View {
 	private func accountRow(_ listing: WebsitePasswordStore.Listing) -> some View {
 		let account = listing.account
 		let faceName = listing.canFill ? enrollment.faces.first { $0.id == account.faceID && $0.isEnabled }?.name : nil
-		return SettingRow(title: account.host, detail: "\(account.username) · \(faceName ?? "Face needs reassignment")",
+		let totpSuffix = account.hasTOTP ? " · 2FA" : ""
+		return SettingRow(title: account.host, detail: "\(account.username) · \(faceName ?? "Face needs reassignment")\(totpSuffix)",
 			symbol: faceName == nil ? "exclamationmark.triangle" : "globe", symbolTint: faceName == nil ? Theme.warning : nil) {
 			Menu {
 				Button("Edit…", systemImage: "pencil") { editor = .init(account: account) }
@@ -180,17 +181,19 @@ private struct WebsitePasswordEditor: View {
 
 	let draft: Draft
 	let faces: [FaceEnrollment]
-	let save: (String, String, String?, UUID) async throws -> Void
+	let save: (String, String, String?, TOTPUpdate, UUID) async throws -> Void
 	@Environment(\.dismiss) private var dismiss
 	@FocusState private var focusedField: Field?
 	@State private var website: String
 	@State private var username: String
 	@State private var password = ""
+	@State private var totpSecret = ""
+	@State private var removeTOTP = false
 	@State private var faceID: UUID?
 	@State private var message: String?
 	@State private var saving = false
 
-	init(draft: Draft, faces: [FaceEnrollment], save: @escaping (String, String, String?, UUID) async throws -> Void) {
+	init(draft: Draft, faces: [FaceEnrollment], save: @escaping (String, String, String?, TOTPUpdate, UUID) async throws -> Void) {
 		self.draft = draft
 		self.faces = faces
 		self.save = save
@@ -201,13 +204,28 @@ private struct WebsitePasswordEditor: View {
 
 	private var host: String? { WebsitePasswordSite.host(fromInput: website) }
 	private var cleanUser: String { username.trimmingCharacters(in: .whitespacesAndNewlines) }
+	private var trimmedTOTP: String { totpSecret.trimmingCharacters(in: .whitespacesAndNewlines) }
+	private var totpValidationError: String? {
+		guard !removeTOTP, !trimmedTOTP.isEmpty else { return nil }
+		do {
+			_ = try TOTPConfiguration.parse(trimmedTOTP)
+			return nil
+		} catch {
+			return error.localizedDescription
+		}
+	}
+	private var totpUpdate: TOTPUpdate {
+		if removeTOTP { return .clear }
+		if !trimmedTOTP.isEmpty { return .set(trimmedTOTP) }
+		return .keep
+	}
 	private var needsPassword: Bool {
 		guard let previous = draft.account else { return true }
 		return previous.host != host || previous.username != cleanUser
 	}
 	private var canSave: Bool {
 		!saving && host != nil && !cleanUser.isEmpty && (!needsPassword || !password.isEmpty)
-			&& faces.contains(where: { $0.id == faceID })
+			&& totpValidationError == nil && faces.contains(where: { $0.id == faceID })
 	}
 
 	var body: some View {
@@ -257,6 +275,32 @@ private struct WebsitePasswordEditor: View {
 					.accessibilityLabel("Password")
 					.frame(width: 215)
 			}
+			RowDivider()
+			SettingRow(title: "2FA Secret (TOTP)", symbol: "number.square") {
+				SettingsField(
+					placeholder: draft.account?.hasTOTP == true ? "2FA set — enter to replace" : "Base32 or otpauth://",
+					text: $totpSecret,
+					isSecure: false
+				)
+				.accessibilityLabel("2FA Secret (TOTP)")
+				.frame(width: 215)
+				.disabled(removeTOTP)
+			}
+			if let totpValidationError {
+				StatusLine(kind: .warning, message: totpValidationError)
+			}
+			if draft.account?.hasTOTP == true {
+				RowDivider()
+				SettingToggle(
+					title: "Remove 2FA",
+					detail: "Stop generating verification codes for this account.",
+					symbol: "trash",
+					isOn: $removeTOTP
+				)
+				.onChange(of: removeTOTP) { _, removing in
+					if removing { totpSecret = "" }
+				}
+			}
 		}
 	}
 
@@ -297,13 +341,15 @@ private struct WebsitePasswordEditor: View {
 		let pendingWebsite = website
 		let pendingUsername = username
 		let pendingPassword = password.isEmpty ? nil : password
+		let pendingTOTP = totpUpdate
 		saving = true
 		message = nil
 		Task {
 			defer { saving = false }
 			do {
-				try await save(pendingWebsite, pendingUsername, pendingPassword, faceID)
+				try await save(pendingWebsite, pendingUsername, pendingPassword, pendingTOTP, faceID)
 				password = ""
+				totpSecret = ""
 				dismiss()
 			} catch is CancellationError {
 				message = "Owner verification was canceled."

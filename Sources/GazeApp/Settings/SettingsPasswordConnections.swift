@@ -1,41 +1,142 @@
 import AppKit
+import GazeCamera
 import GazeCore
 import GazeDesign
 import GazePasskeys
 import GazeRecognition
+import GazeSecurity
 import SwiftUI
 
 struct SettingsBrowserConnectionSection: View {
+	let enrollment: FaceEnrollmentStore
+	let cameraGranted: Bool
 	@State private var connected: Set<AppFillTargets.Browser> = []
+	@State private var installedBrowsers: [AppFillTargets.Browser] = []
+	@State private var health: BrowserConnectionHealth?
+	@State private var showHealthDetails = false
+	@State private var copiedURLMessage: String?
 	@State private var pending = false
 	@State private var message: String?
+	@State private var settings = Preferences.shared
+
+	private var otherBrowsers: [AppFillTargets.Browser] {
+		let installed = Set(installedBrowsers)
+		return AppFillTargets.Browser.allCases.filter { !installed.contains($0) }
+	}
+
+	private var primaryBrowser: AppFillTargets.Browser {
+		AppFillTargets.Browser.allCases.first(where: { connected.contains($0) })
+			?? installedBrowsers.first
+			?? .chrome
+	}
+
+	private var hasBuiltInFace: Bool {
+		enrollment.faces.filter(\.isEnabled).contains { face in
+			(try? CameraDevice.trusted(pinnedID: face.cameraID)) != nil
+		}
+	}
+
+	private var healthSummaryDetail: String {
+		guard let health else {
+			return "Verify the extension bundle, browser registration, camera, and face setup."
+		}
+		return health.isReady
+			? "All browser connection checks passed."
+			: "Some requirements need attention before using the extension."
+	}
 
 	var body: some View {
 		let folder = BrowserPasswordConnection.extensionFolder
 		return SettingsSection(title: "Browser Connection",
-			info: "Choose which browsers can use Gaze to fill website passwords.") {
-			ForEach(AppFillTargets.Browser.allCases) { browser in
-				let registered = connected.contains(browser)
-				SettingRow(title: browser.title, detail: registered ? "Gaze is registered for this browser." : "Connect to use Gaze for password fill.",
-					symbol: "globe") {
-					Button(registered ? "Disconnect" : "Connect") { change(browser) }
-						.gazeButton()
-						.fixedSize()
-						.disabled(pending || folder == nil)
+			info: "Choose which browsers can use Gaze Browser Companion to fill passwords, generate 2FA codes, and protect sites.") {
+			ForEach(installedBrowsers) { browser in
+				browserRow(browser, folderAvailable: folder != nil)
+				RowDivider()
+			}
+			if !otherBrowsers.isEmpty {
+				DisclosureGroup("Other Supported Browsers") {
+					VStack(spacing: 0) {
+						ForEach(otherBrowsers) { browser in
+							RowDivider()
+							browserRow(browser, folderAvailable: folder != nil)
+						}
+					}
+					.padding(.horizontal, -Theme.rowInset)
 				}
+				.settingsDisclosureRow()
 				RowDivider()
 			}
 			SettingRow(title: "Browser Extension", detail: folder == nil
 				? "The extension is missing from this build."
-				: "In your browser’s Extensions page, turn on Developer mode and use Load unpacked to select this folder.",
+				: "1. Open \(primaryBrowser.extensionsPageURL) and turn on Developer mode.\n2. Click Load unpacked and select the BrowserExtension folder.\n3. Connect your browser above to verify Gaze.",
 				symbol: "puzzlepiece.extension", symbolTint: folder == nil ? Theme.warning : nil) {
-				Button("Reveal in Finder") {
-					guard let folder else { return }
-					NSWorkspace.shared.activateFileViewerSelecting([folder])
+				HStack(spacing: 6) {
+					Button("Copy Extensions URL") {
+						let url = primaryBrowser.extensionsPageURL
+						NSPasteboard.general.clearContents()
+						NSPasteboard.general.setString(url, forType: .string)
+						copiedURLMessage = "Copied \(url) to the clipboard."
+					}
+					.gazeButton()
+					.fixedSize()
+					Button("Reveal in Finder") {
+						guard let folder else { return }
+						NSWorkspace.shared.activateFileViewerSelecting([folder])
+					}
+					.gazeButton()
+					.fixedSize()
+					.disabled(folder == nil)
+				}
+			}
+			if let copiedURLMessage {
+				StatusLine(kind: .ok, message: copiedURLMessage)
+			}
+			RowDivider()
+			SettingRow(title: "Connection Health", detail: healthSummaryDetail,
+				symbol: health?.isReady == true ? "checkmark.shield" : "stethoscope",
+				symbolTint: health?.isReady == true ? Theme.faceID : nil) {
+				Button("Check Connection") {
+					showHealthDetails = true
+					refreshHealth()
 				}
 				.gazeButton()
 				.fixedSize()
-				.disabled(folder == nil)
+			}
+			if showHealthDetails, let health {
+				VStack(spacing: 0) {
+					StatusLine(
+						kind: health.extensionPresent ? .ok : .error,
+						message: health.extensionPresent
+							? "Extension folder is bundled with Gaze."
+							: "BrowserExtension folder is missing from this build."
+					)
+					StatusLine(
+						kind: health.registeredBrowsers.isEmpty ? .warning : .ok,
+						message: health.registeredBrowsers.isEmpty
+							? "No supported browser is connected yet."
+							: "Connected: \(health.registeredBrowsers.map(\.title).joined(separator: ", "))."
+					)
+					StatusLine(
+						kind: health.cameraAuthorized ? .ok : .warning,
+						message: health.cameraAuthorized
+							? "Camera permission is allowed."
+							: "Camera access is not allowed. Enable Camera in Permissions below."
+					)
+					StatusLine(
+						kind: health.hasBuiltInFace ? .ok : .warning,
+						message: health.hasBuiltInFace
+							? "An active face is enrolled with the built-in camera."
+							: "Enroll or enable a face with your Mac’s built-in camera."
+					)
+					StatusLine(
+						kind: (!health.isPaused && !health.isLockedOut) ? .ok : .warning,
+						message: health.isLockedOut
+							? "Face verification is locked out. Unlock with your Mac password first."
+							: (health.isPaused
+								? "Gaze is paused. Resume Gaze in the Face pane."
+								: "Gaze is active and ready for browser verification.")
+					)
+				}
 			}
 			if let message {
 				RowDivider()
@@ -45,10 +146,48 @@ struct SettingsBrowserConnectionSection: View {
 		}
 		.onAppear(perform: reload)
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onChange(of: cameraGranted) { _, _ in
+			if showHealthDetails { refreshHealth() }
+		}
+		.onChange(of: enrollment.faces.map { "\($0.id)-\($0.isEnabled)-\($0.cameraID)" }) { _, _ in
+			if showHealthDetails { refreshHealth() }
+		}
+		.onChange(of: settings.isPaused) { _, _ in
+			if showHealthDetails { refreshHealth() }
+		}
+	}
+
+	private func browserRow(_ browser: AppFillTargets.Browser, folderAvailable: Bool) -> some View {
+		let registered = connected.contains(browser)
+		return SettingRow(
+			title: browser.title,
+			detail: registered ? "Gaze is registered for this browser." : "Connect to use Gaze in this browser.",
+			symbol: "globe"
+		) {
+			Button(registered ? "Disconnect" : "Connect") { change(browser) }
+				.gazeButton()
+				.fixedSize()
+				.disabled(pending || !folderAvailable)
+		}
 	}
 
 	private func reload() {
+		installedBrowsers = AppFillTargets.Browser.allCases.filter(\.isInstalled)
 		connected = Set(AppFillTargets.Browser.allCases.filter(BrowserPasswordConnection.isRegistered))
+		if showHealthDetails {
+			refreshHealth()
+		}
+	}
+
+	private func refreshHealth() {
+		let lockout = LockoutManager()
+		_ = lockout.refreshAndMayAttempt()
+		health = BrowserPasswordConnection.checkHealth(
+			hasBuiltInFace: hasBuiltInFace,
+			cameraAuthorized: cameraGranted,
+			isPaused: settings.isPaused,
+			isLockedOut: lockout.isLockedOut
+		)
 	}
 
 	private func change(_ browser: AppFillTargets.Browser) {

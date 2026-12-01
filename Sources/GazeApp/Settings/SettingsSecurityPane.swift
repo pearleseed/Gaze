@@ -27,7 +27,7 @@ struct SettingsSecurityPane: View {
 		}
 		SettingsWebsitePasswordsSection(enrollment: enrollment, storage: WebsitePasswordStore(keychain: keychain))
 			.settingsDestination("websitePasswordsSection", highlightedSection: highlightedSection)
-		SettingsBrowserConnectionSection()
+		SettingsBrowserConnectionSection(enrollment: enrollment, cameraGranted: cameraGranted)
 			.settingsDestination("browserConnectionSection", highlightedSection: highlightedSection)
 		SettingsVaultPasswordsSection(enrollment: enrollment, accessibilityGranted: accessibilityGranted)
 			.settingsDestination("vaultPasswordsSection", highlightedSection: highlightedSection)

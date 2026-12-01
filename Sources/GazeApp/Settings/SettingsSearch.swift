@@ -146,8 +146,8 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 		SettingsSearchItem(
 			id: "browser-connection",
 			title: "Browser Connection",
-			subtitle: "Connect Google Chrome or Microsoft Edge",
-			keywords: ["chrome", "edge", "extension", "browser", "autofill"],
+			subtitle: "Connect Chrome, Edge, Brave, Arc, Vivaldi, or Opera",
+			keywords: ["chrome", "edge", "brave", "arc", "vivaldi", "opera", "extension", "browser", "companion", "totp", "2fa", "autofill"],
 			pane: "security",
 			section: "browserConnectionSection"
 		),

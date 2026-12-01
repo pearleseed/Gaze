@@ -8,16 +8,16 @@ SCRIPTS_ROOT="$TESTS_ROOT/Scripts"
 usage() {
 	cat <<'EOF'
 Usage: Tests/run.sh [--unit | --all | --list | target ...]
-  (no args)   Run `swift test`, `Tests/Scripts/Release/run.sh`, and `Tests/Scripts/AppIntegration/ProductBoundary/run.sh`.
+  (no args)   Run `swift test`, `Tests/BrowserExtension/*.test.mjs`, `Tests/Scripts/Release/run.sh`, and `Tests/Scripts/AppIntegration/ProductBoundary/run.sh`.
   --unit      Run `swift test` only (CI/headless-safe).
-  --all       Run `swift test`, `Tests/Scripts/Release/run.sh`, and all desktop `Tests/Scripts/AppIntegration/*/run.sh` suites (excluding network `MultiFace`).
+  --all       Run `swift test`, `BrowserExtension`, `Tests/Scripts/Release/run.sh`, and all desktop `Tests/Scripts/AppIntegration/*/run.sh` suites (excluding network `MultiFace`).
   --list      List available targets and scripts.
-  target ...  Run specific targets/scripts (e.g. `unit`, `GazeCoreTests`, `Release`, `ProductBoundary`, `Notch`, `MultiFace`).
+  target ...  Run specific targets/scripts (e.g. `unit`, `BrowserExtension`, `GazeCoreTests`, `Release`, `ProductBoundary`, `Notch`, `MultiFace`).
 EOF
 }
 
 list_targets() {
-	printf '%s\n' "unit"
+	printf '%s\n' "unit" "BrowserExtension"
 	for dir in "$TESTS_ROOT"/Gaze*Tests; do
 		[ -d "$dir" ] || continue
 		printf '%s\n' "${dir##*/}"
@@ -35,6 +35,9 @@ run_item() {
 	case "$target" in
 		unit)
 			swift test --package-path "$REPO_ROOT"
+			;;
+		BrowserExtension)
+			node --test "$REPO_ROOT/Tests/BrowserExtension/"*.test.mjs
 			;;
 		Gaze*Tests)
 			swift test --package-path "$REPO_ROOT" --filter "$target"
@@ -60,7 +63,7 @@ validate_target() {
 			;;
 	esac
 	case "$name" in
-		unit|Release|MultiFace) return 0 ;;
+		unit|BrowserExtension|Release|MultiFace) return 0 ;;
 		Gaze*Tests)
 			[ -d "$TESTS_ROOT/$name" ] && return 0
 			;;
@@ -89,7 +92,7 @@ case "${1:-}" in
 		;;
 	--all)
 		[ "$#" -eq 1 ] || { echo "Unexpected arguments with --all." >&2; exit 2; }
-		targets=("unit" "Release")
+		targets=("unit" "BrowserExtension" "Release")
 		for script in "$SCRIPTS_ROOT"/AppIntegration/*/run.sh; do
 			[ -f "$script" ] || continue
 			name="${script%/run.sh}"
@@ -97,7 +100,7 @@ case "${1:-}" in
 		done
 		;;
 	"")
-		targets=("unit" "Release" "ProductBoundary")
+		targets=("unit" "BrowserExtension" "Release" "ProductBoundary")
 		;;
 	--*)
 		echo "Unknown option: $1. Run Tests/run.sh --help." >&2
