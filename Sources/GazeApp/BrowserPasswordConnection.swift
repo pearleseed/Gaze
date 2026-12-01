@@ -1,6 +1,8 @@
 import AppKit
+import AVFoundation
 import Darwin
 import Foundation
+import GazeCamera
 import GazeCore
 import GazePasskeys
 import GazeRecognition
@@ -88,54 +90,50 @@ struct BrowserPasswordConnection {
 	}
 }
 
-struct BrowserPasswordRequest: Decodable {
-	enum Command: String, Decodable { case list, fill }
-	let command: Command
-	let origin: String
-	let accountID: UUID?
-
-	var exactHost: String? {
-		guard let host = WebsitePasswordSite.httpsHost(origin), origin == "https://\(host)" else { return nil }
-		return host
-	}
-}
-
-// Chrome Native Messaging uses a 32-bit native-endian length followed by UTF-8 JSON.
-enum BrowserPasswordMessage {
-	static let maximumRequestBytes = 8192
-
-	static func length(_ header: Data) -> Int? {
-		guard header.count == 4 else { return nil }
-		let size = Int(header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) })
-		return (1...maximumRequestBytes).contains(size) ? size : nil
-	}
-
-	static func decode(_ bytes: Data, length: Int) -> BrowserPasswordRequest? {
-		guard bytes.count == length else { return nil }
-		return try? JSONDecoder().decode(BrowserPasswordRequest.self, from: bytes)
-	}
-
-	static func frame<Body: Encodable>(_ body: Body) throws -> Data {
-		let bytes = try JSONEncoder().encode(body)
-		guard bytes.count <= 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
-		var count = UInt32(bytes.count)
-		return Data(bytes: &count, count: 4) + bytes
-	}
-}
-
 @MainActor
 public enum BrowserPasswordNativeHost {
+	private enum SettingsTargets {
+		static let face = SettingsDestinationTarget(pane: "face", section: "hero")
+		static let permissions = SettingsDestinationTarget(pane: "security", section: "permissionsSection")
+		static let websitePasswords = SettingsDestinationTarget(pane: "security", section: "websitePasswordsSection")
+		static let browserConnection = SettingsDestinationTarget(pane: "security", section: "browserConnectionSection")
+	}
+
+	struct ReadinessSnapshot: Sendable {
+		let hasConsoleSession: Bool
+		let enrollmentCorrupted: Bool
+		let isPaused: Bool
+		let isLockedOut: Bool
+		let cameraAuthorized: Bool
+		let hasBuiltInCamera: Bool
+		let hasEnabledFaces: Bool
+		let hasBuiltInFace: Bool
+		let modelsAvailable: Bool
+	}
+
 	public static func startIfRequested() -> Bool {
 		guard let argument = CommandLine.arguments.dropFirst().first, argument.hasPrefix("chrome-extension:") else { return false }
 		guard argument == BrowserPasswordConnection.extensionOrigin,
 			let browser = AppFillTargets.Browser.allCases.first(where: {
 				AppFillTargets.isSigned(pid: getppid(), identifiers: $0.identifiers, team: $0.team)
-			}), BrowserPasswordConnection.isRegistered(browser) else { return true }
+			}) else { return true }
+		guard BrowserPasswordConnection.isRegistered(browser) else {
+			try? reply(BrowserHostFailure(
+				error: "Gaze is not connected to \(browser.title). Reconnect it in Gaze Settings.",
+				errorCode: .hostUnregistered,
+				settingsTarget: SettingsTargets.browserConnection
+			))
+			return true
+		}
 
 		let input = FileHandle.standardInput
 		guard let length = BrowserPasswordMessage.length(input.readData(ofLength: 4)),
 			let request = BrowserPasswordMessage.decode(input.readData(ofLength: length), length: length) else {
-			try? reply(Failure(error: "Invalid browser request."))
+			try? reply(BrowserHostFailure(
+				error: "Invalid browser request.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			))
 			return true
 		}
 		let app = NSApplication.shared
@@ -151,46 +149,692 @@ public enum BrowserPasswordNativeHost {
 		return true
 	}
 
-	private struct Failure: Encodable { let error: String }
-	private struct Account: Encodable { let id: UUID; let username: String }
-	private struct Accounts: Encodable { let accounts: [Account] }
-	private struct Filled: Encodable { let origin: String; let username: String; let password: String }
-
 	private static func respond(to request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async {
 		do {
-			guard let host = request.exactHost, AutofillConsoleSession.current() != nil else {
-				throw WebsitePasswordError.unavailableWebsite
+			switch request.command {
+			case .status:
+				try handleStatus(browser: browser)
+			case .list:
+				try handleList(request: request)
+			case .fill:
+				try await handleFill(request: request, browser: browser)
+			case .totp:
+				try await handleTOTP(request: request, browser: browser)
+			case .save:
+				try await handleSave(request: request, browser: browser)
+			case .openSettings:
+				try handleOpenSettings(request: request)
+			case .hostIndex:
+				try handleHostIndex()
 			}
-			let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
-			let candidates = try vault.candidates(host: host)
-			if request.command == .list {
-				try reply(Accounts(accounts: candidates.prefix(100).map { .init(id: $0.id, username: $0.username) }))
-				return
+		} catch {
+			try? reply(mapFailure(error))
+		}
+	}
+
+	private static func handleStatus(browser: AppFillTargets.Browser) throws {
+		let enrollment = FaceEnrollmentStore()
+		let lockout = LockoutManager()
+		_ = lockout.refreshAndMayAttempt()
+		let isPaused = Preferences.shared.isPaused
+		let isLockedOut = lockout.isLockedOut
+		let cameraAuthorized = AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+		let enabledFaces = enrollment.faces.filter(\.isEnabled)
+		let enrolledSummaries = enabledFaces.map { face in
+			BrowserEnrolledFaceSummary(
+				id: face.id,
+				name: face.name,
+				builtInCamera: (try? CameraDevice.trusted(pinnedID: face.cameraID)) != nil
+			)
+		}
+		let snapshot = ReadinessSnapshot(
+			hasConsoleSession: AutofillConsoleSession.current() != nil,
+			enrollmentCorrupted: enrollment.isCorrupted,
+			isPaused: isPaused,
+			isLockedOut: isLockedOut,
+			cameraAuthorized: cameraAuthorized,
+			hasBuiltInCamera: CameraDevice.builtIn() != nil,
+			hasEnabledFaces: !enabledFaces.isEmpty,
+			hasBuiltInFace: enrolledSummaries.contains(where: \.builtInCamera),
+			modelsAvailable: UnlockGuard.embedderBlocker() == nil && SpoofDetector.isAvailable
+		)
+		let issue = readinessFailure(from: snapshot)
+		let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+
+		// Milestone 1 reports website lock as inactive; Task 9 wires WebsiteLockStore.
+		try reply(BrowserStatusResponse(
+			protocolVersion: 2,
+			ready: issue == nil,
+			readinessIssue: issue?.error,
+			appVersion: appVersion,
+			browserTitle: browser.title,
+			isPaused: isPaused,
+			isLockedOut: isLockedOut,
+			cameraAuthorized: cameraAuthorized,
+			enrolledFaces: enrolledSummaries,
+			websiteLockEnabled: false,
+			lockedSiteCount: 0,
+			lockEpoch: nil
+		))
+	}
+
+	private static func handleList(request: BrowserPasswordRequest) throws {
+		guard let origin = request.origin, let host = request.exactHost else {
+			throw BrowserHostFailure(
+				error: "Gaze can only access passwords on valid HTTPS websites.",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before using Gaze in the browser.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
+		let matches = try vault.candidates(matchingHost: host, includeRelated: request.includeRelated)
+		let enrollment = FaceEnrollmentStore()
+		let faceNames = Dictionary(enrollment.faces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+		let summaries = matches.prefix(100).map { match in
+			BrowserAccountSummary(
+				account: match.account,
+				faceName: faceNames[match.account.faceID] ?? "Enrolled Face",
+				matchKind: match.matchKind
+			)
+		}
+		// Task 9 populates siteLock from WebsiteLockStore.
+		try reply(BrowserListResponse(origin: origin, accounts: summaries, siteLock: nil))
+	}
+
+	private static func handleFill(request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async throws {
+		try await verifyAccountWithFace(
+			request: request,
+			browser: browser,
+			requiresTOTP: false,
+			actionForRelated: { $0 ? "Fill related-site password" : "Fill website password" }
+		) { vault, account, origin, resolvedHost in
+			guard let credential = try? vault.credential(afterVerifying: account, host: resolvedHost) else {
+				return false
 			}
-			guard let account = candidates.first(where: { $0.id == request.accountID }) else {
-				throw WebsitePasswordError.noAccounts
+			let totpPayload: BrowserTOTPCodePayload?
+			if account.hasTOTP {
+				guard let totp = try? vault.totpCode(afterVerifying: account, host: resolvedHost) else {
+					return false
+				}
+				totpPayload = BrowserTOTPCodePayload(totp)
+			} else {
+				totpPayload = nil
 			}
-			let profile = try vault.verifiedProfile(for: account, host: host)
-			let lockPath = FileManager.default.temporaryDirectory.appendingPathComponent("com.pearleseed.Gaze.browser-fill.lock").path
-			let fd = open(lockPath, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
-			guard fd >= 0 else { throw PasskeyError.temporarilyUnavailable }
-			defer { close(fd) }
-			guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PasskeyError.temporarilyUnavailable }
-			let browserPID = getppid()
-			let enrollment = FaceEnrollmentStore()
-			let budget = LockoutManager()
-			let check = FaceApprovalCheck(store: enrollment, lockout: budget)
-			let details = FaceApprovalCheck.Details(name: host, action: "Fill website password", rows: [("Account", account.username)])
-			func current() -> Bool {
-				!Task.isCancelled && getppid() == browserPID && BrowserPasswordConnection.isRegistered(browser)
+			return (try? reply(BrowserFilledResponse(
+				origin: origin,
+				username: credential.user,
+				password: credential.password,
+				totp: totpPayload
+			))) != nil
+		}
+	}
+
+	private static func handleTOTP(request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async throws {
+		try await verifyAccountWithFace(
+			request: request,
+			browser: browser,
+			requiresTOTP: true,
+			actionForRelated: { _ in "Fill 2FA verification code" }
+		) { vault, account, origin, resolvedHost in
+			guard let totp = try? vault.totpCode(afterVerifying: account, host: resolvedHost) else {
+				return false
 			}
-			let outcome = await check.run(subject: host, details: details, verificationFace: profile.face,
-				isStillWanted: { current() }) {
-				guard current(), let credential = try? vault.credential(afterVerifying: account, host: host) else { return false }
-				return (try? reply(Filled(origin: request.origin, username: credential.user, password: credential.password))) != nil
+			return (try? reply(BrowserTOTPResponse(origin: origin, totp: totp))) != nil
+		}
+	}
+
+	private static func handleSave(request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async throws {
+		guard let host = request.exactHost else {
+			throw BrowserHostFailure(
+				error: "Gaze can save credentials only for HTTPS websites.",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before saving a website password.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		let username = (request.username ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+		guard !username.isEmpty else { throw WebsitePasswordError.missingUsername }
+		guard let faceID = request.faceID else {
+			throw BrowserHostFailure(
+				error: "Choose an enrolled face for this website password.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+
+		let enrollment = FaceEnrollmentStore()
+		guard !enrollment.isCorrupted else {
+			throw BrowserHostFailure(
+				error: "Gaze could not read your enrolled faces. Re-enroll in Gaze Settings.",
+				errorCode: .internalError,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		let enabledFaces = enrollment.faces.filter(\.isEnabled)
+		guard !enabledFaces.isEmpty else {
+			throw BrowserHostFailure(
+				error: "Enroll or enable a face in Gaze Settings before saving a website password.",
+				errorCode: .noEnrolledFace,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		guard let face = enabledFaces.first(where: { $0.id == faceID }) else {
+			throw BrowserHostFailure(
+				error: "The selected face is no longer enabled. Choose another face in Gaze Settings.",
+				errorCode: .faceRevoked,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		_ = try CameraDevice.trusted(pinnedID: face.cameraID)
+
+		let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
+		let listings = try vault.list()
+		let previous: WebsitePasswordAccount?
+		if let replaceID = request.replaceAccountID {
+			guard let matched = listings.first(where: { $0.account.id == replaceID && $0.account.host == host })?.account else {
+				throw BrowserHostFailure(
+					error: "The account you tried to update is no longer available for \(host).",
+					errorCode: .noMatchingAccount,
+					settingsTarget: SettingsTargets.websitePasswords
+				)
 			}
-			if outcome != .approved { try reply(Failure(error: "Gaze could not confirm the request. Try again.")) }
-		} catch { try? reply(Failure(error: "Gaze could not provide a password for this site.")) }
+			previous = matched
+		} else {
+			previous = nil
+		}
+
+		if let previous {
+			if request.password?.isEmpty != false && (previous.host != host || previous.username != username) {
+				throw WebsitePasswordError.missingPassword
+			}
+		} else if request.password?.isEmpty != false {
+			throw WebsitePasswordError.missingPassword
+		}
+
+		if listings.contains(where: {
+			$0.account.id != previous?.id && $0.account.host == host && $0.account.username == username
+		}) {
+			throw WebsitePasswordError.duplicate
+		}
+
+		let trimmedTOTP = request.totpSecret?.trimmingCharacters(in: .whitespacesAndNewlines)
+		let hasRawTOTP = trimmedTOTP.map { !$0.isEmpty } ?? false
+		if request.clearTOTP && hasRawTOTP {
+			throw BrowserHostFailure(
+				error: "Cannot both clear and set a 2FA secret in the same request.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+		let totpUpdate: TOTPUpdate
+		if request.clearTOTP {
+			totpUpdate = .clear
+		} else if let trimmedTOTP, !trimmedTOTP.isEmpty {
+			_ = try TOTPConfiguration.parse(trimmedTOTP)
+			totpUpdate = .set(trimmedTOTP)
+		} else {
+			totpUpdate = .keep
+		}
+
+		guard await BiometricGate.require(.saveWebsitePassword, keepAccessoryPolicy: true) else {
+			throw BrowserHostFailure(
+				error: "Owner verification was cancelled.",
+				errorCode: .ownerAuthCancelled,
+				settingsTarget: nil
+			)
+		}
+		guard !Task.isCancelled else { throw CancellationError() }
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before saving a website password.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		guard BrowserPasswordConnection.isRegistered(browser) else {
+			throw BrowserHostFailure(
+				error: "Gaze is not connected to \(browser.title). Reconnect it in Gaze Settings.",
+				errorCode: .hostUnregistered,
+				settingsTarget: SettingsTargets.browserConnection
+			)
+		}
+
+		try vault.save(
+			website: host,
+			username: username,
+			password: request.password,
+			totp: totpUpdate,
+			face: face,
+			replacing: previous
+		)
+
+		guard let saved = try vault.list().first(where: {
+			$0.account.host == host && $0.account.username == username
+		})?.account else {
+			throw WebsitePasswordError.changed
+		}
+
+		try reply(BrowserSaveResponse(
+			saved: true,
+			account: BrowserAccountSummary(account: saved, faceName: face.name, matchKind: .exact)
+		))
+	}
+
+	private static func handleOpenSettings(request: BrowserPasswordRequest) throws {
+		guard let pane = request.pane,
+			let section = request.section,
+			let url = SettingsURLAction.url(pane: pane, section: section)
+		else {
+			throw BrowserHostFailure(
+				error: "Unsupported Gaze Settings destination.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+		guard NSWorkspace.shared.open(url) else {
+			throw BrowserHostFailure(
+				error: "Gaze could not open Settings.",
+				errorCode: .internalError,
+				settingsTarget: nil
+			)
+		}
+		try reply(BrowserOpenSettingsResponse(opened: true))
+	}
+
+	private static func handleHostIndex() throws {
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before using Gaze in the browser.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
+		let hosts = try vault.list().filter(\.canFill).map(\.account.host)
+		try reply(BrowserHostIndexBuilder.build(hosts: hosts))
+	}
+
+	private static func verifyAccountWithFace(
+		request: BrowserPasswordRequest,
+		browser: AppFillTargets.Browser,
+		requiresTOTP: Bool,
+		actionForRelated: (Bool) -> String,
+		onApproved: @MainActor (WebsitePasswordStore, WebsitePasswordAccount, String, String) -> Bool
+	) async throws {
+		guard let origin = request.origin, let requestHost = request.exactHost else {
+			throw BrowserHostFailure(
+				error: "Gaze can verify credentials only on valid HTTPS websites.",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard let accountID = request.accountID else {
+			throw BrowserHostFailure(
+				error: "Choose an account before verifying your face.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+		guard let resolvedHost = BrowserPasswordRequest.validateTargetHost(request.targetHost, forRequestHost: requestHost) else {
+			throw BrowserHostFailure(
+				error: "The selected account is not valid for \(requestHost).",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before using Gaze in the browser.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+
+		let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
+		let activeCandidates = try vault.candidates(matchingHost: resolvedHost, includeRelated: false)
+		let account: WebsitePasswordAccount
+		if let matched = activeCandidates.first(where: { $0.account.id == accountID }) {
+			account = matched.account
+		} else if try vault.list().contains(where: {
+			$0.account.id == accountID && $0.account.host == resolvedHost && !$0.canFill
+		}) {
+			throw BrowserHostFailure(
+				error: "The face assigned to this account was removed or disabled. Reassign a face in Gaze Settings.",
+				errorCode: .faceRevoked,
+				settingsTarget: SettingsTargets.websitePasswords
+			)
+		} else {
+			throw BrowserHostFailure(
+				error: "No active matching account is saved for \(resolvedHost) in Gaze.",
+				errorCode: .noMatchingAccount,
+				settingsTarget: SettingsTargets.websitePasswords
+			)
+		}
+
+		if requiresTOTP && !account.hasTOTP {
+			throw BrowserHostFailure(
+				error: "This account does not have a 2FA secret saved in Gaze.",
+				errorCode: .validationFailed,
+				settingsTarget: SettingsTargets.websitePasswords
+			)
+		}
+
+		let profile = try vault.verifiedProfile(for: account, host: resolvedHost)
+		let enrollment = FaceEnrollmentStore()
+		let lockout = LockoutManager()
+		if let failure = readinessFailure(enrollment: enrollment, lockout: lockout) {
+			throw failure
+		}
+		guard let assignedFace = enrollment.faces.first(where: { $0.id == profile.face.id && $0.isEnabled }) else {
+			throw BrowserHostFailure(
+				error: "The face assigned to this account was removed or disabled. Reassign a face in Gaze Settings.",
+				errorCode: .faceRevoked,
+				settingsTarget: SettingsTargets.websitePasswords
+			)
+		}
+		_ = try CameraDevice.trusted(pinnedID: assignedFace.cameraID)
+		_ = try CameraDevice.trusted(pinnedID: profile.face.cameraID)
+
+		let lockPath = FileManager.default.temporaryDirectory
+			.appendingPathComponent("com.pearleseed.Gaze.browser-fill.lock").path
+		let fd = open(lockPath, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
+		guard fd >= 0 else { throw PasskeyError.temporarilyUnavailable }
+		defer { close(fd) }
+		guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PasskeyError.temporarilyUnavailable }
+
+		let browserPID = getppid()
+		let check = FaceApprovalCheck(store: enrollment, lockout: lockout)
+		let isRelated = resolvedHost != requestHost
+		let rows: [(label: String, value: String)] = isRelated
+			? [("Account", account.username), ("Saved for", resolvedHost)]
+			: [("Account", account.username)]
+		let details = FaceApprovalCheck.Details(
+			name: requestHost,
+			action: actionForRelated(isRelated),
+			rows: rows
+		)
+		func current() -> Bool {
+			!Task.isCancelled && getppid() == browserPID && BrowserPasswordConnection.isRegistered(browser)
+		}
+
+		var replied = false
+		let outcome = await check.run(
+			subject: requestHost,
+			details: details,
+			verificationFace: profile.face,
+			isStillWanted: { current() }
+		) {
+			guard current() else { return false }
+			let ok = onApproved(vault, account, origin, resolvedHost)
+			replied = ok
+			return ok
+		}
+
+		switch outcome {
+		case .approved:
+			if !replied {
+				throw BrowserHostFailure(
+					error: "Gaze could not release the requested credential.",
+					errorCode: .temporarilyUnavailable,
+					settingsTarget: nil
+				)
+			}
+		case .cancelled:
+			if !BrowserPasswordConnection.isRegistered(browser) {
+				throw BrowserHostFailure(
+					error: "Gaze is not connected to \(browser.title). Reconnect it in Gaze Settings.",
+					errorCode: .hostUnregistered,
+					settingsTarget: SettingsTargets.browserConnection
+				)
+			}
+			throw BrowserHostFailure(
+				error: "Face verification was cancelled.",
+				errorCode: .cancelled,
+				settingsTarget: nil
+			)
+		case .failed:
+			_ = lockout.refreshAndMayAttempt()
+			if lockout.isLockedOut {
+				throw BrowserHostFailure(
+					error: "Face verification is locked out after too many failed attempts. Unlock your Mac with your password to continue.",
+					errorCode: .lockedOut,
+					settingsTarget: SettingsTargets.face
+				)
+			}
+			throw BrowserHostFailure(
+				error: "Gaze could not confirm your face in time. Try again.",
+				errorCode: .cancelled,
+				settingsTarget: nil
+			)
+		case .unavailable:
+			if let failure = readinessFailure(enrollment: enrollment, lockout: lockout) {
+				throw failure
+			}
+			if enrollment.pinnedCameraID?.isEmpty != false {
+				throw BrowserHostFailure(
+					error: "All active faces must use your Mac’s built-in camera to verify website credentials.",
+					errorCode: .builtInCameraRequired,
+					settingsTarget: SettingsTargets.face
+				)
+			}
+			throw BrowserHostFailure(
+				error: "Face verification is temporarily unavailable. Try again.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+	}
+
+	private static func readinessFailure(enrollment: FaceEnrollmentStore, lockout: LockoutManager) -> BrowserHostFailure? {
+		_ = lockout.refreshAndMayAttempt()
+		let enabledFaces = enrollment.faces.filter(\.isEnabled)
+		let hasBuiltInFace = enabledFaces.contains {
+			(try? CameraDevice.trusted(pinnedID: $0.cameraID)) != nil
+		}
+		let snapshot = ReadinessSnapshot(
+			hasConsoleSession: AutofillConsoleSession.current() != nil,
+			enrollmentCorrupted: enrollment.isCorrupted,
+			isPaused: Preferences.shared.isPaused,
+			isLockedOut: lockout.isLockedOut,
+			cameraAuthorized: AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+			hasBuiltInCamera: CameraDevice.builtIn() != nil,
+			hasEnabledFaces: !enabledFaces.isEmpty,
+			hasBuiltInFace: hasBuiltInFace,
+			modelsAvailable: UnlockGuard.embedderBlocker() == nil && SpoofDetector.isAvailable
+		)
+		return readinessFailure(from: snapshot)
+	}
+
+	nonisolated static func readinessFailure(from snapshot: ReadinessSnapshot) -> BrowserHostFailure? {
+		if !snapshot.hasConsoleSession {
+			return BrowserHostFailure(
+				error: "Unlock your Mac before using Gaze in the browser.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		if snapshot.enrollmentCorrupted {
+			return BrowserHostFailure(
+				error: "Gaze could not read your enrolled faces. Re-enroll in Gaze Settings.",
+				errorCode: .internalError,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if snapshot.isPaused {
+			return BrowserHostFailure(
+				error: "Gaze is paused. Resume Gaze in Settings to verify your face.",
+				errorCode: .gazePaused,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if snapshot.isLockedOut {
+			return BrowserHostFailure(
+				error: "Face verification is locked out. Unlock your Mac with your password to continue.",
+				errorCode: .lockedOut,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.cameraAuthorized {
+			return BrowserHostFailure(
+				error: "Camera access is required. Allow Camera in Gaze Settings.",
+				errorCode: .cameraUnauthorized,
+				settingsTarget: SettingsTargets.permissions
+			)
+		}
+		if !snapshot.hasEnabledFaces {
+			return BrowserHostFailure(
+				error: "Enroll or enable a face in Gaze Settings to verify website passwords.",
+				errorCode: .noEnrolledFace,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.hasBuiltInCamera {
+			return BrowserHostFailure(
+				error: "No built-in camera was found. Gaze requires your Mac’s built-in camera.",
+				errorCode: .builtInCameraRequired,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.hasBuiltInFace {
+			return BrowserHostFailure(
+				error: "Enroll or enable a face with your Mac’s built-in camera in Gaze Settings.",
+				errorCode: .builtInCameraRequired,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.modelsAvailable {
+			return BrowserHostFailure(
+				error: "Face recognition models are currently unavailable in Gaze.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		return nil
+	}
+
+	nonisolated static func mapFailure(_ error: any Error) -> BrowserHostFailure {
+		if let failure = error as? BrowserHostFailure {
+			return failure
+		}
+		if error is CancellationError {
+			return BrowserHostFailure(
+				error: "The request was cancelled.",
+				errorCode: .cancelled,
+				settingsTarget: nil
+			)
+		}
+		if let totpError = error as? TOTPError {
+			return BrowserHostFailure(
+				error: totpError.localizedDescription,
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+		if let trustFailure = error as? CameraDevice.TrustFailure {
+			return BrowserHostFailure(
+				error: trustFailure.description,
+				errorCode: .builtInCameraRequired,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if let passwordError = error as? WebsitePasswordError {
+			switch passwordError {
+			case .invalidWebsite, .unavailableWebsite:
+				return BrowserHostFailure(
+					error: passwordError.localizedDescription,
+					errorCode: .invalidOrigin,
+					settingsTarget: nil
+				)
+			case .missingUsername, .missingPassword, .duplicate:
+				return BrowserHostFailure(
+					error: passwordError.localizedDescription,
+					errorCode: .validationFailed,
+					settingsTarget: nil
+				)
+			case .noAccounts:
+				return BrowserHostFailure(
+					error: passwordError.localizedDescription,
+					errorCode: .noMatchingAccount,
+					settingsTarget: SettingsTargets.websitePasswords
+				)
+			case .changed:
+				return BrowserHostFailure(
+					error: passwordError.localizedDescription,
+					errorCode: .temporarilyUnavailable,
+					settingsTarget: nil
+				)
+			case .faceUnavailable:
+				return BrowserHostFailure(
+					error: passwordError.localizedDescription,
+					errorCode: .builtInCameraRequired,
+					settingsTarget: SettingsTargets.face
+				)
+			}
+		}
+		if let passkeyError = error as? PasskeyError {
+			switch passkeyError {
+			case .temporarilyUnavailable:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .temporarilyUnavailable,
+					settingsTarget: nil
+				)
+			case .faceUnavailable:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .builtInCameraRequired,
+					settingsTarget: SettingsTargets.face
+				)
+			case .faceFailed:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .cancelled,
+					settingsTarget: nil
+				)
+			case .profileChanged:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .faceRevoked,
+					settingsTarget: SettingsTargets.websitePasswords
+				)
+			case .invalidRequest:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .validationFailed,
+					settingsTarget: nil
+				)
+			case .credentialMissing, .noProfile:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .noMatchingAccount,
+					settingsTarget: SettingsTargets.websitePasswords
+				)
+			case .unavailable, .keyUnavailable, .excluded, .keychain:
+				return BrowserHostFailure(
+					error: passkeyError.localizedDescription,
+					errorCode: .internalError,
+					settingsTarget: nil
+				)
+			}
+		}
+		return BrowserHostFailure(
+			error: "Gaze could not complete the browser request.",
+			errorCode: .internalError,
+			settingsTarget: nil
+		)
 	}
 
 	private static func reply(_ body: some Encodable) throws {
