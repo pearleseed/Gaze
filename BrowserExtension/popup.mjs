@@ -89,7 +89,12 @@ export async function requestOriginPermissionAndLock({
     err.settingsTarget = null;
     return { ok: false, error: err };
   }
-  const granted = await permissions.request({ origins: [pattern] });
+  let granted;
+  try {
+    granted = await permissions.request({ origins: [pattern] });
+  } catch (error) {
+    return { ok: false, error };
+  }
   if (!granted) {
     return { ok: false, cancelled: true, reason: 'permissionDenied' };
   }
@@ -117,12 +122,39 @@ export async function requestPendingHostPermission({
     err.settingsTarget = null;
     return { ok: false, error: err };
   }
-  const granted = await permissions.request({ origins: [pattern] });
+  let granted;
+  try {
+    granted = await permissions.request({ origins: [pattern] });
+  } catch (error) {
+    return { ok: false, error };
+  }
   if (!granted) {
     return { ok: false, cancelled: true, reason: 'permissionDenied' };
   }
   const data = await runtime?.sendMessage?.({ type: 'siteLock:sync' }).catch(() => null);
   return { ok: true, data };
+}
+
+export async function performSiteUnlock({
+  origin,
+  tabId = null,
+  mode = 'face',
+  requestId = null,
+  clientId = null,
+  runtime = globalThis.chrome?.runtime,
+}) {
+  try {
+    return await runtime.sendMessage({
+      type: 'siteLock:unlock',
+      origin,
+      tabId,
+      mode,
+      requestId,
+      clientId,
+    });
+  } finally {
+    await clearStoredLastActionResult(runtime);
+  }
 }
 
 export async function setTabsBadgePreference({
@@ -1151,6 +1183,13 @@ function handleLockThisSite() {
       await refreshLockState();
       showBanner({ kind: 'ok', text: `Locked ${state.hostname} with Gaze.` });
     })
+    .catch(error => {
+      showBanner({
+        kind: 'error',
+        text: error?.message || `Could not lock ${state.hostname}.`,
+        settingsTarget: error?.settingsTarget ?? null,
+      });
+    })
     .finally(() => {
       setBusy(false);
     });
@@ -1184,6 +1223,13 @@ function handleGrantPendingHost(host) {
       await refreshLockState();
       showBanner({ kind: 'ok', text: `Enabled Website Lock for ${host}.` });
     })
+    .catch(error => {
+      showBanner({
+        kind: 'error',
+        text: error?.message || `Could not enable Website Lock for ${host}.`,
+        settingsTarget: error?.settingsTarget ?? null,
+      });
+    })
     .finally(() => {
       setBusy(false);
     });
@@ -1202,13 +1248,13 @@ async function handleUnlockCurrentSite(mode) {
   });
 
   try {
-    const response = await chrome.runtime.sendMessage({
-      type: 'siteLock:unlock',
+    const response = await performSiteUnlock({
       origin: state.origin,
       tabId: state.tab?.id,
       mode,
       requestId,
       clientId,
+      runtime: chrome.runtime,
     });
     if (!response?.ok) {
       showBanner({

@@ -13,12 +13,22 @@ function createMockDomEnv({ initialOverflow = '', hostname = 'mail.google.com' }
   let observerCallback = null;
   let observerActive = false;
 
+  let takeRecordsCount = 0;
+  let styleWriteCount = 0;
+
   class MockElement {
     constructor(tagName) {
       this.tagName = String(tagName).toUpperCase();
       this.children = [];
       this.parentNode = null;
-      this.style = {};
+      this._styleData = {};
+      this.style = new Proxy(this._styleData, {
+        set(target, prop, value) {
+          styleWriteCount += 1;
+          target[prop] = value;
+          return true;
+        },
+      });
       this.dataset = {};
       this.attributes = new Map();
       this.listeners = new Map();
@@ -37,20 +47,31 @@ function createMockDomEnv({ initialOverflow = '', hostname = 'mail.google.com' }
       return this.attributes.get(String(name)) ?? null;
     }
 
+    _removeChildSilent(node) {
+      const idx = this.children.indexOf(node);
+      if (idx >= 0) {
+        this.children.splice(idx, 1);
+        node.parentNode = null;
+      }
+      return node;
+    }
+
     append(...nodes) {
+      let movedOutOfRoot = false;
       for (const node of nodes) {
         if (!node) continue;
         if (typeof node === 'string') continue;
         if (node.parentNode && node.parentNode !== this) {
-          node.parentNode.removeChild(node);
+          if (node.parentNode === doc.documentElement) movedOutOfRoot = true;
+          node.parentNode._removeChildSilent(node);
         }
         if (!this.children.includes(node)) {
           this.children.push(node);
         }
         node.parentNode = this;
       }
-      if (observerActive && observerCallback && this === doc.documentElement) {
-        observerCallback([{ type: 'childList', target: this }], observerInstance);
+      if (observerActive && observerCallback && (this === doc.documentElement || movedOutOfRoot)) {
+        observerCallback([{ type: 'childList', target: doc.documentElement }], observerInstance);
       }
     }
 
@@ -111,6 +132,10 @@ function createMockDomEnv({ initialOverflow = '', hostname = 'mail.google.com' }
     disconnect() {
       observerActive = false;
     },
+    takeRecords() {
+      takeRecordsCount += 1;
+      return [];
+    },
   };
 
   class MockMutationObserver {
@@ -165,6 +190,20 @@ function createMockDomEnv({ initialOverflow = '', hostname = 'mail.google.com' }
     },
     get observerActive() {
       return observerActive;
+    },
+    get takeRecordsCount() {
+      return takeRecordsCount;
+    },
+    get styleWriteCount() {
+      return styleWriteCount;
+    },
+    resetStyleWriteCount() {
+      styleWriteCount = 0;
+    },
+    triggerObserver() {
+      if (observerActive && observerCallback) {
+        observerCallback([], observerInstance);
+      }
     },
     async onUnlock() {
       return { ok: true };
@@ -336,4 +375,204 @@ test('shield.js browser runtime mounts at document_start, handles status race wi
   vm.runInNewContext(source, sandbox);
   assert.equal(env.doc.documentElement.children.length, 1);
   assert.equal(listeners.length, 1);
+});
+
+test('shield.js mounts immediately once documentElement appears after pre-<html> document_start and cancels if unlocked early', async () => {
+  const source = fs.readFileSync(shieldPath, 'utf8');
+  const env = createMockDomEnv({ hostname: 'mail.google.com' });
+  const deferredHtml = env.doc.documentElement;
+  env.doc.documentElement = null;
+
+  const listeners = [];
+  let rootObserverCb = null;
+  let rootObserverDisconnected = false;
+
+  class DeferredObserver {
+    constructor(cb) {
+      if (!rootObserverCb) {
+        rootObserverCb = cb;
+        this._isRoot = true;
+      } else {
+        this._inner = new env.MockMutationObserver(cb);
+      }
+    }
+    observe(target, options) {
+      if (this._inner) this._inner.observe(target, options);
+    }
+    disconnect() {
+      if (this._isRoot) rootObserverDisconnected = true;
+      if (this._inner) this._inner.disconnect();
+    }
+    takeRecords() {
+      return this._inner ? this._inner.takeRecords() : [];
+    }
+  }
+
+  const sandbox = {
+    location: { origin: 'https://mail.google.com', hostname: 'mail.google.com' },
+    document: env.doc,
+    MutationObserver: DeferredObserver,
+    chrome: {
+      runtime: {
+        sendMessage() {
+          return new Promise(() => {});
+        },
+        onMessage: {
+          addListener(fn) {
+            listeners.push(fn);
+          },
+        },
+      },
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox.globalThis = sandbox;
+  env.doc.defaultView = { MutationObserver: DeferredObserver };
+
+  vm.runInNewContext(source, sandbox);
+  assert.equal(listeners.length, 1);
+  assert.equal(typeof rootObserverCb, 'function');
+  assert.equal(rootObserverDisconnected, false);
+
+  // Now <html> is parsed and appended
+  env.doc.documentElement = deferredHtml;
+  rootObserverCb([]);
+  assert.equal(rootObserverDisconnected, true);
+  assert.equal(deferredHtml.children.length, 1);
+
+  // Also test early siteLock:unlocked before <html> arrives
+  const env2 = createMockDomEnv({ hostname: 'mail.google.com' });
+  const deferredHtml2 = env2.doc.documentElement;
+  env2.doc.documentElement = null;
+  const listeners2 = [];
+  let rootObserverCb2 = null;
+  let rootObserverDisconnected2 = false;
+  class DeferredObserver2 {
+    constructor(cb) {
+      if (!rootObserverCb2) {
+        rootObserverCb2 = cb;
+        this._isRoot = true;
+      } else {
+        this._inner = new env2.MockMutationObserver(cb);
+      }
+    }
+    observe(t, o) {
+      if (this._inner) this._inner.observe(t, o);
+    }
+    disconnect() {
+      if (this._isRoot) rootObserverDisconnected2 = true;
+      if (this._inner) this._inner.disconnect();
+    }
+    takeRecords() {
+      return [];
+    }
+  }
+  env2.doc.defaultView = { MutationObserver: DeferredObserver2 };
+  const sandbox2 = {
+    location: { origin: 'https://mail.google.com', hostname: 'mail.google.com' },
+    document: env2.doc,
+    MutationObserver: DeferredObserver2,
+    chrome: {
+      runtime: {
+        sendMessage() {
+          return Promise.resolve({ ok: true, enabled: true, locked: false });
+        },
+        onMessage: {
+          addListener(fn) {
+            listeners2.push(fn);
+          },
+        },
+      },
+    },
+    setTimeout,
+    clearTimeout,
+  };
+  sandbox2.globalThis = sandbox2;
+  vm.runInNewContext(source, sandbox2);
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(rootObserverDisconnected2, true);
+  env2.doc.documentElement = deferredHtml2;
+  rootObserverCb2([]);
+  assert.equal(deferredHtml2.children.length, 0);
+});
+
+test('shield heals host reparenting into a hidden wrapper, calls takeRecords, and avoids redundant style writes', () => {
+  const { mountShield } = require('../../BrowserExtension/shield.js');
+  const env = createMockDomEnv();
+  const shield = mountShield(env.doc, { host: 'mail.google.com' });
+
+  const body = env.doc.createElement('body');
+  const hiddenWrapper = env.doc.createElement('div');
+  hiddenWrapper.style.display = 'none';
+  body.append(hiddenWrapper);
+  env.doc.documentElement.append(body);
+
+  // Move host inside hiddenWrapper (contains() is still true, but parentNode !== documentElement)
+  const beforeTakeRecords = env.takeRecordsCount;
+  hiddenWrapper.appendChild(shield.host);
+  assert.equal(shield.host.parentNode, env.doc.documentElement);
+  assert.ok(env.takeRecordsCount > beforeTakeRecords);
+
+  // No-op observer firing must not rewrite unchanged styles
+  env.resetStyleWriteCount();
+  env.triggerObserver();
+  assert.equal(env.styleWriteCount, 0);
+});
+
+test('remount cancels in-flight attemptUnlock so buttons remain usable and stale unlock cannot unmount relocked shield', async () => {
+  const { mountShield } = require('../../BrowserExtension/shield.js');
+  const env = createMockDomEnv();
+  let resolveFirst;
+  let rejectSecond;
+  let callCount = 0;
+
+  const shield = mountShield(env.doc, {
+    host: 'mail.google.com',
+    onUnlock: () => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Promise(resolve => {
+          resolveFirst = resolve;
+        });
+      }
+      if (callCount === 2) {
+        return new Promise((_, reject) => {
+          rejectSecond = reject;
+        });
+      }
+      return Promise.resolve({ ok: false, error: 'Retry failed' });
+    },
+  });
+
+  // Start first unlock (pending)
+  const firstAttempt = shield.attemptUnlock('face');
+  assert.equal(shield.faceButton.disabled, true);
+
+  // Boss Key / siteLock:relock runs remount() mid-scan
+  shield.remount();
+  assert.equal(shield.faceButton.disabled, false);
+
+  // Fresh click on remounted shield must work (not blocked by stale pending)
+  const secondAttempt = shield.attemptUnlock('face');
+  assert.equal(callCount, 2);
+
+  // Stale first unlock resolves ok: true -> must NOT unmount the remounted shield
+  resolveFirst({ ok: true });
+  await firstAttempt;
+  assert.equal(env.doc.documentElement.contains(shield.host), true);
+
+  // Unmount (siteLock:unlocked), then remount, then stale second attempt rejects -> must NOT increment face failures
+  shield.unmount();
+  shield.remount();
+  rejectSecond(new Error('Cancelled'));
+  await secondAttempt;
+  assert.equal(shield.ownerFallbackButton.dataset.prominent, undefined);
+
+  // Needs 3 fresh misses after remount to promote ownerAuth
+  await shield.attemptUnlock('face', { ok: false, error: 'Miss 1' });
+  await shield.attemptUnlock('face', { ok: false, error: 'Miss 2' });
+  assert.notEqual(shield.ownerFallbackButton.dataset.prominent, 'true');
+  await shield.attemptUnlock('face', { ok: false, error: 'Miss 3' });
+  assert.equal(shield.ownerFallbackButton.dataset.prominent, 'true');
 });

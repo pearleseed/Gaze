@@ -5,6 +5,7 @@ import {
   clearClipboardWithStatus,
   performMutateLockRule,
   performSaveRequest,
+  performSiteUnlock,
   requestOriginPermissionAndLock,
   requestPendingHostPermission,
   setTabsBadgePreference,
@@ -261,4 +262,98 @@ test('performMutateLockRule clears lastActionResult and popup UI avoids innerHTM
   ]) {
     assert.match(popupHtml, new RegExp(`id="${id}"`));
   }
+});
+
+test('permission request rejections return structured failure and performSiteUnlock clears lastActionResult', async () => {
+  let nativeCalled = false;
+  let syncCalled = false;
+  const runtimeNoSync = {
+    async sendMessage(msg) {
+      if (msg?.type === 'siteLock:sync') syncCalled = true;
+      return { ok: true };
+    },
+  };
+
+  const lockErr = await requestOriginPermissionAndLock({
+    origin: 'https://mail.google.com',
+    permissions: {
+      request() {
+        return Promise.reject(new Error('Permission prompt closed.'));
+      },
+    },
+    sendNative: async () => {
+      nativeCalled = true;
+      return { ok: true };
+    },
+    runtime: runtimeNoSync,
+  });
+  assert.equal(lockErr.ok, false);
+  assert.equal(lockErr.error?.message, 'Permission prompt closed.');
+  assert.equal(nativeCalled, false);
+  assert.equal(syncCalled, false);
+
+  const pendingErr = await requestPendingHostPermission({
+    host: 'bank.example.com',
+    permissions: {
+      request() {
+        return Promise.reject(new Error('Popup lost focus.'));
+      },
+    },
+    runtime: runtimeNoSync,
+  });
+  assert.equal(pendingErr.ok, false);
+  assert.equal(pendingErr.error?.message, 'Popup lost focus.');
+  assert.equal(syncCalled, false);
+
+  // performSiteUnlock clears lastActionResult on ownerAuth success
+  const messages = [];
+  const unlockOk = await performSiteUnlock({
+    origin: 'https://mail.google.com',
+    tabId: 10,
+    mode: 'ownerAuth',
+    requestId: 'req-1',
+    clientId: 'client-1',
+    runtime: {
+      async sendMessage(msg) {
+        messages.push(msg);
+        if (msg.type === 'siteLock:unlock') {
+          return { ok: true, unlocked: true };
+        }
+        return { ok: true };
+      },
+    },
+  });
+  assert.equal(unlockOk.ok, true);
+  assert.deepEqual(messages, [
+    {
+      type: 'siteLock:unlock',
+      origin: 'https://mail.google.com',
+      tabId: 10,
+      mode: 'ownerAuth',
+      requestId: 'req-1',
+      clientId: 'client-1',
+    },
+    { type: 'status:lastActionResult', clear: true },
+  ]);
+
+  // performSiteUnlock clears lastActionResult even when sendMessage rejects
+  messages.length = 0;
+  await assert.rejects(
+    performSiteUnlock({
+      origin: 'https://mail.google.com',
+      mode: 'ownerAuth',
+      runtime: {
+        async sendMessage(msg) {
+          messages.push(msg);
+          if (msg.type === 'siteLock:unlock') {
+            throw new Error('Background unavailable.');
+          }
+          return { ok: true };
+        },
+      },
+    }),
+    /Background unavailable\./,
+  );
+  assert.equal(messages.length, 2);
+  assert.deepEqual(messages[1], { type: 'status:lastActionResult', clear: true });
 });

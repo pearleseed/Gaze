@@ -34,7 +34,9 @@
     var keys = Object.keys(styles);
     for (var i = 0; i < keys.length; i += 1) {
       var key = keys[i];
-      el.style[key] = styles[key];
+      if (el.style[key] !== styles[key]) {
+        el.style[key] = styles[key];
+      }
     }
   }
 
@@ -240,6 +242,7 @@
     var locked = true;
     var healing = false;
     var pending = false;
+    var mountEpoch = 0;
     var consecutiveFaceFailures = 0;
     var priorOverflow = (doc.documentElement.style && doc.documentElement.style.overflow) || '';
     var observer = null;
@@ -248,14 +251,19 @@
       if (!locked || healing) return;
       healing = true;
       try {
-        if (!doc.documentElement.contains(host)) {
+        if (host.parentNode !== doc.documentElement) {
           doc.documentElement.append(host);
         }
-        if (doc.documentElement.style) {
+        if (doc.documentElement.style && doc.documentElement.style.overflow !== 'hidden') {
           doc.documentElement.style.overflow = 'hidden';
         }
-        host.hidden = false;
+        if (host.hidden) {
+          host.hidden = false;
+        }
         applyStyles(host, HOST_STYLES);
+        if (observer && typeof observer.takeRecords === 'function') {
+          observer.takeRecords();
+        }
       } finally {
         healing = false;
       }
@@ -268,12 +276,14 @@
     }
 
     function attachAndObserve() {
-      if (doc.documentElement.style) {
+      if (doc.documentElement.style && doc.documentElement.style.overflow !== 'hidden') {
         doc.documentElement.style.overflow = 'hidden';
       }
-      host.hidden = false;
+      if (host.hidden) {
+        host.hidden = false;
+      }
       applyStyles(host, HOST_STYLES);
-      if (!doc.documentElement.contains(host)) {
+      if (host.parentNode !== doc.documentElement) {
         doc.documentElement.append(host);
       }
       if (observer) {
@@ -286,6 +296,9 @@
           attributes: true,
           attributeFilter: ['style', 'hidden'],
         });
+        if (typeof observer.takeRecords === 'function') {
+          observer.takeRecords();
+        }
       }
     }
 
@@ -295,7 +308,9 @@
     }
 
     function unmount() {
-      if (!locked && !doc.documentElement.contains(host)) return;
+      mountEpoch += 1;
+      pending = false;
+      if (!locked && host.parentNode !== doc.documentElement) return;
       locked = false;
       if (observer) {
         observer.disconnect();
@@ -311,6 +326,8 @@
     }
 
     function remount() {
+      mountEpoch += 1;
+      pending = false;
       if (!locked) {
         priorOverflow = (doc.documentElement.style && doc.documentElement.style.overflow) || '';
         locked = true;
@@ -326,6 +343,7 @@
       var unlockMode = mode === 'ownerAuth' ? 'ownerAuth' : 'face';
       if (pending && resultOverride === undefined) return null;
 
+      var attemptEpoch = mountEpoch;
       pending = true;
       setButtonsDisabled(true);
       statusEl.style.color = '#d1d5db';
@@ -345,7 +363,13 @@
       } catch (error) {
         result = { ok: false, error: (error && error.message) || 'Could not unlock website.' };
       } finally {
-        pending = false;
+        if (attemptEpoch === mountEpoch) {
+          pending = false;
+        }
+      }
+
+      if (attemptEpoch !== mountEpoch) {
+        return null;
       }
 
       if (result && result.ok) {
@@ -407,36 +431,54 @@
     }
 
     if (globalScope.__gazeShieldController) {
-      globalScope.__gazeShieldController.stateEpoch += 1;
-      globalScope.__gazeShieldController.shield.remount();
-      return;
-    }
-
-    if (!doc.documentElement) {
+      var existing = globalScope.__gazeShieldController;
+      existing.stateEpoch += 1;
+      existing.wantMounted = true;
+      if (existing.shield) {
+        existing.shield.remount();
+      } else {
+        existing.mountWhenReady();
+      }
       return;
     }
 
     var state = {
       stateEpoch: 0,
+      wantMounted: true,
       shield: null,
+      rootObserver: null,
+      mountWhenReady: null,
     };
 
-    state.shield = mountShield(doc, {
-      host: (loc && loc.hostname) || '',
-      onUnlock: async function (mode) {
-        try {
-          var response = await chromeApi.runtime.sendMessage({
-            type: 'siteLock:unlock',
-            origin: pageOrigin,
-            mode: mode,
-          });
-          return response || { ok: false, error: 'No response from Gaze.' };
-        } catch (error) {
-          return { ok: false, error: (error && error.message) || 'Could not reach Gaze.' };
-        }
-      },
-    });
+    function sendUnlock(mode) {
+      return chromeApi.runtime.sendMessage({
+        type: 'siteLock:unlock',
+        origin: pageOrigin,
+        mode: mode,
+      }).then(function (response) {
+        return response || { ok: false, error: 'No response from Gaze.' };
+      }).catch(function (error) {
+        return { ok: false, error: (error && error.message) || 'Could not reach Gaze.' };
+      });
+    }
 
+    function stopRootObserver() {
+      if (state.rootObserver) {
+        state.rootObserver.disconnect();
+        state.rootObserver = null;
+      }
+    }
+
+    function mountNowIfReady() {
+      if (!state.wantMounted || state.shield || !doc.documentElement) return;
+      stopRootObserver();
+      state.shield = mountShield(doc, {
+        host: (loc && loc.hostname) || '',
+        onUnlock: sendUnlock,
+      });
+    }
+
+    state.mountWhenReady = mountNowIfReady;
     globalScope.__gazeShieldController = state;
 
     if (chromeApi.runtime.onMessage && typeof chromeApi.runtime.onMessage.addListener === 'function') {
@@ -446,26 +488,50 @@
 
         if (message.type === 'siteLock:relock') {
           state.stateEpoch += 1;
-          state.shield.remount();
+          state.wantMounted = true;
+          if (state.shield) {
+            state.shield.remount();
+          } else {
+            mountNowIfReady();
+          }
         } else if (message.type === 'siteLock:unlocked') {
           state.stateEpoch += 1;
-          state.shield.unmount();
+          state.wantMounted = false;
+          stopRootObserver();
+          if (state.shield) {
+            state.shield.unmount();
+          }
         }
       });
     }
 
+    if (doc.documentElement) {
+      mountNowIfReady();
+    } else {
+      var RootObserverCtor = (doc.defaultView && doc.defaultView.MutationObserver) || globalScope.MutationObserver;
+      if (typeof RootObserverCtor === 'function') {
+        state.rootObserver = new RootObserverCtor(function () {
+          mountNowIfReady();
+        });
+        state.rootObserver.observe(doc, { childList: true });
+      }
+    }
+
     var initialEpoch = state.stateEpoch;
     try {
-      Promise.resolve(
-        chromeApi.runtime.sendMessage({
-          type: 'siteLock:status',
-          origin: pageOrigin,
-        })
-      )
+      var statusPromise = chromeApi.runtime.sendMessage({
+        type: 'siteLock:status',
+        origin: pageOrigin,
+      });
+      Promise.resolve(statusPromise)
         .then(function (status) {
           if (state.stateEpoch !== initialEpoch) return;
           if (status && status.ok && (status.locked === false || status.enabled === false)) {
-            state.shield.unmount();
+            state.wantMounted = false;
+            stopRootObserver();
+            if (state.shield) {
+              state.shield.unmount();
+            }
           }
         })
         .catch(function () {
