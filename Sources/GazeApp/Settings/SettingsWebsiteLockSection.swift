@@ -304,8 +304,54 @@ struct SettingsWebsiteLockSection: View {
 		}
 	}
 
+	private enum SaveError: LocalizedError {
+		case rulesChangedWhileSaving
+
+		var errorDescription: String? {
+			switch self {
+			case .rulesChangedWhileSaving:
+				return "Website Lock rules changed while saving. Review the updated rule and try again."
+			}
+		}
+	}
+
+	nonisolated static func requiresOwnerAuth(
+		draftExisting: WebsiteLockRule?,
+		proposed: WebsiteLockRule,
+		in liveRules: [WebsiteLockRule]
+	) -> Bool {
+		if let draftExisting {
+			if draftExisting.host != proposed.host || WebsiteLockStore.isWeakening(from: draftExisting, to: proposed) {
+				return true
+			}
+		}
+		for liveRule in matchingLiveRules(for: proposed, draftID: draftExisting?.id, in: liveRules) {
+			if draftExisting != nil && liveRule.host != proposed.host {
+				return true
+			}
+			if WebsiteLockStore.isWeakening(from: liveRule, to: proposed) {
+				return true
+			}
+		}
+		return false
+	}
+
+	nonisolated private static func matchingLiveRules(
+		for proposed: WebsiteLockRule,
+		draftID: UUID?,
+		in liveRules: [WebsiteLockRule]
+	) -> [WebsiteLockRule] {
+		liveRules.filter { rule in
+			rule.host == proposed.host || (draftID != nil && rule.id == draftID)
+		}
+	}
+
 	private func lockSuggestedSite(_ site: SuggestedWebsite) {
 		guard !pending else { return }
+		guard websiteLock.rule(forHost: site.host) == nil else {
+			reload()
+			return
+		}
 		guard websiteLock.add(host: site.host) != nil else { return }
 		lockedAllNotice = nil
 		withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
@@ -339,20 +385,32 @@ struct SettingsWebsiteLockSection: View {
 			allowedFaceIDs: allowedFaceIDs,
 			relockPolicy: relockPolicy
 		)
-		if let existing = draft.rule {
-			if existing.host != proposed.host || WebsiteLockStore.isWeakening(from: existing, to: proposed) {
-				guard await BiometricGate.require(.changeWebsiteLock) else {
-					throw CancellationError()
-				}
+		let liveBefore = websiteLock.rules
+		let needsOwnerAuth = Self.requiresOwnerAuth(
+			draftExisting: draft.rule,
+			proposed: proposed,
+			in: liveBefore
+		)
+		if needsOwnerAuth {
+			guard await BiometricGate.require(.changeWebsiteLock) else {
+				throw CancellationError()
 			}
+			let liveAfter = websiteLock.rules
+			let matchingBefore = Self.matchingLiveRules(for: proposed, draftID: draft.rule?.id, in: liveBefore)
+			let matchingAfter = Self.matchingLiveRules(for: proposed, draftID: draft.rule?.id, in: liveAfter)
+			if matchingAfter != matchingBefore,
+				Self.requiresOwnerAuth(draftExisting: draft.rule, proposed: proposed, in: liveAfter) {
+				reload()
+				throw SaveError.rulesChangedWhileSaving
+			}
+		} else if Self.requiresOwnerAuth(draftExisting: draft.rule, proposed: proposed, in: websiteLock.rules) {
+			reload()
+			throw SaveError.rulesChangedWhileSaving
+		}
+
+		if draft.rule != nil {
 			websiteLock.update(proposed)
 		} else {
-			if let existingForHost = rules.first(where: { $0.host == host }),
-				WebsiteLockStore.isWeakening(from: existingForHost, to: proposed) {
-				guard await BiometricGate.require(.changeWebsiteLock) else {
-					throw CancellationError()
-				}
-			}
 			websiteLock.add(host: host, allowedFaceIDs: allowedFaceIDs, relockPolicy: relockPolicy)
 		}
 		lockedAllNotice = nil
