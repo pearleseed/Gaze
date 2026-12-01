@@ -1,10 +1,4 @@
-export function siteOrigin(raw) {
-  try {
-    const url = new URL(raw);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port || !url.hostname.includes('.')) return null;
-    return url.origin;
-  } catch { return null; }
-}
+export { siteOrigin } from './domains.mjs';
 
 // This function is serialized by chrome.scripting. Keep it independent of module state.
 export function fillLogin(expectedOrigin, credential = null, page = globalThis.document) {
@@ -36,13 +30,426 @@ export function fillLogin(expectedOrigin, credential = null, page = globalThis.d
   if (!credential) return true;
   if (username?.value && username.value !== credential.username) return false;
   if (!password.isConnected || password.form !== form || page.location.origin !== expectedOrigin) return false;
-  const write = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-  if (username && !username.value) write.call(username, credential.username);
-  write.call(password, credential.password);
+  const write = typeof globalThis.HTMLInputElement === 'function'
+    ? Object.getOwnPropertyDescriptor(globalThis.HTMLInputElement.prototype, 'value')?.set
+    : null;
+  if (username && !username.value) {
+    if (write) write.call(username, credential.username);
+    else username.value = credential.username;
+  }
+  if (write) write.call(password, credential.password);
+  else password.value = credential.password;
   for (const input of [username, password]) {
     if (!input?.isConnected) continue;
     input.dispatchEvent(new Event('input', { bubbles: true }));
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
   return true;
+}
+
+// Strictly self-contained for chrome.scripting.executeScript({ func }). Do not reference module scope.
+export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
+  function fail(reason) {
+    return {
+      ok: false,
+      mode: 'none',
+      hasUsername: false,
+      hasPassword: false,
+      hasNewPassword: false,
+      hasOtp: false,
+      currentUsername: '',
+      reason,
+    };
+  }
+  if (!page || page.location?.origin !== expectedOrigin) {
+    return fail('Page origin does not match expected origin.');
+  }
+  if (page.defaultView && page.defaultView.top && page.defaultView.self && page.defaultView.top !== page.defaultView.self) {
+    return fail('Subframe autofill is not permitted.');
+  }
+
+  function tokens(value) {
+    return String(value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  }
+  function inputType(field) {
+    return String(field?.type || 'text').toLowerCase();
+  }
+  function usable(field) {
+    if (!field || !field.isConnected || field.disabled || field.readOnly) return false;
+    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) return false;
+    const style = page.defaultView?.getComputedStyle?.(field);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+      return false;
+    }
+    return true;
+  }
+  function isFormSafe(form) {
+    if (!form) return true;
+    const hasMethodAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('method');
+    const methodAttr = hasMethodAttr ? (form.getAttribute?.('method') ?? form.method) : null;
+    const isGetForm = hasMethodAttr
+      ? String(methodAttr || '').toLowerCase() === 'get'
+      : (String(form.method || '').toLowerCase() === 'get' && (typeof form.hasAttribute !== 'function' || form.hasAttribute('action')));
+    if (isGetForm) return false;
+    if (form.action) {
+      try {
+        if (new URL(form.action, page.baseURI).origin !== expectedOrigin) return false;
+      } catch {
+        return false;
+      }
+    }
+    const overrides = [...(page.querySelectorAll?.(':is(button, input):is([formaction], [formmethod])') ?? [])];
+    for (const control of overrides) {
+      if (control.form !== form || (control.type !== 'submit' && control.type !== 'image')) continue;
+      if (control.hasAttribute?.('formmethod') && String(control.formMethod || '').toLowerCase() !== 'post') return false;
+      if (control.hasAttribute?.('formaction')) {
+        try {
+          if (new URL(control.formAction, page.baseURI).origin !== expectedOrigin) return false;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  function findUsername(candidates) {
+    const visible = candidates.filter(el => {
+      if (!usable(el)) return false;
+      const type = inputType(el);
+      if (type !== 'email' && type !== 'text' && type !== 'tel') return false;
+      if (el.getAttribute?.('role') === 'searchbox') return false;
+      if (tokens(el.autocomplete).includes('one-time-code')) return false;
+      if (el.maxLength === 1) return false;
+      return true;
+    });
+    const byUsername = visible.filter(el => tokens(el.autocomplete).includes('username'));
+    const byEmail = visible.filter(el => tokens(el.autocomplete).includes('email'));
+    const choices = byUsername.length ? byUsername : (byEmail.length ? byEmail : visible);
+    if (choices.length > 1) return { ambiguous: true, field: null };
+    return { ambiguous: false, field: choices[0] || null };
+  }
+  function hasOtpHint(el) {
+    const hint = [
+      el.name,
+      el.id,
+      el.placeholder,
+      el.getAttribute?.('aria-label'),
+    ].filter(Boolean).join(' ');
+    return /(?:^|[^a-z])(otp|totp|2fa|mfa|passcode|verification|code)(?:$|[^a-z])|[_-](otp|totp|2fa|mfa|code)/i.test(hint);
+  }
+  function findOtpFields(inputs) {
+    const textLike = inputs.filter(el => {
+      if (!usable(el)) return false;
+      const type = inputType(el);
+      return type === 'text' || type === 'tel' || type === 'number';
+    });
+    const explicit = textLike.filter(el => tokens(el.autocomplete).includes('one-time-code'));
+    if (explicit.length === 1) return explicit;
+    if (explicit.length >= 4 && explicit.length <= 8 && explicit.every(el => el.form === explicit[0].form)) {
+      return explicit;
+    }
+    const singleHeuristic = textLike.filter(el => el.maxLength >= 6 && el.maxLength <= 8 && hasOtpHint(el));
+    if (singleHeuristic.length === 1) return singleHeuristic;
+    const singleCharBoxes = textLike.filter(el =>
+      el.maxLength === 1 && (el.inputMode === 'numeric' || el.type === 'tel' || el.type === 'number' || hasOtpHint(el)));
+    if ((singleCharBoxes.length === 6 || singleCharBoxes.length === 8) && singleCharBoxes.every(el => el.form === singleCharBoxes[0].form)) {
+      return singleCharBoxes;
+    }
+    return [];
+  }
+
+  const passwordFields = [...(page.querySelectorAll?.('input[type="password"]') ?? [])].filter(usable);
+  const newPasswordFields = passwordFields.filter(el => tokens(el.autocomplete).includes('new-password'));
+
+  if (newPasswordFields.length >= 1 && newPasswordFields.length <= 2 && passwordFields.length <= 2) {
+    const targetFields = newPasswordFields.length === 2 || passwordFields.length === 1
+      ? newPasswordFields
+      : (tokens(passwordFields.find(el => el !== newPasswordFields[0])?.autocomplete).includes('current-password')
+        ? newPasswordFields
+        : passwordFields);
+    const sharedForm = targetFields[0].form ?? null;
+    if (!targetFields.every(el => (el.form ?? null) === sharedForm)) {
+      return fail('Password fields belong to different forms.');
+    }
+    if (!isFormSafe(sharedForm)) {
+      return fail('Form method or action is not safe for password generation.');
+    }
+    const scopeInputs = sharedForm
+      ? [...(sharedForm.elements ?? [])]
+      : [...(page.querySelectorAll?.('input') ?? [])].filter(el => !el.form);
+    const { field: usernameField } = findUsername(scopeInputs);
+    return {
+      ok: true,
+      mode: 'signup',
+      hasUsername: Boolean(usernameField),
+      hasPassword: false,
+      hasNewPassword: true,
+      hasOtp: false,
+      currentUsername: usernameField?.value || '',
+      reason: null,
+    };
+  }
+
+  if (passwordFields.length > 1) {
+    return fail('Multiple password fields found.');
+  }
+
+  if (passwordFields.length === 1) {
+    const password = passwordFields[0];
+    if (password.value) {
+      return fail('Password field already has a value.');
+    }
+    if (!isFormSafe(password.form)) {
+      return fail('Form method or action is not safe for credential autofill.');
+    }
+    const scopeInputs = password.form
+      ? [...(password.form.elements ?? [])]
+      : [...(page.querySelectorAll?.('input') ?? [])].filter(el => !el.form);
+    const { ambiguous, field: usernameField } = findUsername(scopeInputs);
+    if (ambiguous) {
+      return fail('Multiple username candidate fields found.');
+    }
+    return {
+      ok: true,
+      mode: usernameField ? 'login' : 'password-only',
+      hasUsername: Boolean(usernameField),
+      hasPassword: true,
+      hasNewPassword: false,
+      hasOtp: false,
+      currentUsername: usernameField?.value || '',
+      reason: null,
+    };
+  }
+
+  const allInputs = [...(page.querySelectorAll?.('input') ?? [])];
+  const otpFields = findOtpFields(allInputs);
+  if (otpFields.length > 0) {
+    if (!isFormSafe(otpFields[0].form)) {
+      return fail('Form method or action is not safe for verification code autofill.');
+    }
+    return {
+      ok: true,
+      mode: 'otp',
+      hasUsername: false,
+      hasPassword: false,
+      hasNewPassword: false,
+      hasOtp: true,
+      currentUsername: '',
+      reason: null,
+    };
+  }
+
+  const { ambiguous, field: usernameOnly } = findUsername(allInputs);
+  if (ambiguous) {
+    return fail('Multiple username candidate fields found.');
+  }
+  if (usernameOnly) {
+    if (!isFormSafe(usernameOnly.form)) {
+      return fail('Form method or action is not safe for username autofill.');
+    }
+    return {
+      ok: true,
+      mode: 'username-only',
+      hasUsername: true,
+      hasPassword: false,
+      hasNewPassword: false,
+      hasOtp: false,
+      currentUsername: usernameOnly.value || '',
+      reason: null,
+    };
+  }
+
+  return fail('No eligible login, signup, or verification fields found.');
+}
+
+// Strictly self-contained for chrome.scripting.executeScript({ func }). Do not reference module scope.
+export function fillPageAction(expectedOrigin, payload, page = globalThis.document) {
+  if (!page || !payload || page.location?.origin !== expectedOrigin) return false;
+  if (payload.origin && payload.origin !== expectedOrigin) return false;
+  if (page.defaultView && page.defaultView.top && page.defaultView.self && page.defaultView.top !== page.defaultView.self) {
+    return false;
+  }
+
+  function tokens(value) {
+    return String(value || '').trim().toLowerCase().split(/\s+/).filter(Boolean);
+  }
+  function inputType(field) {
+    return String(field?.type || 'text').toLowerCase();
+  }
+  function usable(field) {
+    if (!field || !field.isConnected || field.disabled || field.readOnly) return false;
+    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) return false;
+    const style = page.defaultView?.getComputedStyle?.(field);
+    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+      return false;
+    }
+    return true;
+  }
+  function isFormSafe(form) {
+    if (!form) return true;
+    const hasMethodAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('method');
+    const methodAttr = hasMethodAttr ? (form.getAttribute?.('method') ?? form.method) : null;
+    const isGetForm = hasMethodAttr
+      ? String(methodAttr || '').toLowerCase() === 'get'
+      : (String(form.method || '').toLowerCase() === 'get' && (typeof form.hasAttribute !== 'function' || form.hasAttribute('action')));
+    if (isGetForm) return false;
+    if (form.action) {
+      try {
+        if (new URL(form.action, page.baseURI).origin !== expectedOrigin) return false;
+      } catch {
+        return false;
+      }
+    }
+    const overrides = [...(page.querySelectorAll?.(':is(button, input):is([formaction], [formmethod])') ?? [])];
+    for (const control of overrides) {
+      if (control.form !== form || (control.type !== 'submit' && control.type !== 'image')) continue;
+      if (control.hasAttribute?.('formmethod') && String(control.formMethod || '').toLowerCase() !== 'post') return false;
+      if (control.hasAttribute?.('formaction')) {
+        try {
+          if (new URL(control.formAction, page.baseURI).origin !== expectedOrigin) return false;
+        } catch {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+  function findUsername(candidates) {
+    const visible = candidates.filter(el => {
+      if (!usable(el)) return false;
+      const type = inputType(el);
+      if (type !== 'email' && type !== 'text' && type !== 'tel') return false;
+      if (el.getAttribute?.('role') === 'searchbox') return false;
+      if (tokens(el.autocomplete).includes('one-time-code')) return false;
+      if (el.maxLength === 1) return false;
+      return true;
+    });
+    const byUsername = visible.filter(el => tokens(el.autocomplete).includes('username'));
+    const byEmail = visible.filter(el => tokens(el.autocomplete).includes('email'));
+    const choices = byUsername.length ? byUsername : (byEmail.length ? byEmail : visible);
+    if (choices.length > 1) return { ambiguous: true, field: null };
+    return { ambiguous: false, field: choices[0] || null };
+  }
+  function hasOtpHint(el) {
+    const hint = [
+      el.name,
+      el.id,
+      el.placeholder,
+      el.getAttribute?.('aria-label'),
+    ].filter(Boolean).join(' ');
+    return /(?:^|[^a-z])(otp|totp|2fa|mfa|passcode|verification|code)(?:$|[^a-z])|[_-](otp|totp|2fa|mfa|code)/i.test(hint);
+  }
+  function findOtpFields(inputs) {
+    const textLike = inputs.filter(el => {
+      if (!usable(el)) return false;
+      const type = inputType(el);
+      return type === 'text' || type === 'tel' || type === 'number';
+    });
+    const explicit = textLike.filter(el => tokens(el.autocomplete).includes('one-time-code'));
+    if (explicit.length === 1) return explicit;
+    if (explicit.length >= 4 && explicit.length <= 8 && explicit.every(el => el.form === explicit[0].form)) {
+      return explicit;
+    }
+    const singleHeuristic = textLike.filter(el => el.maxLength >= 6 && el.maxLength <= 8 && hasOtpHint(el));
+    if (singleHeuristic.length === 1) return singleHeuristic;
+    const singleCharBoxes = textLike.filter(el =>
+      el.maxLength === 1 && (el.inputMode === 'numeric' || el.type === 'tel' || el.type === 'number' || hasOtpHint(el)));
+    if ((singleCharBoxes.length === 6 || singleCharBoxes.length === 8) && singleCharBoxes.every(el => el.form === singleCharBoxes[0].form)) {
+      return singleCharBoxes;
+    }
+    return [];
+  }
+
+  const htmlInputSetter = typeof globalThis.HTMLInputElement === 'function'
+    ? Object.getOwnPropertyDescriptor(globalThis.HTMLInputElement.prototype, 'value')?.set
+    : null;
+  function setInputValue(field, nextValue) {
+    if (htmlInputSetter) htmlInputSetter.call(field, nextValue);
+    else field.value = nextValue;
+    if (typeof field.dispatchEvent === 'function' && typeof globalThis.Event === 'function') {
+      field.dispatchEvent(new globalThis.Event('input', { bubbles: true }));
+      field.dispatchEvent(new globalThis.Event('change', { bubbles: true }));
+      field.dispatchEvent(new globalThis.Event('blur', { bubbles: true }));
+    }
+  }
+
+  const passwordFields = [...(page.querySelectorAll?.('input[type="password"]') ?? [])].filter(usable);
+  const action = payload.action;
+
+  if (action === 'login' || action === 'password-only') {
+    if (typeof payload.password !== 'string' || !payload.password) return false;
+    if (passwordFields.length !== 1) return false;
+    const password = passwordFields[0];
+    if (password.value || tokens(password.autocomplete).includes('new-password')) return false;
+    if (!isFormSafe(password.form)) return false;
+
+    if (action === 'login') {
+      const scopeInputs = password.form
+        ? [...(password.form.elements ?? [])]
+        : [...(page.querySelectorAll?.('input') ?? [])].filter(el => !el.form);
+      const { ambiguous, field: usernameField } = findUsername(scopeInputs);
+      if (ambiguous) return false;
+      if (usernameField) {
+        if (usernameField.value) {
+          if (payload.username && usernameField.value !== payload.username) return false;
+        } else if (typeof payload.username === 'string' && payload.username) {
+          setInputValue(usernameField, payload.username);
+        }
+      }
+    }
+
+    if (!password.isConnected || page.location?.origin !== expectedOrigin) return false;
+    setInputValue(password, payload.password);
+    return true;
+  }
+
+  if (action === 'username-only') {
+    if (typeof payload.username !== 'string' || !payload.username) return false;
+    if (passwordFields.length !== 0) return false;
+    const allInputs = [...(page.querySelectorAll?.('input') ?? [])];
+    const { ambiguous, field: usernameField } = findUsername(allInputs);
+    if (ambiguous || !usernameField || !isFormSafe(usernameField.form)) return false;
+    if (usernameField.value && usernameField.value !== payload.username) return false;
+    if (!usernameField.value) {
+      setInputValue(usernameField, payload.username);
+    }
+    return true;
+  }
+
+  if (action === 'new-password') {
+    if (typeof payload.password !== 'string' || !payload.password) return false;
+    const newPasswordFields = passwordFields.filter(el => tokens(el.autocomplete).includes('new-password'));
+    if (newPasswordFields.length < 1 || newPasswordFields.length > 2 || passwordFields.length > 2) return false;
+    const targetFields = newPasswordFields.length === 2 || passwordFields.length === 1
+      ? newPasswordFields
+      : (tokens(passwordFields.find(el => el !== newPasswordFields[0])?.autocomplete).includes('current-password')
+        ? newPasswordFields
+        : passwordFields);
+    const sharedForm = targetFields[0].form ?? null;
+    if (!targetFields.every(el => (el.form ?? null) === sharedForm)) return false;
+    if (!isFormSafe(sharedForm)) return false;
+    for (const field of targetFields) {
+      setInputValue(field, payload.password);
+    }
+    return true;
+  }
+
+  if (action === 'otp') {
+    const code = String(payload.code || '').replace(/\s+/g, '');
+    if (!/^\d{6,8}$/.test(code)) return false;
+    const allInputs = [...(page.querySelectorAll?.('input') ?? [])];
+    const otpFields = findOtpFields(allInputs);
+    if (otpFields.length === 0 || !isFormSafe(otpFields[0].form)) return false;
+    if (otpFields.length === 1) {
+      setInputValue(otpFields[0], code);
+      return true;
+    }
+    if (otpFields.length !== code.length) return false;
+    for (let i = 0; i < otpFields.length; i += 1) {
+      setInputValue(otpFields[i], code[i]);
+    }
+    return true;
+  }
+
+  return false;
 }
