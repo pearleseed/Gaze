@@ -6,6 +6,20 @@ import GazePasskeys
 import GazeRecognition
 import GazeSecurity
 
+struct BrowserConnectionHealth: Equatable, Sendable {
+	let extensionPresent: Bool
+	let installedBrowsers: [AppFillTargets.Browser]
+	let registeredBrowsers: [AppFillTargets.Browser]
+	let hasBuiltInFace: Bool
+	let cameraAuthorized: Bool
+	let isPaused: Bool
+	let isLockedOut: Bool
+
+	var isReady: Bool {
+		extensionPresent && !registeredBrowsers.isEmpty && hasBuiltInFace && cameraAuthorized && !isPaused && !isLockedOut
+	}
+}
+
 struct BrowserPasswordConnection {
 	static let extensionID = "hoheimnlobcbodibboojfkingiloblmf"
 	static let extensionOrigin = "chrome-extension://\(extensionID)/"
@@ -42,8 +56,28 @@ struct BrowserPasswordConnection {
 			&& manifest.path == Bundle.main.executableURL?.path && manifest.allowed_origins == [extensionOrigin]
 	}
 
-	private static func manifestURL(for browser: AppFillTargets.Browser) -> URL {
-		FileManager.default.homeDirectoryForCurrentUser
+	static func checkHealth(
+		hasBuiltInFace: Bool,
+		cameraAuthorized: Bool,
+		isPaused: Bool,
+		isLockedOut: Bool
+	) -> BrowserConnectionHealth {
+		BrowserConnectionHealth(
+			extensionPresent: extensionFolder != nil,
+			installedBrowsers: AppFillTargets.Browser.allCases.filter(\.isInstalled),
+			registeredBrowsers: AppFillTargets.Browser.allCases.filter(isRegistered),
+			hasBuiltInFace: hasBuiltInFace,
+			cameraAuthorized: cameraAuthorized,
+			isPaused: isPaused,
+			isLockedOut: isLockedOut
+		)
+	}
+
+	static func manifestURL(
+		for browser: AppFillTargets.Browser,
+		homeDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
+	) -> URL {
+		homeDirectory
 			.appendingPathComponent("Library/Application Support/\(browser.settingsFolder)/NativeMessagingHosts", isDirectory: true)
 			.appendingPathComponent(hostName + ".json")
 	}

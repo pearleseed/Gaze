@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import Security
@@ -14,17 +15,62 @@ enum AppFillTargets {
 		var team: String { self == .onePassword ? "2BUA8C4S2C" : "LTZ2PFU5D6" }
 	}
 
-	enum Browser: String, CaseIterable, Identifiable {
-		case chrome, edge
+	enum Browser: String, CaseIterable, Identifiable, Sendable {
+		case chrome, edge, brave, arc, vivaldi, opera
 
 		var id: String { rawValue }
-		var title: String { self == .chrome ? "Google Chrome" : "Microsoft Edge" }
-		var team: String { self == .chrome ? "EQHXZ8M8AV" : "UBF8T346G9" }
-		var identifiers: [String] {
-			self == .chrome ? ["com.google.Chrome", "com.google.Chrome.helper"]
-				: ["com.microsoft.edgemac", "com.microsoft.edgemac.helper"]
+
+		var title: String {
+			switch self {
+			case .chrome: "Google Chrome"
+			case .edge: "Microsoft Edge"
+			case .brave: "Brave"
+			case .arc: "Arc"
+			case .vivaldi: "Vivaldi"
+			case .opera: "Opera"
+			}
 		}
-		var settingsFolder: String { self == .chrome ? "Google/Chrome" : "Microsoft Edge" }
+
+		var bundleIdentifier: String {
+			switch self {
+			case .chrome: "com.google.Chrome"
+			case .edge: "com.microsoft.edgemac"
+			case .brave: "com.brave.Browser"
+			case .arc: "company.thebrowser.Browser"
+			case .vivaldi: "com.vivaldi.Vivaldi"
+			case .opera: "com.operasoftware.Opera"
+			}
+		}
+
+		var team: String {
+			switch self {
+			case .chrome: "EQHXZ8M8AV"
+			case .edge: "UBF8T346G9"
+			case .brave: "KL8N8XSYF4"
+			case .arc: "S6N382Y83G"
+			case .vivaldi: "4XF3XNRN6Y"
+			case .opera: "A2P9LX4JPN"
+			}
+		}
+
+		var identifiers: [String] { [bundleIdentifier, "\(bundleIdentifier).helper"] }
+
+		var settingsFolder: String {
+			switch self {
+			case .chrome: "Google/Chrome"
+			case .edge: "Microsoft Edge"
+			case .brave: "BraveSoftware/Brave-Browser"
+			case .arc: "Arc/User Data"
+			case .vivaldi: "Vivaldi"
+			case .opera: "com.operasoftware.Opera"
+			}
+		}
+
+		var extensionsPageURL: String { "\(rawValue)://extensions" }
+
+		var isInstalled: Bool {
+			NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) != nil
+		}
 	}
 
 	static func isSigned(pid: pid_t, identifiers: [String], team: String) -> Bool {
