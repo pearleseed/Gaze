@@ -133,16 +133,73 @@
       </section>
 
       <section id="panel-lock" role="tabpanel" aria-labelledby="tab-lock" class="panel" hidden>
-        <div id="lock-panel-content" class="placeholder-card">
-          <div class="placeholder-badge">Website Lock</div>
-          <h2 class="placeholder-title">Protect sensitive sites with your face</h2>
-          <p class="placeholder-copy">
-            Website Lock shields chosen HTTPS domains on load, requires face verification or Mac owner authentication, and supports the Boss Key shortcut (<kbd>⌘⇧L</kbd>).
-          </p>
-          <p class="placeholder-footnote">
-            Website Lock controls activate in Milestone 2. You can review your browser connection anytime in Gaze Settings.
-          </p>
-          <button id="lock-open-settings" type="button" class="btn btn-secondary">Open Gaze Settings</button>
+        <div id="lock-pending-card" class="lock-card lock-pending-card" hidden>
+          <div class="lock-card-header">
+            <h2 class="lock-card-title">Enable in Browser</h2>
+            <span class="badge badge-related">Action needed</span>
+          </div>
+          <p class="helper-note">Grant browser access for sites locked in Gaze Settings:</p>
+          <div id="lock-pending-list" class="lock-pending-list"></div>
+        </div>
+
+        <div id="lock-site-card" class="lock-card">
+          <div class="lock-card-header">
+            <div class="lock-site-title-group">
+              <span class="field-label">This Website</span>
+              <p id="lock-site-host" class="lock-site-host">—</p>
+            </div>
+            <span id="lock-site-status" class="lock-status-pill" data-state="unprotected">Not locked</span>
+          </div>
+          <p id="lock-site-note" class="helper-note"></p>
+
+          <div id="lock-add-wrap" class="lock-section-actions" hidden>
+            <button id="lock-this-site" type="button" class="btn btn-primary btn-block">Lock This Site</button>
+          </div>
+
+          <div id="lock-rule-wrap" class="lock-rule-wrap" hidden>
+            <div id="lock-unlock-actions" class="lock-unlock-actions" hidden>
+              <button id="lock-unlock-face" type="button" class="btn btn-primary btn-sm">Unlock Now</button>
+              <button id="lock-unlock-owner" type="button" class="btn btn-secondary btn-sm">Use Mac Password / Touch ID</button>
+            </div>
+
+            <div class="field-group">
+              <label for="lock-relock-policy" class="field-label">Relock Policy</label>
+              <select id="lock-relock-policy" class="input select">
+                <option value="everyTime">Every time you switch to it</option>
+                <option value="afterFiveMinutes">After 5 minutes</option>
+                <option value="afterFifteenMinutes">After 15 minutes</option>
+                <option value="onTabClose">When you close the tab</option>
+              </select>
+            </div>
+
+            <div class="field-group">
+              <label for="lock-face-scope" class="field-label">Allowed Faces</label>
+              <select id="lock-face-scope" class="input select">
+                <option value="any">Any enabled face</option>
+                <option value="specific">Specific enrolled faces</option>
+              </select>
+              <div id="lock-face-chips" class="generator-options" hidden></div>
+            </div>
+
+            <button id="lock-remove-site" type="button" class="btn btn-danger btn-block">Remove Lock</button>
+            <p class="helper-note">Removing or loosening a lock confirms with Touch ID or your Mac password.</p>
+          </div>
+        </div>
+
+        <div id="lock-boss-card" class="lock-card">
+          <button id="lock-all-tabs" type="button" class="btn btn-secondary btn-boss">
+            <span>Lock All Protected Tabs</span>
+            <kbd>⌘⇧L</kbd>
+          </button>
+          <button id="lock-open-settings" type="button" class="btn btn-secondary btn-block">Open Website Lock Settings</button>
+        </div>
+
+        <div id="lock-badge-card" class="lock-card">
+          <label class="checkbox-row" for="lock-tabs-badge-toggle">
+            <input id="lock-tabs-badge-toggle" type="checkbox">
+            <span>Show saved account badge on tabs</span>
+          </label>
+          <p class="helper-note">Optional: shows saved account counts on the Gaze icon as you browse.</p>
         </div>
       </section>
     </main>

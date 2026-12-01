@@ -1,5 +1,6 @@
 import { fillPageAction, inspectLoginPage, siteOrigin } from './fill.mjs';
 import { generatePassword } from './generator.mjs';
+import { originPattern } from './lock_state.mjs';
 
 const CLIPBOARD_CLEAR_SECONDS = 30;
 const LAST_RESULT_MAX_AGE_MS = 5 * 60 * 1000;
@@ -56,7 +57,7 @@ export async function clearStoredLastActionResult(runtime = globalThis.chrome?.r
   }
 }
 
-export async function performSaveRequest({ payload, sendNative, runtime = globalThis.chrome?.runtime }) {
+async function performBrokerRequest({ payload, sendNative, runtime = globalThis.chrome?.runtime }) {
   try {
     const data = await sendNative(payload);
     await clearStoredLastActionResult(runtime);
@@ -65,6 +66,89 @@ export async function performSaveRequest({ payload, sendNative, runtime = global
     await clearStoredLastActionResult(runtime);
     return { ok: false, error };
   }
+}
+
+export function performSaveRequest(options) {
+  return performBrokerRequest(options);
+}
+
+export function performMutateLockRule(options) {
+  return performBrokerRequest(options);
+}
+
+export async function requestOriginPermissionAndLock({
+  origin,
+  permissions = globalThis.chrome?.permissions,
+  sendNative,
+  runtime = globalThis.chrome?.runtime,
+}) {
+  const pattern = originPattern(origin);
+  if (!pattern) {
+    const err = new Error('Gaze can lock only valid HTTPS websites.');
+    err.errorCode = 'invalidOrigin';
+    err.settingsTarget = null;
+    return { ok: false, error: err };
+  }
+  const granted = await permissions.request({ origins: [pattern] });
+  if (!granted) {
+    return { ok: false, cancelled: true, reason: 'permissionDenied' };
+  }
+  const result = await performMutateLockRule({
+    payload: { command: 'mutateLockRule', action: 'add', origin },
+    sendNative,
+    runtime,
+  });
+  if (!result.ok) {
+    return result;
+  }
+  await runtime?.sendMessage?.({ type: 'siteLock:sync' }).catch(() => null);
+  return result;
+}
+
+export async function requestPendingHostPermission({
+  host,
+  permissions = globalThis.chrome?.permissions,
+  runtime = globalThis.chrome?.runtime,
+}) {
+  const pattern = originPattern(`https://${host}`);
+  if (!pattern) {
+    const err = new Error('Invalid website host.');
+    err.errorCode = 'invalidOrigin';
+    err.settingsTarget = null;
+    return { ok: false, error: err };
+  }
+  const granted = await permissions.request({ origins: [pattern] });
+  if (!granted) {
+    return { ok: false, cancelled: true, reason: 'permissionDenied' };
+  }
+  const data = await runtime?.sendMessage?.({ type: 'siteLock:sync' }).catch(() => null);
+  return { ok: true, data };
+}
+
+export async function setTabsBadgePreference({
+  enabled,
+  origin = null,
+  tabId = null,
+  permissions = globalThis.chrome?.permissions,
+  runtime = globalThis.chrome?.runtime,
+}) {
+  let effectiveEnabled = false;
+  let denied = false;
+  if (enabled) {
+    const granted = await permissions.request({ permissions: ['tabs'] });
+    effectiveEnabled = Boolean(granted);
+    denied = !granted;
+  } else {
+    await permissions.remove({ permissions: ['tabs'] });
+    effectiveEnabled = false;
+  }
+  await runtime?.sendMessage?.({
+    type: 'badge:refreshHostIndex',
+    enabled: effectiveEnabled,
+    origin,
+    tabId,
+  });
+  return { ok: true, enabled: effectiveEnabled, denied };
 }
 
 function bootstrapPopup() {
@@ -148,7 +232,24 @@ const els = {
   saveFace: document.querySelector('#save-face'),
   saveFaceWarning: document.querySelector('#save-face-warning'),
   saveSubmit: document.querySelector('#save-submit'),
+  lockPendingCard: document.querySelector('#lock-pending-card'),
+  lockPendingList: document.querySelector('#lock-pending-list'),
+  lockSiteHost: document.querySelector('#lock-site-host'),
+  lockSiteStatus: document.querySelector('#lock-site-status'),
+  lockSiteNote: document.querySelector('#lock-site-note'),
+  lockAddWrap: document.querySelector('#lock-add-wrap'),
+  lockThisSite: document.querySelector('#lock-this-site'),
+  lockRuleWrap: document.querySelector('#lock-rule-wrap'),
+  lockUnlockActions: document.querySelector('#lock-unlock-actions'),
+  lockUnlockFace: document.querySelector('#lock-unlock-face'),
+  lockUnlockOwner: document.querySelector('#lock-unlock-owner'),
+  lockRelockPolicy: document.querySelector('#lock-relock-policy'),
+  lockFaceScope: document.querySelector('#lock-face-scope'),
+  lockFaceChips: document.querySelector('#lock-face-chips'),
+  lockRemoveSite: document.querySelector('#lock-remove-site'),
+  lockAllTabs: document.querySelector('#lock-all-tabs'),
   lockOpenSettings: document.querySelector('#lock-open-settings'),
+  lockTabsBadgeToggle: document.querySelector('#lock-tabs-badge-toggle'),
 };
 
 const state = {
@@ -159,6 +260,9 @@ const state = {
   inspection: null,
   status: null,
   accounts: [],
+  lockStatus: null,
+  pendingPermissions: null,
+  tabsBadgeEnabled: false,
   activeScanRequestId: null,
   busy: false,
   headerSettingsTarget: { pane: 'security', section: 'browserConnectionSection' },
@@ -336,6 +440,7 @@ function setBusy(busy, requestId = null) {
   state.activeScanRequestId = requestId;
   renderAccounts();
   updateSaveFormAvailability();
+  updateLockControlsAvailability();
 }
 
 function pageModeLabel(inspection) {
@@ -848,6 +953,434 @@ async function inspectCurrentTab() {
   }
 }
 
+async function refreshLockState() {
+  const [hasTabs, pendingResp, statusResp] = await Promise.all([
+    chrome.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false) ?? false,
+    chrome.runtime.sendMessage({ type: 'siteLock:pendingPermissions' }).catch(() => null),
+    state.origin
+      ? chrome.runtime.sendMessage({
+          type: 'siteLock:status',
+          origin: state.origin,
+          tabId: state.tab?.id,
+        }).catch(() => null)
+      : null,
+  ]);
+
+  state.tabsBadgeEnabled = Boolean(hasTabs);
+  state.pendingPermissions = pendingResp?.ok ? pendingResp : null;
+  state.lockStatus = statusResp?.ok ? statusResp : null;
+  renderLockTab();
+}
+
+function updateLockControlsAvailability() {
+  const busy = state.busy;
+  const hasLockedHosts = (state.pendingPermissions?.lockedHosts?.length ?? 0) > 0;
+  if (els.lockThisSite) els.lockThisSite.disabled = busy || !state.origin;
+  if (els.lockUnlockFace) els.lockUnlockFace.disabled = busy;
+  if (els.lockUnlockOwner) els.lockUnlockOwner.disabled = busy;
+  if (els.lockRelockPolicy) els.lockRelockPolicy.disabled = busy;
+  if (els.lockFaceScope) els.lockFaceScope.disabled = busy;
+  if (els.lockRemoveSite) els.lockRemoveSite.disabled = busy;
+  if (els.lockAllTabs) els.lockAllTabs.disabled = busy || !hasLockedHosts;
+  if (els.lockTabsBadgeToggle) els.lockTabsBadgeToggle.disabled = busy;
+  if (els.lockFaceChips) {
+    for (const box of els.lockFaceChips.querySelectorAll('input[type="checkbox"]')) {
+      box.disabled = busy;
+    }
+  }
+  if (els.lockPendingList) {
+    for (const btn of els.lockPendingList.querySelectorAll('button')) {
+      btn.disabled = busy;
+    }
+  }
+}
+
+function renderLockFaceChips(allowedFaceIDs) {
+  els.lockFaceChips.replaceChildren();
+  if (!Array.isArray(allowedFaceIDs)) {
+    els.lockFaceChips.hidden = true;
+    return;
+  }
+
+  const enrolledFaces = state.status?.enrolledFaces || [];
+  els.lockFaceChips.hidden = false;
+
+  if (enrolledFaces.length === 0) {
+    const emptyNote = document.createElement('p');
+    emptyNote.className = 'helper-note';
+    emptyNote.textContent = 'No enabled faces in Gaze Settings.';
+    els.lockFaceChips.append(emptyNote);
+    return;
+  }
+
+  const selectedSet = new Set(allowedFaceIDs);
+  let hasActiveSelection = false;
+  for (const face of enrolledFaces) {
+    const label = document.createElement('label');
+    label.className = 'check-chip';
+
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    checkbox.value = face.id;
+    checkbox.checked = selectedSet.has(face.id);
+    if (checkbox.checked) hasActiveSelection = true;
+    checkbox.disabled = state.busy;
+    checkbox.addEventListener('change', () => {
+      void handleFaceChipChange(checkbox);
+    });
+
+    const text = document.createElement('span');
+    text.textContent = face.name;
+
+    label.append(checkbox, text);
+    els.lockFaceChips.append(label);
+  }
+  if (!hasActiveSelection && allowedFaceIDs.length > 0) {
+    const note = document.createElement('p');
+    note.className = 'field-warning';
+    note.textContent = 'Previously allowed faces are disabled in Gaze Settings. Select a face above.';
+    els.lockFaceChips.append(note);
+  }
+}
+
+function renderLockTab() {
+  const pendingHosts = state.pendingPermissions?.pendingPermissionHosts || [];
+  els.lockPendingList.replaceChildren();
+  els.lockPendingCard.hidden = pendingHosts.length === 0;
+  for (const host of pendingHosts) {
+    const row = document.createElement('div');
+    row.className = 'lock-pending-row';
+
+    const hostEl = document.createElement('span');
+    hostEl.className = 'lock-pending-host';
+    hostEl.textContent = host;
+
+    const enableBtn = document.createElement('button');
+    enableBtn.type = 'button';
+    enableBtn.className = 'btn btn-primary btn-sm';
+    enableBtn.textContent = 'Enable in Browser';
+    enableBtn.disabled = state.busy;
+    enableBtn.addEventListener('click', () => handleGrantPendingHost(host));
+
+    row.append(hostEl, enableBtn);
+    els.lockPendingList.append(row);
+  }
+
+  els.lockSiteHost.textContent = state.hostname || 'Not an HTTPS website';
+
+  if (!state.origin) {
+    els.lockSiteStatus.dataset.state = 'unprotected';
+    els.lockSiteStatus.textContent = 'Unavailable';
+    els.lockSiteNote.textContent = 'Open an HTTPS website to lock or manage protection for that site.';
+    els.lockAddWrap.hidden = true;
+    els.lockRuleWrap.hidden = true;
+  } else if (!state.lockStatus) {
+    els.lockSiteStatus.dataset.state = 'unprotected';
+    els.lockSiteStatus.textContent = 'Unavailable';
+    els.lockSiteNote.textContent = 'Connect Gaze in Settings to manage Website Lock.';
+    els.lockAddWrap.hidden = true;
+    els.lockRuleWrap.hidden = true;
+  } else if (!state.lockStatus.isProtected) {
+    els.lockSiteStatus.dataset.state = 'unprotected';
+    els.lockSiteStatus.textContent = 'Not locked';
+    els.lockSiteNote.textContent = 'Require face verification or Mac owner authentication before this site loads.';
+    els.lockAddWrap.hidden = false;
+    els.lockRuleWrap.hidden = true;
+  } else {
+    const isPending = pendingHosts.includes(state.hostname);
+    const rule = state.lockStatus.rule;
+    const isLocked = Boolean(state.lockStatus.locked);
+
+    if (isPending) {
+      els.lockSiteStatus.dataset.state = 'pending';
+      els.lockSiteStatus.textContent = 'Needs Permission';
+      els.lockSiteNote.textContent = 'Click Enable in Browser above to activate the privacy shield for this site.';
+      els.lockUnlockActions.hidden = true;
+    } else if (isLocked) {
+      els.lockSiteStatus.dataset.state = 'locked';
+      els.lockSiteStatus.textContent = 'Locked';
+      els.lockSiteNote.textContent = 'This tab is shielded until you verify your face or Mac password.';
+      els.lockUnlockActions.hidden = false;
+    } else {
+      els.lockSiteStatus.dataset.state = 'unlocked';
+      els.lockSiteStatus.textContent = 'Unlocked';
+      const who = state.lockStatus.lease?.verifiedFaceName;
+      els.lockSiteNote.textContent = who ? `Unlocked (${who}).` : 'Unlocked for this session.';
+      els.lockUnlockActions.hidden = true;
+    }
+
+    els.lockAddWrap.hidden = true;
+    els.lockRuleWrap.hidden = false;
+    els.lockRelockPolicy.value = rule?.relockPolicy || 'afterFiveMinutes';
+    const allowedFaceIDs = Array.isArray(rule?.allowedFaceIDs) ? rule.allowedFaceIDs : null;
+    els.lockFaceScope.value = allowedFaceIDs ? 'specific' : 'any';
+    renderLockFaceChips(allowedFaceIDs);
+  }
+
+  els.lockTabsBadgeToggle.checked = Boolean(state.tabsBadgeEnabled);
+  updateLockControlsAvailability();
+}
+
+function handleLockThisSite() {
+  if (!state.origin || state.busy) return;
+  const lockPromise = requestOriginPermissionAndLock({
+    origin: state.origin,
+    permissions: chrome.permissions,
+    sendNative,
+    runtime: chrome.runtime,
+  });
+  setBusy(true);
+  void lockPromise
+    .then(async result => {
+      if (result.cancelled) {
+        showBanner({
+          kind: 'warning',
+          text: `Host permission is required to lock ${state.hostname}.`,
+        });
+        return;
+      }
+      if (!result.ok) {
+        const error = result.error;
+        showBanner({
+          kind: error?.errorCode === 'ownerAuthCancelled' ? 'warning' : 'error',
+          text: error?.message || `Could not lock ${state.hostname}.`,
+          settingsTarget: error?.settingsTarget ?? null,
+        });
+        return;
+      }
+      await refreshLockState();
+      showBanner({ kind: 'ok', text: `Locked ${state.hostname} with Gaze.` });
+    })
+    .finally(() => {
+      setBusy(false);
+    });
+}
+
+function handleGrantPendingHost(host) {
+  if (!host || state.busy) return;
+  const permPromise = requestPendingHostPermission({
+    host,
+    permissions: chrome.permissions,
+    runtime: chrome.runtime,
+  });
+  setBusy(true);
+  void permPromise
+    .then(async result => {
+      if (result.cancelled) {
+        showBanner({
+          kind: 'warning',
+          text: `Host permission is required to shield ${host} in this browser.`,
+        });
+        return;
+      }
+      if (!result.ok) {
+        showBanner({
+          kind: 'error',
+          text: result.error?.message || `Could not enable Website Lock for ${host}.`,
+          settingsTarget: result.error?.settingsTarget ?? null,
+        });
+        return;
+      }
+      await refreshLockState();
+      showBanner({ kind: 'ok', text: `Enabled Website Lock for ${host}.` });
+    })
+    .finally(() => {
+      setBusy(false);
+    });
+}
+
+async function handleUnlockCurrentSite(mode) {
+  if (!state.origin || state.busy) return;
+  const requestId = makeRequestId();
+  setBusy(true, mode === 'face' ? requestId : null);
+  showBanner({
+    kind: 'info',
+    text: mode === 'face'
+      ? `Look at your camera to unlock ${state.hostname}…`
+      : 'Confirm with Touch ID or your Mac password…',
+    cancelRequestId: mode === 'face' ? requestId : null,
+  });
+
+  try {
+    const response = await chrome.runtime.sendMessage({
+      type: 'siteLock:unlock',
+      origin: state.origin,
+      tabId: state.tab?.id,
+      mode,
+      requestId,
+      clientId,
+    });
+    if (!response?.ok) {
+      showBanner({
+        kind: response?.errorCode === 'cancelled' || response?.errorCode === 'ownerAuthCancelled'
+          ? 'warning'
+          : 'error',
+        text: response?.error || `Could not unlock ${state.hostname}.`,
+        settingsTarget: response?.settingsTarget ?? null,
+      });
+      return;
+    }
+    await refreshLockState();
+    showBanner({ kind: 'ok', text: `Unlocked ${state.hostname}.` });
+  } catch (error) {
+    showBanner({ kind: 'error', text: error?.message || `Could not unlock ${state.hostname}.` });
+  } finally {
+    setBusy(false, null);
+  }
+}
+
+async function handleUpdateLockRule(patch, successMessage) {
+  if (!state.origin || state.busy) return;
+  setBusy(true);
+  if (patch.allowedFaceIDs === null || patch.relockPolicy) {
+    showBanner({
+      kind: 'info',
+      text: 'Updating Website Lock rule…',
+    });
+  }
+  try {
+    const result = await performMutateLockRule({
+      payload: {
+        command: 'mutateLockRule',
+        action: 'update',
+        origin: state.origin,
+        ...patch,
+      },
+      sendNative,
+    });
+    if (!result.ok) {
+      const error = result.error;
+      showBanner({
+        kind: error?.errorCode === 'ownerAuthCancelled' ? 'warning' : 'error',
+        text: error?.message || `Could not update Website Lock for ${state.hostname}.`,
+        settingsTarget: error?.settingsTarget ?? null,
+      });
+      await refreshLockState();
+      return;
+    }
+    await chrome.runtime.sendMessage({ type: 'siteLock:sync' }).catch(() => null);
+    await refreshLockState();
+    showBanner({ kind: 'ok', text: successMessage || `Updated Website Lock for ${state.hostname}.` });
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function handleFaceScopeChange() {
+  const scope = els.lockFaceScope.value;
+  if (scope === 'any') {
+    await handleUpdateLockRule({ allowedFaceIDs: null }, `Allowed any enabled face for ${state.hostname}.`);
+    return;
+  }
+  const enrolledFaces = state.status?.enrolledFaces || [];
+  if (enrolledFaces.length === 0) {
+    els.lockFaceScope.value = 'any';
+    showBanner({
+      kind: 'warning',
+      text: 'Enroll or enable a face in Gaze Settings before restricting to specific faces.',
+      settingsTarget: { pane: 'face', section: 'hero' },
+    });
+    return;
+  }
+  const currentAllowed = state.lockStatus?.rule?.allowedFaceIDs;
+  const targetIDs = Array.isArray(currentAllowed) && currentAllowed.length > 0
+    ? currentAllowed
+    : [enrolledFaces[0].id];
+  await handleUpdateLockRule({ allowedFaceIDs: targetIDs }, `Restricted ${state.hostname} to selected faces.`);
+}
+
+async function handleFaceChipChange(changedCheckbox) {
+  const boxes = [...els.lockFaceChips.querySelectorAll('input[type="checkbox"]')];
+  const checkedIDs = boxes.filter(box => box.checked).map(box => box.value);
+  if (checkedIDs.length === 0) {
+    changedCheckbox.checked = true;
+    showBanner({
+      kind: 'warning',
+      text: 'Select at least one face or switch Allowed Faces to Any enabled face.',
+    });
+    return;
+  }
+  await handleUpdateLockRule({ allowedFaceIDs: checkedIDs }, `Updated allowed faces for ${state.hostname}.`);
+}
+
+async function handleRemoveSiteLock() {
+  if (!state.origin || state.busy) return;
+  setBusy(true);
+  showBanner({
+    kind: 'info',
+    text: 'Confirm with Touch ID or your Mac password to remove Website Lock…',
+  });
+  try {
+    const result = await performMutateLockRule({
+      payload: {
+        command: 'mutateLockRule',
+        action: 'remove',
+        origin: state.origin,
+      },
+      sendNative,
+    });
+    if (!result.ok) {
+      const error = result.error;
+      showBanner({
+        kind: error?.errorCode === 'ownerAuthCancelled' ? 'warning' : 'error',
+        text: error?.message || `Could not remove Website Lock for ${state.hostname}.`,
+        settingsTarget: error?.settingsTarget ?? null,
+      });
+      return;
+    }
+    await chrome.runtime.sendMessage({ type: 'siteLock:sync' }).catch(() => null);
+    await refreshLockState();
+    showBanner({ kind: 'ok', text: `Removed Website Lock for ${state.hostname}.` });
+  } finally {
+    setBusy(false);
+  }
+}
+
+async function handleLockAllTabs() {
+  if (state.busy) return;
+  setBusy(true);
+  try {
+    await chrome.runtime.sendMessage({ type: 'siteLock:lockAll', flash: true });
+    await refreshLockState();
+    showBanner({ kind: 'ok', text: 'Locked all protected tabs.' });
+  } catch (error) {
+    showBanner({ kind: 'error', text: error?.message || 'Could not lock protected tabs.' });
+  } finally {
+    setBusy(false);
+  }
+}
+
+function handleTabsBadgeToggle() {
+  if (state.busy) return;
+  const enabled = Boolean(els.lockTabsBadgeToggle.checked);
+  const togglePromise = setTabsBadgePreference({
+    enabled,
+    origin: state.origin,
+    tabId: state.tab?.id,
+    permissions: chrome.permissions,
+    runtime: chrome.runtime,
+  });
+  setBusy(true);
+  void togglePromise
+    .then(result => {
+      state.tabsBadgeEnabled = Boolean(result.enabled);
+      els.lockTabsBadgeToggle.checked = state.tabsBadgeEnabled;
+      if (result.denied) {
+        showBanner({
+          kind: 'warning',
+          text: 'Tabs permission was not granted — account count badges remain off.',
+        });
+      }
+    })
+    .catch(error => {
+      els.lockTabsBadgeToggle.checked = state.tabsBadgeEnabled;
+      showBanner({ kind: 'error', text: error?.message || 'Could not update tab badge preference.' });
+    })
+    .finally(() => {
+      setBusy(false);
+    });
+}
+
 async function restoreLastActionBanner() {
   try {
     const resp = await chrome.runtime.sendMessage({ type: 'status:lastActionResult' });
@@ -873,7 +1406,22 @@ async function restoreLastActionBanner() {
 
 function wireEvents() {
   els.openSettings.addEventListener('click', () => void openGazeSettings());
-  els.lockOpenSettings.addEventListener('click', () => void openGazeSettings());
+  els.lockOpenSettings.addEventListener('click', () => {
+    void openGazeSettings({ pane: 'apps', section: 'websiteLockSection' });
+  });
+  els.lockThisSite.addEventListener('click', () => handleLockThisSite());
+  els.lockUnlockFace.addEventListener('click', () => void handleUnlockCurrentSite('face'));
+  els.lockUnlockOwner.addEventListener('click', () => void handleUnlockCurrentSite('ownerAuth'));
+  els.lockRelockPolicy.addEventListener('change', () => {
+    void handleUpdateLockRule(
+      { relockPolicy: els.lockRelockPolicy.value },
+      `Updated relock policy for ${state.hostname}.`,
+    );
+  });
+  els.lockFaceScope.addEventListener('change', () => void handleFaceScopeChange());
+  els.lockRemoveSite.addEventListener('click', () => void handleRemoveSiteLock());
+  els.lockAllTabs.addEventListener('click', () => void handleLockAllTabs());
+  els.lockTabsBadgeToggle.addEventListener('change', () => handleTabsBadgeToggle());
   els.bannerDismiss.addEventListener('click', () => hideBanner({ clearSession: true }));
   els.clipboardClear.addEventListener('click', async () => {
     stopClipboardCountdown();
@@ -887,7 +1435,12 @@ function wireEvents() {
   });
 
   for (const button of els.tabs) {
-    button.addEventListener('click', () => selectTab(button.dataset.tab));
+    button.addEventListener('click', () => {
+      selectTab(button.dataset.tab);
+      if (button.dataset.tab === 'lock') {
+        void refreshLockState();
+      }
+    });
   }
 
   els.accountSearch.addEventListener('input', renderAccounts);
@@ -1006,6 +1559,7 @@ async function init() {
 
   populateSaveForm();
   renderAccounts();
+  await refreshLockState();
 }
 
 void init();

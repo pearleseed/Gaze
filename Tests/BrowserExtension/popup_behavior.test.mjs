@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {
   clearClipboardWithStatus,
+  performMutateLockRule,
   performSaveRequest,
+  requestOriginPermissionAndLock,
+  requestPendingHostPermission,
+  setTabsBadgePreference,
   writeClipboardText,
 } from '../../BrowserExtension/popup.mjs';
 
@@ -84,4 +89,176 @@ test('performSaveRequest clears stored lastActionResult on both save success and
   assert.equal(errRes.ok, false);
   assert.equal(errRes.error.errorCode, 'validationFailed');
   assert.deepEqual(sentMessages, [{ type: 'status:lastActionResult', clear: true }]);
+});
+
+test('requestOriginPermissionAndLock requests origin permission synchronously before native mutateLockRule and syncs on grant', async () => {
+  const events = [];
+  const permissions = {
+    request(arg) {
+      events.push({ step: 'permissions.request', arg });
+      return Promise.resolve(true);
+    },
+  };
+  const runtime = {
+    async sendMessage(msg) {
+      events.push({ step: 'runtime.sendMessage', msg });
+      return { ok: true };
+    },
+  };
+  const sendNative = async payload => {
+    events.push({ step: 'sendNative', payload });
+    return { ok: true, action: 'add', origin: payload.origin };
+  };
+
+  const promise = requestOriginPermissionAndLock({
+    origin: 'https://mail.google.com',
+    permissions,
+    sendNative,
+    runtime,
+  });
+  // Must have called permissions.request synchronously on the first tick (preserving user gesture)
+  assert.equal(events[0]?.step, 'permissions.request');
+  assert.deepEqual(events[0]?.arg, { origins: ['https://mail.google.com/*'] });
+
+  const result = await promise;
+  assert.equal(result.ok, true);
+  assert.deepEqual(
+    events.map(e => e.step),
+    ['permissions.request', 'sendNative', 'runtime.sendMessage', 'runtime.sendMessage'],
+  );
+  assert.deepEqual(events[1].payload, {
+    command: 'mutateLockRule',
+    action: 'add',
+    origin: 'https://mail.google.com',
+  });
+  assert.deepEqual(events[2].msg, { type: 'status:lastActionResult', clear: true });
+  assert.deepEqual(events[3].msg, { type: 'siteLock:sync' });
+
+  // Denied permission does not invoke native host
+  events.length = 0;
+  const denied = await requestOriginPermissionAndLock({
+    origin: 'https://mail.google.com',
+    permissions: {
+      request(arg) {
+        events.push({ step: 'permissions.request', arg });
+        return Promise.resolve(false);
+      },
+    },
+    sendNative,
+    runtime,
+  });
+  assert.equal(denied.ok, false);
+  assert.equal(denied.cancelled, true);
+  assert.equal(events.length, 1);
+});
+
+test('requestPendingHostPermission and setTabsBadgePreference invoke chrome.permissions synchronously and sync background', async () => {
+  const events = [];
+  const runtime = {
+    async sendMessage(msg) {
+      events.push({ step: 'runtime.sendMessage', msg });
+      return { ok: true };
+    },
+  };
+
+  const pendingPromise = requestPendingHostPermission({
+    host: 'bank.example.com',
+    permissions: {
+      request(arg) {
+        events.push({ step: 'permissions.request', arg });
+        return Promise.resolve(true);
+      },
+    },
+    runtime,
+  });
+  assert.deepEqual(events[0], {
+    step: 'permissions.request',
+    arg: { origins: ['https://bank.example.com/*'] },
+  });
+  const pendingResult = await pendingPromise;
+  assert.equal(pendingResult.ok, true);
+  assert.deepEqual(events[1], { step: 'runtime.sendMessage', msg: { type: 'siteLock:sync' } });
+
+  events.length = 0;
+  const deniedBadge = await setTabsBadgePreference({
+    enabled: true,
+    origin: 'https://bank.example.com',
+    tabId: 5,
+    permissions: {
+      request(arg) {
+        events.push({ step: 'permissions.request', arg });
+        return Promise.resolve(false);
+      },
+      remove() {
+        throw new Error('should not remove');
+      },
+    },
+    runtime,
+  });
+  assert.equal(deniedBadge.enabled, false);
+  assert.equal(deniedBadge.denied, true);
+  assert.deepEqual(events[1], {
+    step: 'runtime.sendMessage',
+    msg: { type: 'badge:refreshHostIndex', enabled: false, origin: 'https://bank.example.com', tabId: 5 },
+  });
+
+  events.length = 0;
+  const removedBadge = await setTabsBadgePreference({
+    enabled: false,
+    origin: 'https://bank.example.com',
+    tabId: 5,
+    permissions: {
+      request() {
+        throw new Error('should not request');
+      },
+      remove(arg) {
+        events.push({ step: 'permissions.remove', arg });
+        return Promise.resolve(true);
+      },
+    },
+    runtime,
+  });
+  assert.equal(removedBadge.enabled, false);
+  assert.deepEqual(events[0], { step: 'permissions.remove', arg: { permissions: ['tabs'] } });
+  assert.deepEqual(events[1], {
+    step: 'runtime.sendMessage',
+    msg: { type: 'badge:refreshHostIndex', enabled: false, origin: 'https://bank.example.com', tabId: 5 },
+  });
+});
+
+test('performMutateLockRule clears lastActionResult and popup UI avoids innerHTML', async () => {
+  const sentMessages = [];
+  const runtime = {
+    async sendMessage(msg) {
+      sentMessages.push(msg);
+      return { ok: true };
+    },
+  };
+  const res = await performMutateLockRule({
+    payload: { command: 'mutateLockRule', action: 'remove', origin: 'https://mail.google.com' },
+    sendNative: async () => {
+      const err = new Error('Owner verification was cancelled.');
+      err.errorCode = 'ownerAuthCancelled';
+      throw err;
+    },
+    runtime,
+  });
+  assert.equal(res.ok, false);
+  assert.equal(res.error.errorCode, 'ownerAuthCancelled');
+  assert.deepEqual(sentMessages, [{ type: 'status:lastActionResult', clear: true }]);
+
+  const popupJs = fs.readFileSync(new URL('../../BrowserExtension/popup.mjs', import.meta.url), 'utf8');
+  const popupHtml = fs.readFileSync(new URL('../../BrowserExtension/popup.html', import.meta.url), 'utf8');
+  assert.doesNotMatch(popupJs, /\binnerHTML\b/);
+  for (const id of [
+    'lock-pending-card',
+    'lock-this-site',
+    'lock-relock-policy',
+    'lock-face-scope',
+    'lock-remove-site',
+    'lock-all-tabs',
+    'lock-tabs-badge-toggle',
+  ]) {
+    assert.match(popupHtml, new RegExp(`id="${id}"`));
+  }
 });
