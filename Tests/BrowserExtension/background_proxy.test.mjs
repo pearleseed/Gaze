@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createNativeBroker, sha256Hex } from '../../BrowserExtension/background.mjs';
+import { createNativeBroker, initBackground, sha256Hex } from '../../BrowserExtension/background.mjs';
 
 function createEventTarget() {
   const listeners = new Set();
@@ -318,4 +318,276 @@ test('badge:refreshHostIndex does not call native host when optional tabs permis
   assert.equal(resp.enabled, false);
   assert.equal(resp.count, 0);
   assert.equal(nativePorts.length, 0);
+});
+
+function mockBackgroundEnv({ hasTabsPermission = false, openTabs = [] } = {}) {
+  const nativePorts = [];
+  const popupPorts = [];
+  const badgeCalls = [];
+  const timers = [];
+
+  const sessionData = {};
+  const session = {
+    async get(keys) {
+      if (typeof keys === 'string') {
+        return keys in sessionData ? { [keys]: sessionData[keys] } : {};
+      }
+      if (Array.isArray(keys)) {
+        const result = {};
+        for (const key of keys) {
+          if (key in sessionData) result[key] = sessionData[key];
+        }
+        return result;
+      }
+      return { ...sessionData };
+    },
+    async set(items) {
+      Object.assign(sessionData, items);
+      Object.assign(session, items);
+    },
+    async remove(keys) {
+      const list = Array.isArray(keys) ? keys : [keys];
+      for (const key of list) {
+        delete sessionData[key];
+        delete session[key];
+      }
+    },
+  };
+
+  const action = {
+    async setBadgeText(details = {}) {
+      badgeCalls.push({ type: 'text', ...details });
+    },
+    async setBadgeBackgroundColor(details = {}) {
+      badgeCalls.push({ type: 'bg', ...details });
+    },
+    async setBadgeTextColor(details = {}) {
+      badgeCalls.push({ type: 'fg', ...details });
+    },
+  };
+
+  let tabsGranted = hasTabsPermission;
+  const onAdded = createEventTarget();
+  const onRemoved = createEventTarget();
+  const permissions = {
+    onAdded,
+    onRemoved,
+    async contains() {
+      return tabsGranted;
+    },
+    setGranted(next) {
+      tabsGranted = next;
+    },
+  };
+
+  const onActivated = createEventTarget();
+  const onUpdated = createEventTarget();
+  const onTabRemoved = createEventTarget();
+  const tabs = {
+    onActivated,
+    onUpdated,
+    onRemoved: onTabRemoved,
+    async get(tabId) {
+      return openTabs.find(t => t.id === tabId) || null;
+    },
+    async query(queryInfo = {}) {
+      if (queryInfo.active) {
+        return openTabs.filter(t => t.active);
+      }
+      return [...openTabs];
+    },
+  };
+
+  const onConnect = createEventTarget();
+  const onMessage = createEventTarget();
+  const runtime = {
+    id: 'hoheimnlobcbodibboojfkingiloblmf',
+    lastError: null,
+    onConnect,
+    onMessage,
+    connectNative(hostName) {
+      const onPortMessage = createEventTarget();
+      const onDisconnect = createEventTarget();
+      const sent = [];
+      const port = {
+        hostName,
+        sent,
+        disconnected: false,
+        onMessage: onPortMessage,
+        onDisconnect,
+        postMessage(message) {
+          if (port.disconnected) throw new Error('Port already disconnected');
+          sent.push(message);
+        },
+        disconnect() {
+          if (port.disconnected) return;
+          port.disconnected = true;
+        },
+        emitMessage(message) {
+          onPortMessage.emit(message);
+        },
+        emitDisconnect(errorMessage = null) {
+          if (port.disconnected) return;
+          port.disconnected = true;
+          runtime.lastError = errorMessage ? { message: errorMessage } : null;
+          onDisconnect.emit(port);
+          runtime.lastError = null;
+        },
+      };
+      nativePorts.push(port);
+      return port;
+    },
+  };
+
+  function connectPopup(name = 'gaze-popup') {
+    const onPopupMessage = createEventTarget();
+    const onDisconnect = createEventTarget();
+    const port = {
+      name,
+      disconnected: false,
+      onMessage: onPopupMessage,
+      onDisconnect,
+      sent: [],
+      postMessage(message) {
+        port.sent.push(message);
+      },
+      disconnect() {
+        if (port.disconnected) return;
+        port.disconnected = true;
+        onDisconnect.emit(port);
+      },
+      emitMessage(message) {
+        onPopupMessage.emit(message);
+      },
+    };
+    popupPorts.push(port);
+    onConnect.emit(port);
+    return port;
+  }
+
+  const chromeApi = {
+    runtime,
+    storage: { session },
+    action,
+    permissions,
+    tabs,
+  };
+
+  const controller = initBackground(chromeApi, {
+    setTimer(fn, delay) {
+      const entry = { fn, delay, cleared: false };
+      timers.push(entry);
+      return entry;
+    },
+    clearTimer(entry) {
+      if (entry) entry.cleared = true;
+    },
+  });
+
+  return {
+    ...controller,
+    nativePorts,
+    popupPorts,
+    storage: { session },
+    chromeApi,
+    badgeCalls,
+    timers,
+    permissions,
+    tabs,
+    connectPopup,
+  };
+}
+
+test('tab listeners do not set per-tab empty-string badge overrides when optional tabs permission is not granted', async () => {
+  const openTabs = [{ id: 11, active: true, url: 'https://login.example.com' }];
+  const env = mockBackgroundEnv({ hasTabsPermission: false, openTabs });
+
+  env.tabs.onActivated.emit({ tabId: 11 });
+  env.tabs.onUpdated.emit(11, { status: 'complete' }, openTabs[0]);
+  await new Promise(resolve => setImmediate(resolve));
+
+  const textCalls = env.badgeCalls.filter(call => call.type === 'text');
+  assert.equal(textCalls.length, 0);
+
+  const popup = env.connectPopup();
+  const pending = env.broker.send(
+    { command: 'save', origin: 'https://login.example.com', username: 'alice', password: 'pw', faceID: 'f1' },
+    { popupPort: popup },
+  );
+  popup.disconnect();
+  env.nativePorts[0].emitMessage({
+    saved: true,
+    account: { id: 'a1', host: 'login.example.com', username: 'alice', faceID: 'f1', faceName: 'Alex', matchKind: 'exact', hasTOTP: false },
+  });
+  await pending;
+
+  const afterSaveTexts = env.badgeCalls.filter(call => call.type === 'text');
+  assert.deepEqual(afterSaveTexts.at(-1), { type: 'text', text: '✓' });
+  assert.equal(afterSaveTexts.some(call => call.tabId !== undefined && call.text === ''), false);
+});
+
+test('per-tab hostIndex badges use text:null to clear overrides and are cleared/restored around flashBadge', async () => {
+  const openTabs = [
+    { id: 7, active: true, url: 'https://login.example.com' },
+    { id: 8, active: false, url: 'http://insecure.example.com' },
+    { id: 9, active: false, url: 'https://zero.example.com' },
+  ];
+  const env = mockBackgroundEnv({ hasTabsPermission: true, openTabs });
+  await env.broker.seedHostIndex({
+    salt: 's1',
+    counts: { [await sha256Hex('s1:login.example.com')]: 2 },
+  });
+
+  await env.updateBadgeForTab(openTabs[0]);
+  await env.updateBadgeForTab(openTabs[1]);
+  await env.updateBadgeForTab(openTabs[2]);
+
+  const initialTexts = env.badgeCalls.filter(call => call.type === 'text');
+  assert.deepEqual(initialTexts, [
+    { type: 'text', text: '2', tabId: 7 },
+    { type: 'text', text: null, tabId: 8 },
+    { type: 'text', text: null, tabId: 9 },
+  ]);
+
+  // Trigger a Touch-ID-surviving save while per-tab badge '2' is active on tab 7
+  env.badgeCalls.length = 0;
+  const popup = env.connectPopup();
+  const pending = env.broker.send(
+    { command: 'save', origin: 'https://login.example.com', username: 'alice', password: 'pw', faceID: 'f1' },
+    { popupPort: popup },
+  );
+  popup.disconnect();
+  env.nativePorts[0].emitMessage({
+    saved: true,
+    account: { id: 'a1', host: 'login.example.com', username: 'alice', faceID: 'f1', faceName: 'Alex', matchKind: 'exact', hasTOTP: false },
+  });
+  await pending;
+
+  const flashTexts = env.badgeCalls.filter(call => call.type === 'text');
+  assert.deepEqual(flashTexts[0], { type: 'text', text: null, tabId: 7 });
+  assert.deepEqual(flashTexts.at(-1), { type: 'text', text: '✓' });
+
+  // Expire the flash timer and verify global badge clears and tab 7 per-tab badge restores
+  env.badgeCalls.length = 0;
+  const activeTimer = env.timers.find(t => !t.cleared);
+  assert.ok(activeTimer);
+  await activeTimer.fn();
+
+  const postFlashTexts = env.badgeCalls.filter(call => call.type === 'text');
+  assert.equal(postFlashTexts[0].text, '');
+  assert.equal(postFlashTexts[0].tabId, undefined);
+  assert.deepEqual(
+    postFlashTexts.find(call => call.tabId === 7),
+    { type: 'text', text: '2', tabId: 7 },
+  );
+
+  // Removing optional 'tabs' permission clears per-tab overrides with text:null, never text:''
+  env.badgeCalls.length = 0;
+  env.permissions.setGranted(false);
+  env.permissions.onRemoved.emit({ permissions: ['tabs'] });
+  await new Promise(resolve => setImmediate(resolve));
+
+  const removedTexts = env.badgeCalls.filter(call => call.type === 'text');
+  assert.ok(removedTexts.some(call => call.tabId === 7 && call.text === null));
+  assert.equal(removedTexts.some(call => call.tabId !== undefined && call.text === ''), false);
 });

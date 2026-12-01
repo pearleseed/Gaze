@@ -4,6 +4,70 @@ import { generatePassword } from './generator.mjs';
 const CLIPBOARD_CLEAR_SECONDS = 30;
 const LAST_RESULT_MAX_AGE_MS = 5 * 60 * 1000;
 
+export async function writeClipboardText(
+  value,
+  { clipboard = globalThis.navigator?.clipboard, doc = globalThis.document } = {},
+) {
+  try {
+    if (clipboard && typeof clipboard.writeText === 'function') {
+      await clipboard.writeText(value);
+      return true;
+    }
+  } catch {
+    // Fall through to execCommand fallback only for non-empty values.
+  }
+  if (!value || !doc || typeof doc.createElement !== 'function') {
+    return false;
+  }
+  const area = doc.createElement('textarea');
+  area.value = value;
+  area.setAttribute('readonly', '');
+  area.style.position = 'fixed';
+  area.style.opacity = '0';
+  area.style.pointerEvents = 'none';
+  doc.body.append(area);
+  area.select();
+  let copied = false;
+  try {
+    copied = typeof doc.execCommand === 'function' ? Boolean(doc.execCommand('copy')) : false;
+  } catch {
+    copied = false;
+  }
+  area.value = '';
+  area.remove();
+  return copied;
+}
+
+export async function clearClipboardWithStatus(writer = writeClipboardText) {
+  const cleared = await writer('');
+  return {
+    cleared,
+    message: cleared
+      ? 'Clipboard cleared.'
+      : 'Could not clear clipboard automatically — clear it manually.',
+  };
+}
+
+export async function clearStoredLastActionResult(runtime = globalThis.chrome?.runtime) {
+  try {
+    await runtime?.sendMessage?.({ type: 'status:lastActionResult', clear: true });
+  } catch {
+    // Popup may be closing or background unavailable.
+  }
+}
+
+export async function performSaveRequest({ payload, sendNative, runtime = globalThis.chrome?.runtime }) {
+  try {
+    const data = await sendNative(payload);
+    await clearStoredLastActionResult(runtime);
+    return { ok: true, data };
+  } catch (error) {
+    await clearStoredLastActionResult(runtime);
+    return { ok: false, error };
+  }
+}
+
+function bootstrapPopup() {
 const clientId = typeof globalThis.crypto?.randomUUID === 'function'
   ? globalThis.crypto.randomUUID()
   : `popup-${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -200,7 +264,7 @@ function hideBanner({ clearSession = false } = {}) {
   els.bannerActions.replaceChildren();
   els.bannerActions.hidden = true;
   if (shouldClear) {
-    void chrome.runtime.sendMessage({ type: 'status:lastActionResult', clear: true }).catch(() => {});
+    void clearStoredLastActionResult();
   }
 }
 
@@ -210,31 +274,6 @@ function stopClipboardCountdown() {
     state.clipboardTimer = null;
   }
   state.clipboardSecondsRemaining = 0;
-}
-
-async function writeClipboardText(value) {
-  try {
-    await navigator.clipboard.writeText(value);
-    return true;
-  } catch {
-    const area = document.createElement('textarea');
-    area.value = value;
-    area.setAttribute('readonly', '');
-    area.style.position = 'fixed';
-    area.style.opacity = '0';
-    area.style.pointerEvents = 'none';
-    document.body.append(area);
-    area.select();
-    let copied = false;
-    try {
-      copied = document.execCommand('copy');
-    } catch {
-      copied = false;
-    }
-    area.value = '';
-    area.remove();
-    return copied;
-  }
 }
 
 async function copySecretWithAutoClear(secret, label) {
@@ -257,14 +296,14 @@ async function copySecretWithAutoClear(secret, label) {
     state.clipboardSecondsRemaining -= 1;
     if (state.clipboardSecondsRemaining <= 0) {
       stopClipboardCountdown();
-      await writeClipboardText('');
-      els.clipboardText.textContent = 'Clipboard cleared.';
+      const { cleared, message } = await clearClipboardWithStatus();
+      els.clipboardText.textContent = message;
       els.clipboardClear.hidden = true;
       setTimeout(() => {
         if (state.clipboardTimer === null) {
           els.clipboardBanner.hidden = true;
         }
-      }, 3000);
+      }, cleared ? 3000 : 6000);
       return;
     }
     els.clipboardText.textContent = `Copied ${label} — clears in ${state.clipboardSecondsRemaining}s while open`;
@@ -745,25 +784,28 @@ async function handleSaveSubmit(event) {
   });
 
   try {
-    const response = await sendNative(payload);
-    els.savePassword.value = '';
-    els.saveTotp.value = '';
-    els.saveClearTotp.checked = false;
-    els.saveTotp.disabled = false;
-    await refreshAccountList();
-    populateSaveForm();
-    renderAccounts();
-    showBanner({
-      kind: 'ok',
-      text: `Saved ${response.account?.username || username} for ${state.hostname}.`,
-    });
-    void chrome.runtime.sendMessage({ type: 'status:lastActionResult', clear: true }).catch(() => {});
-  } catch (error) {
-    showBanner({
-      kind: error.errorCode === 'ownerAuthCancelled' ? 'warning' : 'error',
-      text: error.message,
-      settingsTarget: error.settingsTarget,
-    });
+    const result = await performSaveRequest({ payload, sendNative });
+    if (result.ok) {
+      const response = result.data;
+      els.savePassword.value = '';
+      els.saveTotp.value = '';
+      els.saveClearTotp.checked = false;
+      els.saveTotp.disabled = false;
+      await refreshAccountList();
+      populateSaveForm();
+      renderAccounts();
+      showBanner({
+        kind: 'ok',
+        text: `Saved ${response.account?.username || username} for ${state.hostname}.`,
+      });
+    } else {
+      const error = result.error;
+      showBanner({
+        kind: error.errorCode === 'ownerAuthCancelled' ? 'warning' : 'error',
+        text: error.message,
+        settingsTarget: error.settingsTarget,
+      });
+    }
   } finally {
     setBusy(false);
   }
@@ -835,8 +877,13 @@ function wireEvents() {
   els.bannerDismiss.addEventListener('click', () => hideBanner({ clearSession: true }));
   els.clipboardClear.addEventListener('click', async () => {
     stopClipboardCountdown();
-    await writeClipboardText('');
-    els.clipboardBanner.hidden = true;
+    const { cleared, message } = await clearClipboardWithStatus();
+    if (cleared) {
+      els.clipboardBanner.hidden = true;
+    } else {
+      els.clipboardText.textContent = message;
+      els.clipboardClear.hidden = true;
+    }
   });
 
   for (const button of els.tabs) {
@@ -962,3 +1009,12 @@ async function init() {
 }
 
 void init();
+}
+
+if (
+  typeof globalThis.chrome !== 'undefined'
+  && typeof globalThis.document !== 'undefined'
+  && globalThis.chrome?.runtime?.connect
+) {
+  bootstrapPopup();
+}

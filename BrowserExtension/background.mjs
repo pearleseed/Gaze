@@ -67,6 +67,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const {
     hostName = NATIVE_HOST_NAME,
     permissions = null,
+    tabs = null,
     onFlashEnded = null,
     now = () => Date.now(),
     setTimer = (fn, delay) => {
@@ -81,6 +82,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const popupPorts = new Set();
   const popupPortsByClientId = new Map();
   const popupCancelCallbacks = new Map();
+  const perTabBadgeTabIds = new Set();
 
   let cachedHostIndex = null;
   let flashTimer = null;
@@ -130,6 +132,67 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
     });
   }
 
+  async function hasTabsPermission() {
+    if (!permissions?.contains) return false;
+    try {
+      return Boolean(await permissions.contains({ permissions: ['tabs'] }));
+    } catch {
+      return false;
+    }
+  }
+
+  async function clearTabOverride(tabId) {
+    if (typeof tabId !== 'number') return;
+    perTabBadgeTabIds.delete(tabId);
+    try {
+      await action?.setBadgeText?.({ text: null, tabId });
+    } catch {
+      // Ignore badge errors for closed tabs.
+    }
+  }
+
+  function forgetTabBadge(tabId) {
+    if (typeof tabId === 'number') {
+      perTabBadgeTabIds.delete(tabId);
+    }
+  }
+
+  async function setTabBadge(tabId, count) {
+    if (typeof tabId !== 'number') return;
+    if (isFlashActive()) return;
+    if (count > 0) {
+      perTabBadgeTabIds.add(tabId);
+      try {
+        await action?.setBadgeBackgroundColor?.({ color: '#2563eb', tabId });
+        await action?.setBadgeText?.({ text: String(count), tabId });
+      } catch {
+        // Ignore badge errors for closed tabs.
+      }
+    } else {
+      await clearTabOverride(tabId);
+    }
+  }
+
+  async function clearAllTabOverrides({ extraTabIds = [] } = {}) {
+    const ids = new Set(perTabBadgeTabIds);
+    for (const id of extraTabIds) {
+      if (typeof id === 'number') ids.add(id);
+    }
+    if (tabs?.query && (ids.size > 0 || await hasTabsPermission())) {
+      try {
+        const queried = await tabs.query({});
+        for (const tab of queried ?? []) {
+          if (typeof tab?.id === 'number') ids.add(tab.id);
+        }
+      } catch {
+        // Ignore tab query failures.
+      }
+    }
+    for (const tabId of ids) {
+      await clearTabOverride(tabId);
+    }
+  }
+
   async function flashBadge(ok, durationMs) {
     flashGeneration += 1;
     const myGeneration = flashGeneration;
@@ -140,6 +203,8 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
 
     const text = ok ? '✓' : '!';
     const color = ok ? '#16a34a' : '#d97706';
+
+    await clearAllTabOverrides();
 
     try {
       await action?.setBadgeBackgroundColor?.({ color });
@@ -499,7 +564,12 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
         if (message.enabled === false) {
           cachedHostIndex = null;
           await storage?.session?.remove?.('hostIndex');
-          await action?.setBadgeText?.({ text: '', tabId: message.tabId });
+          await clearAllTabOverrides({
+            extraTabIds: typeof message.tabId === 'number' ? [message.tabId] : [],
+          });
+          if (!isFlashActive()) {
+            await action?.setBadgeText?.({ text: '' });
+          }
           return { ok: true, enabled: false, count: 0 };
         }
         try {
@@ -507,12 +577,12 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
             origin: message.origin ?? null,
             force: Boolean(message.force),
           });
-          if (typeof message.tabId === 'number' && result.enabled) {
-            await action?.setBadgeBackgroundColor?.({ color: '#2563eb', tabId: message.tabId });
-            await action?.setBadgeText?.({
-              text: result.count > 0 ? String(result.count) : '',
-              tabId: message.tabId,
-            });
+          if (typeof message.tabId === 'number') {
+            if (result.enabled) {
+              await setTabBadge(message.tabId, result.count);
+            } else {
+              await clearTabOverride(message.tabId);
+            }
           }
           return { ok: true, ...result };
         } catch (error) {
@@ -541,12 +611,15 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
     refreshHostIndex,
     getLastActionResult,
     clearLastActionResult,
+    setTabBadge,
+    clearTabOverride,
+    forgetTabBadge,
     handleMessage,
     isFlashActive,
   };
 }
 
-function initBackground(chromeApi) {
+export function initBackground(chromeApi, options = {}) {
   let broker = null;
 
   async function updateBadgeForTab(tab) {
@@ -561,13 +634,14 @@ function initBackground(chromeApi) {
     }
 
     if (!hasTabs) {
-      await chromeApi.action.setBadgeText({ text: '', tabId: tab.id }).catch(() => {});
       return;
     }
 
     const origin = siteOrigin(tab.url);
     if (!origin) {
-      await chromeApi.action.setBadgeText({ text: '', tabId: tab.id }).catch(() => {});
+      if (!broker.isFlashActive()) {
+        await broker.clearTabOverride(tab.id);
+      }
       return;
     }
 
@@ -582,27 +656,28 @@ function initBackground(chromeApi) {
 
     const count = await broker.lookupHostCount(origin);
     if (broker.isFlashActive()) return;
-    await chromeApi.action.setBadgeBackgroundColor({ color: '#2563eb', tabId: tab.id }).catch(() => {});
-    await chromeApi.action.setBadgeText({
-      text: count > 0 ? String(count) : '',
-      tabId: tab.id,
-    }).catch(() => {});
+    await broker.setTabBadge(tab.id, count);
   }
 
   async function syncActiveTabBadge() {
     try {
       const hasTabs = await chromeApi.permissions.contains({ permissions: ['tabs'] });
       if (!hasTabs) return;
-      const [tab] = await chromeApi.tabs.query({ active: true, currentWindow: true });
-      if (tab) await updateBadgeForTab(tab);
+      const openTabs = await chromeApi.tabs.query({});
+      for (const tab of openTabs ?? []) {
+        if (broker?.isFlashActive()) return;
+        await updateBadgeForTab(tab);
+      }
     } catch {
-      // Ignore if no active tab or permission not granted.
+      // Ignore if tabs cannot be queried.
     }
   }
 
   broker = createNativeBroker(chromeApi.runtime, chromeApi.storage, chromeApi.action, {
     permissions: chromeApi.permissions,
+    tabs: chromeApi.tabs,
     onFlashEnded: syncActiveTabBadge,
+    ...options,
   });
 
   chromeApi.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -620,13 +695,22 @@ function initBackground(chromeApi) {
   });
 
   chromeApi.tabs?.onActivated?.addListener?.(activeInfo => {
-    void chromeApi.tabs.get(activeInfo.tabId).then(updateBadgeForTab).catch(() => {});
+    void (async () => {
+      const hasTabs = await chromeApi.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false);
+      if (!hasTabs) return;
+      const tab = await chromeApi.tabs.get(activeInfo.tabId);
+      await updateBadgeForTab(tab);
+    })().catch(() => {});
   });
 
   chromeApi.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
     if (changeInfo.url || changeInfo.status === 'complete') {
       void updateBadgeForTab(tab).catch(() => {});
     }
+  });
+
+  chromeApi.tabs?.onRemoved?.addListener?.(tabId => {
+    broker.forgetTabBadge(tabId);
   });
 
   chromeApi.permissions?.onAdded?.addListener?.(() => {
@@ -640,6 +724,7 @@ function initBackground(chromeApi) {
   });
 
   // Task 11: attach createLockController(chromeApi, broker) here for Website Lock & Boss Key.
+  return { broker, updateBadgeForTab, syncActiveTabBadge };
 }
 
 if (
