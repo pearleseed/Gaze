@@ -57,6 +57,139 @@ private final class InMemoryLocalFillVault: LocalFillVault, Sendable {
 	}
 }
 
+private final class InMemoryWebsiteKeychainClient: WebsiteKeychainClient, Sendable {
+	struct Item: Sendable {
+		var account: String
+		var generic: Data?
+		var data: Data
+	}
+
+	private struct State: Sendable {
+		var items: [String: [Item]] = [:] // keyed by service
+		var forcedWriteStatus: [String: OSStatus] = [:] // service -> status
+		var onRead: (@Sendable (String, String) -> Void)?
+	}
+
+	private let state = Mutex(State())
+
+	func setForcedWriteStatus(_ status: OSStatus?, forService service: String) {
+		state.withLock { $0.forcedWriteStatus[service] = status }
+	}
+
+	func setOnRead(_ hook: (@Sendable (String, String) -> Void)?) {
+		state.withLock { $0.onRead = hook }
+	}
+
+	func seedItem(service: String, account: String, generic: Data?, data: Data) {
+		state.withLock {
+			$0.items[service, default: []].append(Item(account: account, generic: generic, data: data))
+		}
+	}
+
+	func items(forService service: String) -> [Item] {
+		state.withLock { $0.items[service] ?? [] }
+	}
+
+	func add(service: String, account: String, generic: Data?, data: Data) -> OSStatus {
+		state.withLock { state in
+			if let forced = state.forcedWriteStatus[service] { return forced }
+			let existing = state.items[service] ?? []
+			if existing.contains(where: { $0.account == account }) {
+				return errSecDuplicateItem
+			}
+			state.items[service, default: []].append(Item(account: account, generic: generic, data: data))
+			return errSecSuccess
+		}
+	}
+
+	func update(
+		service: String,
+		account: String,
+		generic: Data?,
+		newAccount: String?,
+		newGeneric: Data?,
+		newData: Data?
+	) -> OSStatus {
+		state.withLock { state in
+			if let forced = state.forcedWriteStatus[service] { return forced }
+			var list = state.items[service] ?? []
+			guard let index = list.firstIndex(where: { $0.account == account && (generic == nil || $0.generic == generic) }) else {
+				return errSecItemNotFound
+			}
+			let targetAccount = newAccount ?? list[index].account
+			if targetAccount != account, list.contains(where: { $0.account == targetAccount }) {
+				return errSecDuplicateItem
+			}
+			list[index].account = targetAccount
+			if let newGeneric { list[index].generic = newGeneric }
+			if let newData { list[index].data = newData }
+			state.items[service] = list
+			return errSecSuccess
+		}
+	}
+
+	func delete(service: String, account: String?, generic: Data?) -> OSStatus {
+		state.withLock { state in
+			if let forced = state.forcedWriteStatus[service] { return forced }
+			let list = state.items[service] ?? []
+			let remaining = list.filter { item in
+				let matchesAccount = account == nil || item.account == account
+				let matchesGeneric = generic == nil || item.generic == generic
+				return !(matchesAccount && matchesGeneric)
+			}
+			if remaining.count == list.count { return errSecItemNotFound }
+			state.items[service] = remaining
+			return errSecSuccess
+		}
+	}
+
+	func readData(service: String, account: String, generic: Data?) throws -> Data? {
+		let hook = state.withLock { $0.onRead }
+		hook?(service, account)
+		return state.withLock { state in
+			state.items[service]?.first(where: {
+				$0.account == account && (generic == nil || $0.generic == generic)
+			})?.data
+		}
+	}
+
+	func itemExists(service: String, account: String, generic: Data?) throws -> Bool {
+		state.withLock { state in
+			state.items[service]?.contains(where: {
+				$0.account == account && (generic == nil || $0.generic == generic)
+			}) ?? false
+		}
+	}
+
+	func allGenericMetadata(service: String) throws -> [Data] {
+		state.withLock { state in
+			(state.items[service] ?? []).compactMap(\.generic)
+		}
+	}
+
+	func faceValues(service: String) throws -> [Data] {
+		state.withLock { state in
+			(state.items[service] ?? []).map(\.data)
+		}
+	}
+
+	func readFace(service: String, account: String) throws -> Data? {
+		state.withLock { state in
+			state.items[service]?.first(where: { $0.account == account })?.data
+		}
+	}
+
+	func addFace(_ data: Data, service: String, account: String) throws {
+		let status = add(service: service, account: account, generic: nil, data: data)
+		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
+	}
+
+	func deleteFace(service: String, account: String) throws {
+		let status = delete(service: service, account: account, generic: nil)
+		guard status == errSecSuccess || status == errSecItemNotFound else { throw PasskeyError.keychain(status) }
+	}
+}
+
 private func makeFixtureProfile(
 	id: UUID = UUID(),
 	faceID: UUID = UUID(),
@@ -445,5 +578,118 @@ struct WebsitePasswordTests {
 		#expect(renamed.hasTOTP == true)
 		#expect(try store.credential(afterVerifying: renamed, host: "auth.example.com").password == "pw2")
 		#expect(try store.totpCode(afterVerifying: renamed, host: "auth.example.com", at: checkDate)?.code == "287082")
+	}
+
+	@Test func keychainSaveRollsBackPasswordDataMetadataAndStorageKeyWhenTOTPSyncFails() throws {
+		let keychain = InMemoryWebsiteKeychainClient()
+		let profile = try makeFixtureProfile()
+		let store = WebsitePasswordStore(keychainClient: keychain) { _ in profile }
+		let totpService = "com.pearleseed.Gaze.WebsitePasswords.totp"
+		let rfcBase32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+		let checkDate = Date(timeIntervalSince1970: 59)
+
+		// 1. Existing entry without TOTP updated with BOTH new password + new host + .set(TOTP); force TOTP failure.
+		try store.save(website: "login.example.com", username: "alice", password: "old-password", face: profile.face, replacing: nil)
+		let original = try #require(try store.list().first?.account)
+
+		keychain.setForcedWriteStatus(errSecIO, forService: totpService)
+		#expect(throws: PasskeyError.self) {
+			try store.save(
+				website: "auth.example.com",
+				username: "alice-new",
+				password: "new-password",
+				totp: .set(rfcBase32),
+				face: profile.face,
+				replacing: original
+			)
+		}
+		keychain.setForcedWriteStatus(nil, forService: totpService)
+
+		// Original account metadata, storageKey, and old password bytes must all be restored.
+		let restored = try #require(try store.list().first?.account)
+		#expect(restored == original)
+		#expect(restored.hasTOTP == false)
+		let cred = try store.credential(afterVerifying: original, host: "login.example.com")
+		#expect(cred.password == "old-password")
+		#expect(keychain.items(forService: totpService).isEmpty)
+
+		// 2. Entry WITH TOTP updated with BOTH new password + .keep (changed revision/host); force TOTP failure.
+		try store.save(website: "login.example.com", username: "alice", password: "", totp: .set(rfcBase32), face: profile.face, replacing: original)
+		let withTOTP = try #require(try store.list().first?.account)
+		#expect(withTOTP.hasTOTP == true)
+
+		keychain.setForcedWriteStatus(errSecIO, forService: totpService)
+		#expect(throws: PasskeyError.self) {
+			try store.save(
+				website: "vault.example.com",
+				username: "alice-v2",
+				password: "pw-v2",
+				totp: .keep,
+				face: profile.face,
+				replacing: withTOTP
+			)
+		}
+		keychain.setForcedWriteStatus(nil, forService: totpService)
+
+		#expect(try store.list().first?.account == withTOTP)
+		#expect(try store.credential(afterVerifying: withTOTP, host: "login.example.com").password == "old-password")
+		#expect(try store.totpCode(afterVerifying: withTOTP, host: "login.example.com", at: checkDate)?.code == "287082")
+	}
+
+	@Test func keychainTOTPCodeVerifiesPasswordServiceBeforeAndAfterReadingTOTP() throws {
+		let keychain = InMemoryWebsiteKeychainClient()
+		let profile = try makeFixtureProfile()
+		let store = WebsitePasswordStore(keychainClient: keychain) { _ in profile }
+		let passwordService = "com.pearleseed.Gaze.WebsitePasswords.account"
+		let totpService = "com.pearleseed.Gaze.WebsitePasswords.totp"
+		let checkDate = Date(timeIntervalSince1970: 59)
+
+		// 1. Account with hasTOTP == false returns nil when active, but fails closed if stale/deleted/modified in passwordService.
+		try store.save(website: "login.example.com", username: "alice", password: "pw1", face: profile.face, replacing: nil)
+		let noTOTPAccount = try #require(try store.list().first?.account)
+		#expect(noTOTPAccount.hasTOTP == false)
+		#expect(try store.totpCode(afterVerifying: noTOTPAccount, host: "login.example.com", at: checkDate) == nil)
+
+		// Updating password rotates revision; old noTOTPAccount must fail closed with .changed instead of returning nil.
+		try store.save(website: "login.example.com", username: "alice", password: "pw2", face: profile.face, replacing: noTOTPAccount)
+		let updatedNoTOTP = try #require(try store.list().first?.account)
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: noTOTPAccount, host: "login.example.com", at: checkDate)
+		}
+		try store.remove(updatedNoTOTP)
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: updatedNoTOTP, host: "login.example.com", at: checkDate)
+		}
+
+		// 2. Account with hasTOTP == true detects mid-flight passwordService deletion/mutation during TOTP read.
+		try store.save(website: "login.example.com", username: "alice", password: "pw3", totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: profile.face, replacing: nil)
+		let activeWithTOTP = try #require(try store.list().first?.account)
+		#expect(try store.totpCode(afterVerifying: activeWithTOTP, host: "login.example.com", at: checkDate)?.code == "287082")
+
+		keychain.setOnRead { service, account in
+			if service == totpService {
+				_ = keychain.delete(service: passwordService, account: account, generic: nil)
+			}
+		}
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try store.totpCode(afterVerifying: activeWithTOTP, host: "login.example.com", at: checkDate)
+		}
+		keychain.setOnRead(nil)
+
+		// 3. Pre-v0.21 Keychain passwordService item (no hasTOTP key in kSecAttrGeneric) works end-to-end.
+		let legacyID = UUID()
+		let legacyRevision = UUID()
+		let legacyJSON = """
+		{"faceID":"\(profile.face.id.uuidString)","host":"legacy.example.com","id":"\(legacyID.uuidString)","profileID":"\(profile.id.uuidString)","revision":"\(legacyRevision.uuidString)","username":"legacy"}
+		"""
+		let legacyAccount = try JSONDecoder().decode(WebsitePasswordAccount.self, from: Data(legacyJSON.utf8))
+		keychain.seedItem(service: passwordService, account: legacyAccount.storageKey, generic: Data(legacyJSON.utf8), data: Data("legacy-pw".utf8))
+		#expect(try store.credential(afterVerifying: legacyAccount, host: "legacy.example.com").password == "legacy-pw")
+		#expect(try store.totpCode(afterVerifying: legacyAccount, host: "legacy.example.com", at: checkDate) == nil)
+		try store.save(website: "legacy.example.com", username: "legacy", password: "", totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: profile.face, replacing: legacyAccount)
+		let upgradedLegacy = try #require(try store.candidates(matchingHost: "legacy.example.com", includeRelated: false).first?.account)
+		#expect(upgradedLegacy.hasTOTP == true)
+		#expect(try store.credential(afterVerifying: upgradedLegacy, host: "legacy.example.com").password == "legacy-pw")
+		#expect(try store.totpCode(afterVerifying: upgradedLegacy, host: "legacy.example.com", at: checkDate)?.code == "287082")
 	}
 }

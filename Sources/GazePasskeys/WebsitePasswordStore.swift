@@ -126,6 +126,115 @@ package enum WebsitePasswordError: LocalizedError {
 	}
 }
 
+protocol WebsiteKeychainClient: Sendable {
+	func add(service: String, account: String, generic: Data?, data: Data) -> OSStatus
+	func update(
+		service: String,
+		account: String,
+		generic: Data?,
+		newAccount: String?,
+		newGeneric: Data?,
+		newData: Data?
+	) -> OSStatus
+	func delete(service: String, account: String?, generic: Data?) -> OSStatus
+	func readData(service: String, account: String, generic: Data?) throws -> Data?
+	func itemExists(service: String, account: String, generic: Data?) throws -> Bool
+	func allGenericMetadata(service: String) throws -> [Data]
+	func faceValues(service: String) throws -> [Data]
+	func readFace(service: String, account: String) throws -> Data?
+	func addFace(_ data: Data, service: String, account: String) throws
+	func deleteFace(service: String, account: String) throws
+}
+
+private struct LiveWebsiteKeychainClient: WebsiteKeychainClient {
+	let store: PasskeyStore
+
+	func add(service: String, account: String, generic: Data?, data: Data) -> OSStatus {
+		var query = store.query(service: service, account: account)
+		query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+		if let generic { query[kSecAttrGeneric] = generic }
+		query[kSecValueData] = data
+		return SecItemAdd(query as CFDictionary, nil)
+	}
+
+	func update(
+		service: String,
+		account: String,
+		generic: Data?,
+		newAccount: String?,
+		newGeneric: Data?,
+		newData: Data?
+	) -> OSStatus {
+		var lookup = store.query(service: service, account: account)
+		if let generic { lookup[kSecAttrGeneric] = generic }
+		var changes: [CFString: Any] = [:]
+		if let newAccount { changes[kSecAttrAccount] = newAccount }
+		if let newGeneric { changes[kSecAttrGeneric] = newGeneric }
+		if let newData { changes[kSecValueData] = newData }
+		return SecItemUpdate(lookup as CFDictionary, changes as CFDictionary)
+	}
+
+	func delete(service: String, account: String?, generic: Data?) -> OSStatus {
+		var query = store.query(service: service, account: account)
+		if let generic { query[kSecAttrGeneric] = generic }
+		return SecItemDelete(query as CFDictionary)
+	}
+
+	func readData(service: String, account: String, generic: Data?) throws -> Data? {
+		var query = store.query(service: service, account: account)
+		if let generic { query[kSecAttrGeneric] = generic }
+		query[kSecReturnData] = true
+		var result: CFTypeRef?
+		let status = SecItemCopyMatching(query as CFDictionary, &result)
+		if status == errSecItemNotFound { return nil }
+		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
+		guard let bytes = result as? Data else { throw WebsitePasswordError.changed }
+		return bytes
+	}
+
+	func itemExists(service: String, account: String, generic: Data?) throws -> Bool {
+		var query = store.query(service: service, account: account)
+		if let generic { query[kSecAttrGeneric] = generic }
+		query[kSecReturnAttributes] = true
+		var result: CFTypeRef?
+		let status = SecItemCopyMatching(query as CFDictionary, &result)
+		if status == errSecItemNotFound { return false }
+		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
+		return true
+	}
+
+	func allGenericMetadata(service: String) throws -> [Data] {
+		var query = store.query(service: service)
+		query[kSecReturnAttributes] = true
+		query[kSecMatchLimit] = kSecMatchLimitAll
+		var result: CFTypeRef?
+		let status = SecItemCopyMatching(query as CFDictionary, &result)
+		if status == errSecItemNotFound { return [] }
+		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
+		guard let entries = result as? [[String: Any]] else { throw WebsitePasswordError.changed }
+		return try entries.map { entry in
+			guard let data = entry[kSecAttrGeneric as String] as? Data else { throw WebsitePasswordError.changed }
+			return data
+		}
+	}
+
+	func faceValues(service: String) throws -> [Data] {
+		try store.values(service: service)
+	}
+
+	func readFace(service: String, account: String) throws -> Data? {
+		try store.read(service: service, account: account)
+	}
+
+	func addFace(_ data: Data, service: String, account: String) throws {
+		try store.add(data, service: service, account: account)
+	}
+
+	func deleteFace(service: String, account: String) throws {
+		try store.delete(service: service, account: account)
+	}
+}
+
 package struct WebsitePasswordStore: Sendable {
 	package struct Listing: Identifiable, Sendable {
 		package var id: UUID { account.id }
@@ -142,17 +251,30 @@ package struct WebsitePasswordStore: Sendable {
 	private static let passwordService = "com.pearleseed.Gaze.WebsitePasswords.account"
 	private static let totpService = "com.pearleseed.Gaze.WebsitePasswords.totp"
 	private static let faceService = "com.pearleseed.Gaze.WebsitePasswords.face"
-	private let keychain: PasskeyStore?
+	private let keychain: (any WebsiteKeychainClient)?
 	private let local: LocalFillStorage
+	private let makeProfile: @Sendable (FaceEnrollment) throws -> PasskeyProfile
 
 	package init(keychain: PasskeyStore?) {
-		self.keychain = keychain
+		self.keychain = keychain.map { LiveWebsiteKeychainClient(store: $0) }
 		self.local = LocalFillStorage(scope: .website)
+		self.makeProfile = { try PasskeyProfile(enrollment: $0) }
+	}
+
+	init(
+		keychainClient: (any WebsiteKeychainClient)?,
+		local: LocalFillStorage = LocalFillStorage(scope: .website),
+		makeProfile: @escaping @Sendable (FaceEnrollment) throws -> PasskeyProfile = { try PasskeyProfile(enrollment: $0) }
+	) {
+		self.keychain = keychainClient
+		self.local = local
+		self.makeProfile = makeProfile
 	}
 
 	init(keychain: PasskeyStore?, local: LocalFillStorage) {
-		self.keychain = keychain
+		self.keychain = keychain.map { LiveWebsiteKeychainClient(store: $0) }
 		self.local = local
+		self.makeProfile = { try PasskeyProfile(enrollment: $0) }
 	}
 
 	package var supportsSystemAutoFill: Bool { keychain != nil }
@@ -160,11 +282,11 @@ package struct WebsitePasswordStore: Sendable {
 	package func list() throws -> [Listing] {
 		guard let keychain else { return try local.list() }
 		var profiles: [UUID: UUID] = [:]
-		for value in try keychain.values(service: Self.faceService) {
+		for value in try keychain.faceValues(service: Self.faceService) {
 			let profile = try JSONDecoder().decode(PasskeyProfile.self, from: value)
 			profiles[profile.face.id] = profile.id
 		}
-		return try accounts().map { account in
+		return try accounts(keychain: keychain).map { account in
 			Listing(account: account, canFill: profiles[account.faceID] == account.profileID)
 		}
 	}
@@ -191,7 +313,7 @@ package struct WebsitePasswordStore: Sendable {
 		case .set(let rawSecret): try TOTPConfiguration.parse(rawSecret)
 		}
 		guard face.isEnabled else { throw WebsitePasswordError.faceUnavailable }
-		let profile = try profile(for: face.id) ?? enroll(face)
+		let profile = try profile(for: face.id, keychain: keychain) ?? enroll(face, keychain: keychain)
 		let hasTOTP: Bool = switch totp {
 		case .keep: previous?.hasTOTP ?? false
 		case .clear: false
@@ -207,14 +329,32 @@ package struct WebsitePasswordStore: Sendable {
 			hasTOTP: hasTOTP
 		)
 		let metadata = try updated.metadata()
-		var lookup = keychain.query(service: Self.passwordService, account: previous?.storageKey ?? updated.storageKey)
 		if let previous {
 			let previousMetadata = try previous.metadata()
-			lookup[kSecAttrGeneric] = previousMetadata
-			var changes: [CFString: Any] = [kSecAttrGeneric: metadata]
-			if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
-			if let password, !password.isEmpty { changes[kSecValueData] = Data(password.utf8) }
-			try checkWriteStatus(SecItemUpdate(lookup as CFDictionary, changes as CFDictionary))
+			let newPasswordData: Data?
+			let previousPasswordData: Data?
+			if let password, !password.isEmpty {
+				guard let existingData = try keychain.readData(
+					service: Self.passwordService,
+					account: previous.storageKey,
+					generic: previousMetadata
+				) else {
+					throw WebsitePasswordError.changed
+				}
+				previousPasswordData = existingData
+				newPasswordData = Data(password.utf8)
+			} else {
+				previousPasswordData = nil
+				newPasswordData = nil
+			}
+			try checkWriteStatus(keychain.update(
+				service: Self.passwordService,
+				account: previous.storageKey,
+				generic: previousMetadata,
+				newAccount: previous.storageKey != updated.storageKey ? updated.storageKey : nil,
+				newGeneric: metadata,
+				newData: newPasswordData
+			))
 			do {
 				try syncKeychainTOTP(
 					totp,
@@ -226,28 +366,29 @@ package struct WebsitePasswordStore: Sendable {
 					metadata: metadata
 				)
 			} catch {
-				if password?.isEmpty != false {
-					var revertLookup = keychain.query(service: Self.passwordService, account: updated.storageKey)
-					revertLookup[kSecAttrGeneric] = metadata
-					var revertChanges: [CFString: Any] = [kSecAttrGeneric: previousMetadata]
-					if previous.storageKey != updated.storageKey { revertChanges[kSecAttrAccount] = previous.storageKey }
-					_ = SecItemUpdate(revertLookup as CFDictionary, revertChanges as CFDictionary)
-				}
+				_ = keychain.update(
+					service: Self.passwordService,
+					account: updated.storageKey,
+					generic: metadata,
+					newAccount: previous.storageKey != updated.storageKey ? previous.storageKey : nil,
+					newGeneric: previousMetadata,
+					newData: previousPasswordData
+				)
 				throw error
 			}
 		} else {
 			guard let password, !password.isEmpty else { throw WebsitePasswordError.missingPassword }
-			lookup[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-			lookup[kSecAttrGeneric] = metadata
-			lookup[kSecValueData] = Data(password.utf8)
-			try checkWriteStatus(SecItemAdd(lookup as CFDictionary, nil))
+			try checkWriteStatus(keychain.add(
+				service: Self.passwordService,
+				account: updated.storageKey,
+				generic: metadata,
+				data: Data(password.utf8)
+			))
 			if let parsedTOTP {
 				do {
 					try addKeychainTOTP(parsedTOTP, keychain: keychain, account: updated, metadata: metadata)
 				} catch {
-					var rollback = keychain.query(service: Self.passwordService, account: updated.storageKey)
-					rollback[kSecAttrGeneric] = metadata
-					_ = SecItemDelete(rollback as CFDictionary)
+					_ = keychain.delete(service: Self.passwordService, account: updated.storageKey, generic: metadata)
 					throw error
 				}
 			}
@@ -256,39 +397,46 @@ package struct WebsitePasswordStore: Sendable {
 
 	private func addKeychainTOTP(
 		_ configuration: TOTPConfiguration,
-		keychain: PasskeyStore,
+		keychain: any WebsiteKeychainClient,
 		account: WebsitePasswordAccount,
 		metadata: Data
 	) throws {
-		var query = keychain.query(service: Self.totpService, account: account.storageKey)
-		query[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
-		query[kSecAttrGeneric] = metadata
-		query[kSecValueData] = try JSONEncoder().encode(configuration)
-		try checkWriteStatus(SecItemAdd(query as CFDictionary, nil))
+		try checkWriteStatus(keychain.add(
+			service: Self.totpService,
+			account: account.storageKey,
+			generic: metadata,
+			data: try JSONEncoder().encode(configuration)
+		))
 	}
 
 	private func syncKeychainTOTP(
 		_ update: TOTPUpdate,
 		parsed: TOTPConfiguration?,
-		keychain: PasskeyStore,
+		keychain: any WebsiteKeychainClient,
 		previous: WebsitePasswordAccount,
 		previousMetadata: Data,
 		updated: WebsitePasswordAccount,
 		metadata: Data
 	) throws {
+		let movedAccount = previous.storageKey != updated.storageKey ? updated.storageKey : nil
 		switch update {
 		case .keep:
 			guard previous.hasTOTP else { return }
-			var query = keychain.query(service: Self.totpService, account: previous.storageKey)
-			query[kSecAttrGeneric] = previousMetadata
-			var changes: [CFString: Any] = [kSecAttrGeneric: metadata]
-			if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
-			try checkWriteStatus(SecItemUpdate(query as CFDictionary, changes as CFDictionary))
+			try checkWriteStatus(keychain.update(
+				service: Self.totpService,
+				account: previous.storageKey,
+				generic: previousMetadata,
+				newAccount: movedAccount,
+				newGeneric: metadata,
+				newData: nil
+			))
 		case .clear:
 			guard previous.hasTOTP else { return }
-			var query = keychain.query(service: Self.totpService, account: previous.storageKey)
-			query[kSecAttrGeneric] = previousMetadata
-			let status = SecItemDelete(query as CFDictionary)
+			let status = keychain.delete(
+				service: Self.totpService,
+				account: previous.storageKey,
+				generic: previousMetadata
+			)
 			guard status == errSecSuccess || status == errSecItemNotFound else {
 				throw PasskeyError.keychain(status)
 			}
@@ -296,11 +444,14 @@ package struct WebsitePasswordStore: Sendable {
 			guard let parsed else { return }
 			let encoded = try JSONEncoder().encode(parsed)
 			if previous.hasTOTP {
-				var query = keychain.query(service: Self.totpService, account: previous.storageKey)
-				query[kSecAttrGeneric] = previousMetadata
-				var changes: [CFString: Any] = [kSecAttrGeneric: metadata, kSecValueData: encoded]
-				if previous.storageKey != updated.storageKey { changes[kSecAttrAccount] = updated.storageKey }
-				let status = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+				let status = keychain.update(
+					service: Self.totpService,
+					account: previous.storageKey,
+					generic: previousMetadata,
+					newAccount: movedAccount,
+					newGeneric: metadata,
+					newData: encoded
+				)
 				if status == errSecItemNotFound {
 					try addKeychainTOTP(parsed, keychain: keychain, account: updated, metadata: metadata)
 				} else {
@@ -315,13 +466,17 @@ package struct WebsitePasswordStore: Sendable {
 	package func remove(_ account: WebsitePasswordAccount) throws {
 		guard let keychain else { return try local.remove(account) }
 		let metadata = try account.metadata()
-		var query = keychain.query(service: Self.passwordService, account: account.storageKey)
-		query[kSecAttrGeneric] = metadata
-		try checkWriteStatus(SecItemDelete(query as CFDictionary))
+		try checkWriteStatus(keychain.delete(
+			service: Self.passwordService,
+			account: account.storageKey,
+			generic: metadata
+		))
 		if account.hasTOTP {
-			var totpQuery = keychain.query(service: Self.totpService, account: account.storageKey)
-			totpQuery[kSecAttrGeneric] = metadata
-			let status = SecItemDelete(totpQuery as CFDictionary)
+			let status = keychain.delete(
+				service: Self.totpService,
+				account: account.storageKey,
+				generic: metadata
+			)
 			guard status == errSecSuccess || status == errSecItemNotFound else {
 				throw PasskeyError.keychain(status)
 			}
@@ -337,9 +492,9 @@ package struct WebsitePasswordStore: Sendable {
 	package func revokeFaces(_ ids: Set<UUID>?) throws {
 		guard let keychain else { return try local.revokeFaces(ids) }
 		if let ids {
-			for id in ids { try keychain.delete(service: Self.faceService, account: id.uuidString) }
+			for id in ids { try keychain.deleteFace(service: Self.faceService, account: id.uuidString) }
 		} else {
-			let status = SecItemDelete(keychain.query(service: Self.faceService) as CFDictionary)
+			let status = keychain.delete(service: Self.faceService, account: nil, generic: nil)
 			guard status == errSecItemNotFound || status == errSecSuccess else { throw PasskeyError.keychain(status) }
 		}
 	}
@@ -372,11 +527,11 @@ package struct WebsitePasswordStore: Sendable {
 	}
 
 	package func candidates(matchingHost host: String, includeRelated: Bool = true) throws -> [Match] {
-		guard keychain != nil else {
+		guard let keychain else {
 			return try local.candidates(matchingHost: host, includeRelated: includeRelated)
 		}
 		// Restrict metadata to matching hosts before touching matching face profiles.
-		let ranked = Self.rankMatches(try accounts(), forHost: host, includeRelated: includeRelated)
+		let ranked = Self.rankMatches(try accounts(keychain: keychain), forHost: host, includeRelated: includeRelated)
 		var profilesByFaceID: [UUID: PasskeyProfile?] = [:]
 		return try ranked.filter { match in
 			let account = match.account
@@ -384,7 +539,7 @@ package struct WebsitePasswordStore: Sendable {
 			if let cached = profilesByFaceID[account.faceID] {
 				profile = cached
 			} else {
-				profile = try self.profile(for: account.faceID)
+				profile = try self.profile(for: account.faceID, keychain: keychain)
 				profilesByFaceID[account.faceID] = profile
 			}
 			guard let profile else { return false }
@@ -393,8 +548,8 @@ package struct WebsitePasswordStore: Sendable {
 	}
 
 	package func verifiedProfile(for account: WebsitePasswordAccount, host: String) throws -> PasskeyProfile {
-		guard keychain != nil else { return try local.profile(for: account, target: host) }
-		guard account.host == host, let profile = try profile(for: account.faceID),
+		guard let keychain else { return try local.profile(for: account, target: host) }
+		guard account.host == host, let profile = try profile(for: account.faceID, keychain: keychain),
 			account.matches(host: host, profileID: profile.id) else { throw WebsitePasswordError.changed }
 		return profile
 	}
@@ -406,8 +561,11 @@ package struct WebsitePasswordStore: Sendable {
 			return ASPasswordCredential(user: account.username, password: try local.password(afterVerifying: account, target: host))
 		}
 		_ = try verifiedProfile(for: account, host: host)
-		let bytes = try readKeychainData(service: Self.passwordService, for: account, keychain: keychain)
-		guard let password = String(data: bytes, encoding: .utf8),
+		guard let bytes = try keychain.readData(
+			service: Self.passwordService,
+			account: account.storageKey,
+			generic: try account.metadata()
+		), let password = String(data: bytes, encoding: .utf8),
 			!password.isEmpty else { throw WebsitePasswordError.changed }
 		_ = try verifiedProfile(for: account, host: host)
 		return ASPasswordCredential(user: account.username, password: password)
@@ -421,61 +579,54 @@ package struct WebsitePasswordStore: Sendable {
 		guard let keychain else {
 			return try local.totp(afterVerifying: account, target: host, at: date)
 		}
-		_ = try verifiedProfile(for: account, host: host)
+		try verifyKeychainAccount(account, host: host, keychain: keychain)
 		guard account.hasTOTP else { return nil }
-		let bytes = try readKeychainData(service: Self.totpService, for: account, keychain: keychain)
+		guard let bytes = try keychain.readData(
+			service: Self.totpService,
+			account: account.storageKey,
+			generic: try account.metadata()
+		) else {
+			throw WebsitePasswordError.changed
+		}
 		let configuration = try JSONDecoder().decode(TOTPConfiguration.self, from: bytes)
-		_ = try verifiedProfile(for: account, host: host)
+		try verifyKeychainAccount(account, host: host, keychain: keychain)
 		return configuration.code(at: date)
 	}
 
-	private func readKeychainData(service: String, for account: WebsitePasswordAccount, keychain: PasskeyStore) throws -> Data {
-		var query = keychain.query(service: service, account: account.storageKey)
-		query[kSecAttrGeneric] = try account.metadata()
-		query[kSecReturnData] = true
-		var result: CFTypeRef?
-		let status = SecItemCopyMatching(query as CFDictionary, &result)
-		if status == errSecItemNotFound { throw WebsitePasswordError.changed }
-		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
-		guard let bytes = result as? Data else { throw WebsitePasswordError.changed }
-		return bytes
+	private func verifyKeychainAccount(_ account: WebsitePasswordAccount, host: String, keychain: any WebsiteKeychainClient) throws {
+		_ = try verifiedProfile(for: account, host: host)
+		guard try keychain.itemExists(
+			service: Self.passwordService,
+			account: account.storageKey,
+			generic: try account.metadata()
+		) else {
+			throw WebsitePasswordError.changed
+		}
 	}
 
-	private func accounts() throws -> [WebsitePasswordAccount] {
-		guard let keychain else { throw PasskeyError.unavailable }
-		var query = keychain.query(service: Self.passwordService)
-		query[kSecReturnAttributes] = true
-		query[kSecMatchLimit] = kSecMatchLimitAll
-		var result: CFTypeRef?
-		let status = SecItemCopyMatching(query as CFDictionary, &result)
-		if status == errSecItemNotFound { return [] }
-		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
-		guard let entries = result as? [[String: Any]] else { throw WebsitePasswordError.changed }
-		return try entries.map { entry in
-			guard let data = entry[kSecAttrGeneric as String] as? Data else { throw WebsitePasswordError.changed }
-			return try JSONDecoder().decode(WebsitePasswordAccount.self, from: data)
+	private func accounts(keychain: any WebsiteKeychainClient) throws -> [WebsitePasswordAccount] {
+		try keychain.allGenericMetadata(service: Self.passwordService).map { data in
+			try JSONDecoder().decode(WebsitePasswordAccount.self, from: data)
 		}.sorted { ($0.host, $0.username, $0.id.uuidString) < ($1.host, $1.username, $1.id.uuidString) }
 	}
 
-	private func profile(for faceID: UUID) throws -> PasskeyProfile? {
-		guard let keychain else { throw PasskeyError.unavailable }
-		return try keychain.read(service: Self.faceService, account: faceID.uuidString).map {
+	private func profile(for faceID: UUID, keychain: any WebsiteKeychainClient) throws -> PasskeyProfile? {
+		try keychain.readFace(service: Self.faceService, account: faceID.uuidString).map {
 			let profile = try JSONDecoder().decode(PasskeyProfile.self, from: $0)
 			guard profile.face.id == faceID else { throw WebsitePasswordError.changed }
 			return profile
 		}
 	}
 
-	private func enroll(_ face: FaceEnrollment) throws -> PasskeyProfile {
-		guard let keychain else { throw PasskeyError.unavailable }
+	private func enroll(_ face: FaceEnrollment, keychain: any WebsiteKeychainClient) throws -> PasskeyProfile {
 		let profile: PasskeyProfile
-		do { profile = try PasskeyProfile(enrollment: face) }
+		do { profile = try makeProfile(face) }
 		catch { throw WebsitePasswordError.faceUnavailable }
 		do {
-			try keychain.add(JSONEncoder().encode(profile), service: Self.faceService, account: face.id.uuidString)
+			try keychain.addFace(JSONEncoder().encode(profile), service: Self.faceService, account: face.id.uuidString)
 			return profile
 		} catch PasskeyError.keychain(errSecDuplicateItem) {
-			guard let current = try self.profile(for: face.id) else { throw WebsitePasswordError.changed }
+			guard let current = try self.profile(for: face.id, keychain: keychain) else { throw WebsitePasswordError.changed }
 			return current
 		}
 	}
