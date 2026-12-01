@@ -13,8 +13,14 @@ export function fillLogin(expectedOrigin, credential = null, page = globalThis.d
   const password = passwordFields[0];
   if (password.value || password.autocomplete.split(/\s+/).includes('new-password')) return false;
   const form = password.form;
-  // GET or cross-origin actions can expose passwords through URLs or another origin.
-  if (!form || form.method.toLowerCase() !== 'post' || new URL(form.action, page.baseURI).origin !== expectedOrigin) return false;
+  // GET, malformed, DOM-clobbered, or cross-origin actions can expose passwords through URLs or another origin.
+  if (
+    !form ||
+    typeof form.method !== 'string' ||
+    form.method.trim().toLowerCase() !== 'post' ||
+    typeof form.action !== 'string' ||
+    new URL(form.action, page.baseURI).origin !== expectedOrigin
+  ) return false;
   // Submit buttons can override the form, including controls associated from outside it.
   const overrides = page.querySelectorAll(':is(button, input):is([formaction], [formmethod])');
   for (const control of overrides) {
@@ -85,12 +91,28 @@ export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
   }
   function isFormSafe(form) {
     if (!form) return true;
+    if (form.method !== undefined && typeof form.method !== 'string') return false;
+    if (form.action !== undefined && form.action !== null && typeof form.action !== 'string') return false;
     const hasMethodAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('method');
-    const methodAttr = hasMethodAttr ? (form.getAttribute?.('method') ?? form.method) : null;
-    const isGetForm = hasMethodAttr
-      ? String(methodAttr || '').toLowerCase() === 'get'
-      : (String(form.method || '').toLowerCase() === 'get' && (typeof form.hasAttribute !== 'function' || form.hasAttribute('action')));
-    if (isGetForm) return false;
+    const hasActionAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('action');
+    if (hasMethodAttr) {
+      const methodAttr = typeof form.getAttribute === 'function' ? form.getAttribute('method') : form.method;
+      if (typeof methodAttr !== 'string' || methodAttr.trim().toLowerCase() !== 'post') return false;
+      if (typeof form.method === 'string' && form.method.trim().toLowerCase() !== 'post') return false;
+    } else if (typeof form.hasAttribute === 'function') {
+      if (hasActionAttr) return false;
+    } else if (typeof form.method !== 'string' || form.method.trim().toLowerCase() !== 'post') {
+      return false;
+    }
+    if (hasActionAttr) {
+      const rawAction = typeof form.getAttribute === 'function' ? form.getAttribute('action') : form.action;
+      if (typeof rawAction !== 'string') return false;
+      try {
+        if (new URL(rawAction, page.baseURI).origin !== expectedOrigin) return false;
+      } catch {
+        return false;
+      }
+    }
     if (form.action) {
       try {
         if (new URL(form.action, page.baseURI).origin !== expectedOrigin) return false;
@@ -101,10 +123,22 @@ export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
     const overrides = [...(page.querySelectorAll?.(':is(button, input):is([formaction], [formmethod])') ?? [])];
     for (const control of overrides) {
       if (control.form !== form || (control.type !== 'submit' && control.type !== 'image')) continue;
-      if (control.hasAttribute?.('formmethod') && String(control.formMethod || '').toLowerCase() !== 'post') return false;
-      if (control.hasAttribute?.('formaction')) {
+      const hasFormMethod = Boolean(control.hasAttribute?.('formmethod'));
+      const hasFormAction = Boolean(control.hasAttribute?.('formaction'));
+      if (hasFormMethod) {
+        const formMethodAttr = typeof control.getAttribute === 'function' ? control.getAttribute('formmethod') : control.formMethod;
+        if (typeof formMethodAttr !== 'string' || formMethodAttr.trim().toLowerCase() !== 'post') return false;
+        if (control.formMethod !== undefined && (typeof control.formMethod !== 'string' || control.formMethod.trim().toLowerCase() !== 'post')) {
+          return false;
+        }
+      }
+      if (hasFormAction) {
+        if (!hasMethodAttr && !hasFormMethod) return false;
+        const rawFormAction = typeof control.getAttribute === 'function' ? control.getAttribute('formaction') : control.formAction;
+        if (typeof rawFormAction !== 'string') return false;
+        if (control.formAction !== undefined && typeof control.formAction !== 'string') return false;
         try {
-          if (new URL(control.formAction, page.baseURI).origin !== expectedOrigin) return false;
+          if (new URL(rawFormAction, page.baseURI).origin !== expectedOrigin) return false;
         } catch {
           return false;
         }
@@ -287,12 +321,28 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
   }
   function isFormSafe(form) {
     if (!form) return true;
+    if (form.method !== undefined && typeof form.method !== 'string') return false;
+    if (form.action !== undefined && form.action !== null && typeof form.action !== 'string') return false;
     const hasMethodAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('method');
-    const methodAttr = hasMethodAttr ? (form.getAttribute?.('method') ?? form.method) : null;
-    const isGetForm = hasMethodAttr
-      ? String(methodAttr || '').toLowerCase() === 'get'
-      : (String(form.method || '').toLowerCase() === 'get' && (typeof form.hasAttribute !== 'function' || form.hasAttribute('action')));
-    if (isGetForm) return false;
+    const hasActionAttr = typeof form.hasAttribute === 'function' && form.hasAttribute('action');
+    if (hasMethodAttr) {
+      const methodAttr = typeof form.getAttribute === 'function' ? form.getAttribute('method') : form.method;
+      if (typeof methodAttr !== 'string' || methodAttr.trim().toLowerCase() !== 'post') return false;
+      if (typeof form.method === 'string' && form.method.trim().toLowerCase() !== 'post') return false;
+    } else if (typeof form.hasAttribute === 'function') {
+      if (hasActionAttr) return false;
+    } else if (typeof form.method !== 'string' || form.method.trim().toLowerCase() !== 'post') {
+      return false;
+    }
+    if (hasActionAttr) {
+      const rawAction = typeof form.getAttribute === 'function' ? form.getAttribute('action') : form.action;
+      if (typeof rawAction !== 'string') return false;
+      try {
+        if (new URL(rawAction, page.baseURI).origin !== expectedOrigin) return false;
+      } catch {
+        return false;
+      }
+    }
     if (form.action) {
       try {
         if (new URL(form.action, page.baseURI).origin !== expectedOrigin) return false;
@@ -303,10 +353,22 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
     const overrides = [...(page.querySelectorAll?.(':is(button, input):is([formaction], [formmethod])') ?? [])];
     for (const control of overrides) {
       if (control.form !== form || (control.type !== 'submit' && control.type !== 'image')) continue;
-      if (control.hasAttribute?.('formmethod') && String(control.formMethod || '').toLowerCase() !== 'post') return false;
-      if (control.hasAttribute?.('formaction')) {
+      const hasFormMethod = Boolean(control.hasAttribute?.('formmethod'));
+      const hasFormAction = Boolean(control.hasAttribute?.('formaction'));
+      if (hasFormMethod) {
+        const formMethodAttr = typeof control.getAttribute === 'function' ? control.getAttribute('formmethod') : control.formMethod;
+        if (typeof formMethodAttr !== 'string' || formMethodAttr.trim().toLowerCase() !== 'post') return false;
+        if (control.formMethod !== undefined && (typeof control.formMethod !== 'string' || control.formMethod.trim().toLowerCase() !== 'post')) {
+          return false;
+        }
+      }
+      if (hasFormAction) {
+        if (!hasMethodAttr && !hasFormMethod) return false;
+        const rawFormAction = typeof control.getAttribute === 'function' ? control.getAttribute('formaction') : control.formAction;
+        if (typeof rawFormAction !== 'string') return false;
+        if (control.formAction !== undefined && typeof control.formAction !== 'string') return false;
         try {
-          if (new URL(control.formAction, page.baseURI).origin !== expectedOrigin) return false;
+          if (new URL(rawFormAction, page.baseURI).origin !== expectedOrigin) return false;
         } catch {
           return false;
         }
@@ -393,6 +455,7 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
         if (usernameField.value) {
           if (payload.username && usernameField.value !== payload.username) return false;
         } else if (typeof payload.username === 'string' && payload.username) {
+          if (!usernameField.isConnected || page.location?.origin !== expectedOrigin) return false;
           setInputValue(usernameField, payload.username);
         }
       }
@@ -411,6 +474,7 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
     if (ambiguous || !usernameField || !isFormSafe(usernameField.form)) return false;
     if (usernameField.value && usernameField.value !== payload.username) return false;
     if (!usernameField.value) {
+      if (!usernameField.isConnected || page.location?.origin !== expectedOrigin) return false;
       setInputValue(usernameField, payload.username);
     }
     return true;
@@ -429,6 +493,7 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
     if (!targetFields.every(el => (el.form ?? null) === sharedForm)) return false;
     if (!isFormSafe(sharedForm)) return false;
     for (const field of targetFields) {
+      if (!field.isConnected || page.location?.origin !== expectedOrigin) return false;
       setInputValue(field, payload.password);
     }
     return true;
@@ -441,11 +506,13 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
     const otpFields = findOtpFields(allInputs);
     if (otpFields.length === 0 || !isFormSafe(otpFields[0].form)) return false;
     if (otpFields.length === 1) {
+      if (!otpFields[0].isConnected || page.location?.origin !== expectedOrigin) return false;
       setInputValue(otpFields[0], code);
       return true;
     }
     if (otpFields.length !== code.length) return false;
     for (let i = 0; i < otpFields.length; i += 1) {
+      if (!otpFields[i].isConnected || page.location?.origin !== expectedOrigin) return false;
       setInputValue(otpFields[i], code[i]);
     }
     return true;

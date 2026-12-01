@@ -161,3 +161,73 @@ test('inspectLoginPage, fillPageAction, and fillLogin are strictly self-containe
   const legacyFixture = fixture();
   assert.equal(serializedLegacy(origin, null, legacyFixture.page), true);
 });
+
+test('isFormSafe rejects malformed method attributes, un-methoded submitter formaction, and DOM-clobbered forms', () => {
+  for (const badMethod of ['', ' get ', 'invalid', 'dialog']) {
+    const malformed = fixture({ method: 'get', action: origin });
+    malformed.form.hasAttribute = attr => attr === 'method';
+    malformed.form.getAttribute = attr => attr === 'method' ? badMethod : null;
+    assert.equal(inspectLoginPage(origin, malformed.page).ok, false, `expected reject for method="${badMethod}"`);
+    assert.equal(fillPageAction(origin, { action: 'login', origin, username: 'u', password: 'p' }, malformed.page), false);
+  }
+
+  // Attribute-less SPA <form> + submitter with formaction="/login" and no formmethod defaults to GET -> reject
+  const spaWithButtonAction = fixture({ method: 'get', action: origin });
+  spaWithButtonAction.form.hasAttribute = () => false;
+  const button = { type: 'submit', form: spaWithButtonAction.form, formAction: `${origin}/login`, formMethod: '', hasAttribute: attr => attr === 'formaction' };
+  spaWithButtonAction.submitters.push(button);
+  assert.equal(inspectLoginPage(origin, spaWithButtonAction.page).ok, false);
+  assert.equal(fillPageAction(origin, { action: 'login', origin, username: 'u', password: 'p' }, spaWithButtonAction.page), false);
+
+  // Explicit formmethod="post" on the same submitter makes it safe
+  button.formMethod = 'post';
+  button.hasAttribute = attr => attr === 'formaction' || attr === 'formmethod';
+  assert.equal(inspectLoginPage(origin, spaWithButtonAction.page).mode, 'login');
+
+  // DOM clobbering: <input name="action"> / <input name="method"> shadows form.action / form.method
+  const clobberedAction = fixture();
+  clobberedAction.form.action = { nodeType: 1, name: 'action', toString: () => origin };
+  assert.equal(inspectLoginPage(origin, clobberedAction.page).ok, false);
+  assert.equal(fillPageAction(origin, { action: 'login', origin, username: 'u', password: 'p' }, clobberedAction.page), false);
+  assert.equal(fillLogin(origin, null, clobberedAction.page), false);
+
+  const clobberedMethod = fixture();
+  clobberedMethod.form.hasAttribute = () => false;
+  clobberedMethod.form.method = { nodeType: 1, name: 'method', toString: () => 'post' };
+  assert.equal(inspectLoginPage(origin, clobberedMethod.page).ok, false);
+  assert.equal(fillPageAction(origin, { action: 'login', origin, username: 'u', password: 'p' }, clobberedMethod.page), false);
+  assert.equal(fillLogin(origin, null, clobberedMethod.page), false);
+});
+
+test('fillPageAction stops mid-fill if a synchronous event detaches later fields or changes origin', () => {
+  // new-password: first field's input event detaches second field
+  const form = { method: 'post', action: `${origin}/signup`, elements: [] };
+  const pw1 = { value: '', type: 'password', autocomplete: 'new-password', form, isConnected: true, getClientRects: () => [1] };
+  const pw2 = { value: '', type: 'password', autocomplete: 'new-password', form, isConnected: true, getClientRects: () => [1], dispatchEvent: () => {} };
+  pw1.dispatchEvent = () => { pw2.isConnected = false; };
+  const signupDetachPage = { location: { origin }, baseURI: origin, querySelectorAll: sel => sel.includes('password') ? [pw1, pw2] : [] };
+  assert.equal(fillPageAction(origin, { action: 'new-password', origin, password: 'Generated!2026#Pass' }, signupDetachPage), false);
+  assert.equal(pw2.value, '');
+
+  // new-password: first field's input event navigates origin
+  const pw3 = { value: '', type: 'password', autocomplete: 'new-password', form, isConnected: true, getClientRects: () => [1] };
+  const pw4 = { value: '', type: 'password', autocomplete: 'new-password', form, isConnected: true, getClientRects: () => [1], dispatchEvent: () => {} };
+  const signupNavPage = { location: { origin }, baseURI: origin, querySelectorAll: sel => sel.includes('password') ? [pw3, pw4] : [] };
+  pw3.dispatchEvent = () => { signupNavPage.location.origin = 'https://evil.example.com'; };
+  assert.equal(fillPageAction(origin, { action: 'new-password', origin, password: 'Generated!2026#Pass' }, signupNavPage), false);
+  assert.equal(pw4.value, '');
+
+  // segmented OTP: first box detaches second box
+  const otpBoxesDetach = Array.from({ length: 6 }, () => ({ value: '', type: 'text', maxLength: 1, autocomplete: 'one-time-code', isConnected: true, getClientRects: () => [1], dispatchEvent: () => {} }));
+  otpBoxesDetach[0].dispatchEvent = () => { otpBoxesDetach[1].isConnected = false; };
+  const otpDetachPage = { location: { origin }, baseURI: origin, querySelectorAll: sel => sel.includes('password') ? [] : otpBoxesDetach };
+  assert.equal(fillPageAction(origin, { action: 'otp', origin, code: '482910' }, otpDetachPage), false);
+  assert.equal(otpBoxesDetach[1].value, '');
+
+  // segmented OTP: third box changes origin mid-fill
+  const otpBoxesNav = Array.from({ length: 6 }, () => ({ value: '', type: 'text', maxLength: 1, autocomplete: 'one-time-code', isConnected: true, getClientRects: () => [1], dispatchEvent: () => {} }));
+  const otpNavPage = { location: { origin }, baseURI: origin, querySelectorAll: sel => sel.includes('password') ? [] : otpBoxesNav };
+  otpBoxesNav[2].dispatchEvent = () => { otpNavPage.location.origin = 'https://other.example.com'; };
+  assert.equal(fillPageAction(origin, { action: 'otp', origin, code: '482910' }, otpNavPage), false);
+  assert.equal(otpBoxesNav[3].value, '');
+});
