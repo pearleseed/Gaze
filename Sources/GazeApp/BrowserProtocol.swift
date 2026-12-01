@@ -48,6 +48,21 @@ struct BrowserPasswordRequest: Decodable, Equatable, Sendable {
 		case save
 		case openSettings
 		case hostIndex
+		case lockEpoch
+		case lockRules
+		case mutateLockRule
+		case unlockSite
+	}
+
+	enum MutateLockAction: String, Codable, Equatable, Sendable {
+		case add
+		case remove
+		case update
+	}
+
+	enum UnlockSiteMode: String, Codable, Equatable, Sendable {
+		case face
+		case ownerAuth
 	}
 
 	let protocolVersion: Int?
@@ -64,6 +79,11 @@ struct BrowserPasswordRequest: Decodable, Equatable, Sendable {
 	let replaceAccountID: UUID?
 	let pane: String?
 	let section: String?
+	let action: MutateLockAction?
+	let allowedFaceIDs: [UUID]?
+	let hasAllowedFaceIDs: Bool
+	let relockPolicy: WebsiteLockRelockPolicy?
+	let mode: UnlockSiteMode?
 
 	private enum CodingKeys: String, CodingKey {
 		case protocolVersion
@@ -80,6 +100,10 @@ struct BrowserPasswordRequest: Decodable, Equatable, Sendable {
 		case replaceAccountID
 		case pane
 		case section
+		case action
+		case allowedFaceIDs
+		case relockPolicy
+		case mode
 	}
 
 	init(from decoder: any Decoder) throws {
@@ -106,6 +130,11 @@ struct BrowserPasswordRequest: Decodable, Equatable, Sendable {
 		self.replaceAccountID = try container.decodeIfPresent(UUID.self, forKey: .replaceAccountID)
 		self.pane = try container.decodeIfPresent(String.self, forKey: .pane)
 		self.section = try container.decodeIfPresent(String.self, forKey: .section)
+		self.action = try container.decodeIfPresent(MutateLockAction.self, forKey: .action)
+		self.hasAllowedFaceIDs = container.contains(.allowedFaceIDs)
+		self.allowedFaceIDs = try container.decodeIfPresent([UUID].self, forKey: .allowedFaceIDs)
+		self.relockPolicy = try container.decodeIfPresent(WebsiteLockRelockPolicy.self, forKey: .relockPolicy)
+		self.mode = try container.decodeIfPresent(UnlockSiteMode.self, forKey: .mode)
 	}
 
 	var exactHost: String? {
@@ -183,10 +212,76 @@ struct BrowserStatusResponse: Codable, Equatable, Sendable {
 	let lockEpoch: String?
 }
 
+struct BrowserLockRuleSummary: Codable, Equatable, Sendable {
+	let id: UUID
+	let host: String
+	let allowedFaceIDs: [UUID]?
+	let allowedFaceNames: [String]
+	let relockPolicy: WebsiteLockRelockPolicy
+
+	init(
+		id: UUID,
+		host: String,
+		allowedFaceIDs: [UUID]?,
+		allowedFaceNames: [String],
+		relockPolicy: WebsiteLockRelockPolicy
+	) {
+		self.id = id
+		self.host = host
+		self.allowedFaceIDs = allowedFaceIDs
+		self.allowedFaceNames = allowedFaceNames
+		self.relockPolicy = relockPolicy
+	}
+
+	init(rule: WebsiteLockRule, faceNames: [UUID: String]) {
+		self.init(
+			id: rule.id,
+			host: rule.host,
+			allowedFaceIDs: rule.allowedFaceIDs,
+			allowedFaceNames: (rule.allowedFaceIDs ?? []).map { faceNames[$0] ?? "Removed Face" },
+			relockPolicy: rule.relockPolicy
+		)
+	}
+}
+
 struct BrowserSiteLockSummary: Codable, Equatable, Sendable {
 	let enabled: Bool
 	let locked: Bool
+	let rule: BrowserLockRuleSummary?
 	let lockEpoch: String?
+}
+
+struct BrowserLockEpochResponse: Codable, Equatable, Sendable {
+	let enabled: Bool
+	let lockEpoch: String
+	let rulesRevision: String
+}
+
+struct BrowserLockRulesResponse: Codable, Equatable, Sendable {
+	let enabled: Bool
+	let lockEpoch: String
+	let rulesRevision: String
+	let defaultRelockPolicy: WebsiteLockRelockPolicy
+	let rules: [BrowserLockRuleSummary]
+}
+
+struct BrowserMutateLockRuleResponse: Codable, Equatable, Sendable {
+	let ok: Bool
+	let action: BrowserPasswordRequest.MutateLockAction
+	let origin: String
+	let enabled: Bool
+	let lockEpoch: String
+	let rulesRevision: String
+	let rule: BrowserLockRuleSummary?
+}
+
+struct BrowserUnlockSiteResponse: Codable, Equatable, Sendable {
+	let unlocked: Bool
+	let origin: String
+	let lockEpoch: String
+	let verifiedFaceName: String
+	let relockPolicy: WebsiteLockRelockPolicy
+	let ttlSeconds: Int?
 }
 
 struct BrowserAccountSummary: Codable, Equatable, Sendable {

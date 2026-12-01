@@ -27,6 +27,19 @@ package final class FaceApprovalCheck {
 		case failed
 	}
 
+	package struct ApprovalContext: Equatable, Sendable {
+		package let allowedFaces: [FaceEnrollment]
+		package let pinnedCameraID: String
+		package let usedBuiltInFallback: Bool
+
+		package static func == (lhs: ApprovalContext, rhs: ApprovalContext) -> Bool {
+			lhs.allowedFaces.map(\.id) == rhs.allowedFaces.map(\.id)
+				&& lhs.allowedFaces.map(\.cameraID) == rhs.allowedFaces.map(\.cameraID)
+				&& lhs.pinnedCameraID == rhs.pinnedCameraID
+				&& lhs.usedBuiltInFallback == rhs.usedBuiltInFallback
+		}
+	}
+
 	private let store: FaceEnrollmentStore
 	private let lockout: LockoutManager
 	/// Kept here so its fold-away animation can finish after `run` returns.
@@ -54,6 +67,71 @@ package final class FaceApprovalCheck {
 			&& AutofillConsoleSession.current() != nil
 	}
 
+	/// Resolves the eligible faces and trusted camera for a face approval check.
+	package nonisolated static func resolveApprovalContext(
+		enabled: [FaceEnrollment],
+		verificationFace: FaceEnrollment? = nil,
+		allowedFaceIDs: Set<UUID>? = nil,
+		pinnedCameraID: String?,
+		allowWhilePaused: Bool = false,
+		isPaused: Bool,
+		isLockedOut: Bool,
+		recordsGlobalLockout: Bool = true,
+		resolveBuiltInCameraID: () -> String? = { try? CameraDevice.trusted(pinnedID: nil).uniqueID }
+	) -> ApprovalContext? {
+		guard allowWhilePaused || !isPaused else { return nil }
+		guard !recordsGlobalLockout || !isLockedOut else { return nil }
+
+		if let verificationFace {
+			guard enabled.contains(where: { $0.id == verificationFace.id && $0.cameraID == verificationFace.cameraID }),
+				!verificationFace.cameraID.isEmpty else { return nil }
+			if let allowedFaceIDs, !allowedFaceIDs.contains(verificationFace.id) { return nil }
+			return ApprovalContext(
+				allowedFaces: [verificationFace],
+				pinnedCameraID: verificationFace.cameraID,
+				usedBuiltInFallback: false
+			)
+		}
+
+		let allowed = allowedFaceIDs.map { ids in enabled.filter { ids.contains($0.id) } } ?? enabled
+		guard !allowed.isEmpty else { return nil }
+
+		if let pinnedCameraID, !pinnedCameraID.isEmpty {
+			return ApprovalContext(
+				allowedFaces: allowed,
+				pinnedCameraID: pinnedCameraID,
+				usedBuiltInFallback: false
+			)
+		}
+		if let sharedCamera = allowed.first?.cameraID,
+			!sharedCamera.isEmpty,
+			allowed.allSatisfy({ $0.cameraID == sharedCamera }) {
+			return ApprovalContext(
+				allowedFaces: allowed,
+				pinnedCameraID: sharedCamera,
+				usedBuiltInFallback: false
+			)
+		}
+		if let builtInCamera = resolveBuiltInCameraID(), !builtInCamera.isEmpty {
+			return ApprovalContext(
+				allowedFaces: allowed,
+				pinnedCameraID: builtInCamera,
+				usedBuiltInFallback: true
+			)
+		}
+		return nil
+	}
+
+	package func recordFailureIfNeeded(recordsGlobalLockout: Bool) {
+		guard recordsGlobalLockout else { return }
+		lockout.recordFailure()
+	}
+
+	package func recordSuccessIfNeeded(recordsGlobalLockout: Bool) {
+		guard recordsGlobalLockout else { return }
+		lockout.recordSuccess()
+	}
+
 	/// Runs the check.
 	///
 	/// - Parameters:
@@ -69,23 +147,62 @@ package final class FaceApprovalCheck {
 	package func run(subject: String, details: Details? = nil, verificationFace: FaceEnrollment? = nil,
 		isStillWanted: @escaping @MainActor () -> Bool,
 		onApproved: @MainActor () async -> Bool) async -> Outcome {
-		guard isReady, lockout.refreshAndMayAttempt() else { return .unavailable }
-		guard isStillWanted(), !Task.isCancelled else { return .cancelled }
+		await run(
+			subject: subject,
+			details: details,
+			verificationFace: verificationFace,
+			allowedFaceIDs: nil,
+			allowWhilePaused: false,
+			recordsGlobalLockout: true,
+			isStillWanted: isStillWanted,
+			onApprovedFace: { _ in await onApproved() }
+		)
+	}
+
+	/// Runs the check with optional policy overrides (such as Website Lock) and passes the matched face to `onApprovedFace`.
+	package func run(
+		subject: String,
+		details: Details? = nil,
+		verificationFace: FaceEnrollment? = nil,
+		allowedFaceIDs: Set<UUID>? = nil,
+		allowWhilePaused: Bool = false,
+		recordsGlobalLockout: Bool = true,
+		isStillWanted: @escaping @MainActor () -> Bool,
+		onApprovedFace: @MainActor (FaceEnrollment) async -> Bool
+	) async -> Outcome {
+		let canAttemptLockout = recordsGlobalLockout ? lockout.refreshAndMayAttempt() : true
 		let enabled = store.faces.filter(\.isEnabled)
-		let allowed: [FaceEnrollment]
+		guard !busy,
+			store.isEnrolled,
+			!store.isCorrupted,
+			UnlockGuard.embedderBlocker() == nil,
+			SpoofDetector.isAvailable,
+			AutofillConsoleSession.current() != nil,
+			let context = Self.resolveApprovalContext(
+				enabled: enabled,
+				verificationFace: verificationFace,
+				allowedFaceIDs: allowedFaceIDs,
+				pinnedCameraID: store.pinnedCameraID,
+				allowWhilePaused: allowWhilePaused,
+				isPaused: Preferences.shared.isPaused,
+				isLockedOut: !canAttemptLockout,
+				recordsGlobalLockout: recordsGlobalLockout
+			)
+		else { return .unavailable }
+		guard isStillWanted(), !Task.isCancelled else { return .cancelled }
+
+		let allowed = context.allowedFaces
+		let pinnedCamera = context.pinnedCameraID
 		let embedder: any FaceEmbedder
 		if let verificationFace {
-			guard enabled.contains(where: { $0.id == verificationFace.id && $0.cameraID == verificationFace.cameraID }),
-				let strict = Embedders.best() as? CoreMLEmbedder, strict.identifier == verificationFace.embedder,
-				(try? CameraDevice.trusted(pinnedID: verificationFace.cameraID)) != nil else { return .unavailable }
-			allowed = [verificationFace]
+			guard let strict = Embedders.best() as? CoreMLEmbedder,
+				strict.identifier == verificationFace.embedder,
+				(try? CameraDevice.trusted(pinnedID: pinnedCamera)) != nil
+			else { return .unavailable }
 			embedder = strict
 		} else {
-			allowed = enabled
 			embedder = store.embedder
 		}
-		let pinnedCamera = verificationFace?.cameraID ?? store.pinnedCameraID
-		guard !allowed.isEmpty, let pinnedCamera else { return .unavailable }
 		let detector = AntiSpoofGate(spoof: SpoofDetector.shared)
 		guard detector.isActive else { return .unavailable }
 		let session = AutofillSessionLease()
@@ -94,8 +211,12 @@ package final class FaceApprovalCheck {
 		defer { busy = false; session.invalidate() }
 
 		let faceIDs = enabled.map(\.id)
-		let camera = CameraController(allowsBystanders: verificationFace == nil ? nil : false,
-			allowExternalDevices: verificationFace == nil ? nil : false)
+		let initialStorePinnedCamera = store.pinnedCameraID
+		let allowExternalDevices: Bool? = (verificationFace != nil || context.usedBuiltInFallback) ? false : nil
+		let camera = CameraController(
+			allowsBystanders: verificationFace == nil ? nil : false,
+			allowExternalDevices: allowExternalDevices
+		)
 		let panel = self.panel ?? NotchCapsuleController(usesLockScreenSpace: false)
 		self.panel = panel
 		var finished = false
@@ -112,10 +233,15 @@ package final class FaceApprovalCheck {
 		var lastWantedCheck = ContinuousClock.now
 		var wanted = true
 		func current() -> Bool {
-			guard !dismissed, !Task.isCancelled, session.isValid, !store.isCorrupted, !Preferences.shared.isPaused,
+			guard !dismissed,
+				!Task.isCancelled,
+				session.isValid,
+				!store.isCorrupted,
+				(allowWhilePaused || !Preferences.shared.isPaused),
 				store.faces.filter(\.isEnabled).map(\.id) == faceIDs,
-				(verificationFace != nil || store.pinnedCameraID == pinnedCamera),
-				!lockout.isLockedOut else { return false }
+				store.pinnedCameraID == initialStorePinnedCamera,
+				(!recordsGlobalLockout || !lockout.isLockedOut)
+			else { return false }
 			// Checked twice a second, not per frame: a slow check here starves the camera.
 			if lastWantedCheck.duration(to: .now) > .milliseconds(500) {
 				lastWantedCheck = .now
@@ -164,7 +290,7 @@ package final class FaceApprovalCheck {
 			}
 			guard !gate.expired(at: .now) else {
 				Self.logger.notice("Face approval failed: no nod in time.")
-				lockout.recordFailure()
+				recordFailureIfNeeded(recordsGlobalLockout: recordsGlobalLockout)
 				return .failed
 			}
 			guard let sample = camera.sample, FrameQuality.rejection(sample) == nil,
@@ -207,7 +333,9 @@ package final class FaceApprovalCheck {
 				gate.completeAction()
 				if !gate.isVerified { challenge.reset(); continue }
 			}
-			guard held, gate.isVerified, lockout.refreshAndMayAttempt(), current(),
+			guard held, gate.isVerified,
+				(!recordsGlobalLockout || lockout.refreshAndMayAttempt()),
+				current(),
 				camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else {
 				Self.logger.notice("Face approval cancelled: the last frame went stale.")
@@ -215,8 +343,8 @@ package final class FaceApprovalCheck {
 			}
 			camera.stop()
 			sheet?.hide()
-			guard isStillWanted(), await onApproved() else { return .cancelled }
-			lockout.recordSuccess()
+			guard isStillWanted(), await onApprovedFace(face) else { return .cancelled }
+			recordSuccessIfNeeded(recordsGlobalLockout: recordsGlobalLockout)
 			finished = true
 			panel.update(phase: .success)
 			panel.hide(after: 0.9)
@@ -224,7 +352,7 @@ package final class FaceApprovalCheck {
 			return .approved
 		}
 		Self.logger.notice("Face approval failed: timed out after 30 seconds.")
-		lockout.recordFailure()
+		recordFailureIfNeeded(recordsGlobalLockout: recordsGlobalLockout)
 		return .failed
 	}
 }

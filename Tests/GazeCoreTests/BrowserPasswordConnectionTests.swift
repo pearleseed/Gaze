@@ -484,4 +484,226 @@ struct BrowserPasswordConnectionTests {
 			#expect(failure == pinnedFailure)
 		}
 	}
+
+	@Test func websiteLockProtocolCommandsDecodeAndValidateFields() throws {
+		let lockEpochJSON = #"{"protocolVersion":2,"command":"lockEpoch"}"#
+		let lockEpochReq = try #require(BrowserPasswordMessage.decode(Data(lockEpochJSON.utf8), length: lockEpochJSON.utf8.count))
+		#expect(lockEpochReq.command == .lockEpoch && lockEpochReq.origin == nil)
+
+		let lockRulesJSON = #"{"protocolVersion":2,"command":"lockRules"}"#
+		let lockRulesReq = try #require(BrowserPasswordMessage.decode(Data(lockRulesJSON.utf8), length: lockRulesJSON.utf8.count))
+		#expect(lockRulesReq.command == .lockRules)
+
+		let faceA = UUID()
+		let faceB = UUID()
+		let addJSON = """
+		{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com","allowedFaceIDs":["\(faceA.uuidString)","\(faceB.uuidString)"],"relockPolicy":"everyTime"}
+		"""
+		let addReq = try #require(BrowserPasswordMessage.decode(Data(addJSON.utf8), length: addJSON.utf8.count))
+		#expect(addReq.command == .mutateLockRule)
+		#expect(addReq.action == .add)
+		#expect(addReq.exactHost == "mail.google.com")
+		#expect(addReq.allowedFaceIDs == [faceA, faceB])
+		#expect(addReq.hasAllowedFaceIDs == true)
+		#expect(addReq.relockPolicy == .everyTime)
+
+		let removeJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"remove","origin":"https://mail.google.com"}"#
+		let removeReq = try #require(BrowserPasswordMessage.decode(Data(removeJSON.utf8), length: removeJSON.utf8.count))
+		#expect(removeReq.command == .mutateLockRule && removeReq.action == .remove)
+		#expect(removeReq.hasAllowedFaceIDs == false && removeReq.allowedFaceIDs == nil)
+
+		let updateClearFacesJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","allowedFaceIDs":null,"relockPolicy":"afterFifteenMinutes"}"#
+		let updateClearFacesReq = try #require(BrowserPasswordMessage.decode(Data(updateClearFacesJSON.utf8), length: updateClearFacesJSON.utf8.count))
+		#expect(updateClearFacesReq.command == .mutateLockRule && updateClearFacesReq.action == .update)
+		#expect(updateClearFacesReq.hasAllowedFaceIDs == true && updateClearFacesReq.allowedFaceIDs == nil)
+		#expect(updateClearFacesReq.relockPolicy == .afterFifteenMinutes)
+
+		let updateKeepFacesJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","relockPolicy":"onTabClose"}"#
+		let updateKeepFacesReq = try #require(BrowserPasswordMessage.decode(Data(updateKeepFacesJSON.utf8), length: updateKeepFacesJSON.utf8.count))
+		#expect(updateKeepFacesReq.hasAllowedFaceIDs == false && updateKeepFacesReq.relockPolicy == .onTabClose)
+
+		let unlockDefaultJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com"}"#
+		let unlockDefaultReq = try #require(BrowserPasswordMessage.decode(Data(unlockDefaultJSON.utf8), length: unlockDefaultJSON.utf8.count))
+		#expect(unlockDefaultReq.command == .unlockSite && unlockDefaultReq.mode == nil && unlockDefaultReq.exactHost == "mail.google.com")
+
+		let unlockFaceJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"face"}"#
+		let unlockFaceReq = try #require(BrowserPasswordMessage.decode(Data(unlockFaceJSON.utf8), length: unlockFaceJSON.utf8.count))
+		#expect(unlockFaceReq.command == .unlockSite && unlockFaceReq.mode == .face)
+
+		let unlockOwnerJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"ownerAuth"}"#
+		let unlockOwnerReq = try #require(BrowserPasswordMessage.decode(Data(unlockOwnerJSON.utf8), length: unlockOwnerJSON.utf8.count))
+		#expect(unlockOwnerReq.command == .unlockSite && unlockOwnerReq.mode == .ownerAuth)
+
+		let badModeJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"bypass"}"#
+		#expect(BrowserPasswordMessage.decode(Data(badModeJSON.utf8), length: badModeJSON.utf8.count) == nil)
+
+		let badActionJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"clear","origin":"https://mail.google.com"}"#
+		#expect(BrowserPasswordMessage.decode(Data(badActionJSON.utf8), length: badActionJSON.utf8.count) == nil)
+
+		let badPolicyJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com","relockPolicy":"never"}"#
+		#expect(BrowserPasswordMessage.decode(Data(badPolicyJSON.utf8), length: badPolicyJSON.utf8.count) == nil)
+	}
+
+	@Test func websiteLockProtocolResponsesAndStoreWiringEncodeExpectedPayloads() throws {
+		let suite = "com.pearleseed.gaze.browserLockTests.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suite))
+		defaults.removePersistentDomain(forName: suite)
+		defer { defaults.removePersistentDomain(forName: suite) }
+
+		let lockStore = WebsiteLockStore(defaults: defaults)
+		let faceA = UUID()
+		let faceNames = [faceA: "Alex"]
+		let added = try #require(lockStore.add(host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes))
+		lockStore.isEnabled = true
+
+		let epochResp = BrowserPasswordNativeHost.lockEpochResponse(from: lockStore)
+		let epochJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(epochResp)) as? [String: Any])
+		#expect(epochJSON["enabled"] as? Bool == true)
+		#expect(epochJSON["lockEpoch"] as? String == lockStore.lockEpoch)
+		#expect(epochJSON["rulesRevision"] as? String == lockStore.rulesRevision)
+
+		let rulesResp = BrowserPasswordNativeHost.lockRulesResponse(from: lockStore, faceNames: faceNames)
+		let rulesJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(rulesResp)) as? [String: Any])
+		#expect(rulesJSON["enabled"] as? Bool == true)
+		#expect(rulesJSON["defaultRelockPolicy"] as? String == "afterFiveMinutes")
+		let rulesArray = try #require(rulesJSON["rules"] as? [[String: Any]])
+		#expect(rulesArray.count == 1)
+		#expect(rulesArray[0]["id"] as? String == added.id.uuidString)
+		#expect(rulesArray[0]["host"] as? String == "mail.google.com")
+		#expect(rulesArray[0]["allowedFaceIDs"] as? [String] == [faceA.uuidString])
+		#expect(rulesArray[0]["allowedFaceNames"] as? [String] == ["Alex"])
+		#expect(rulesArray[0]["relockPolicy"] as? String == "afterFiveMinutes")
+
+		let listSiteLock = BrowserPasswordNativeHost.listSiteLockSummary(
+			forHost: "mail.google.com",
+			store: lockStore,
+			faceNames: faceNames
+		)
+		let listWithLock = BrowserListResponse(origin: "https://mail.google.com", accounts: [], siteLock: listSiteLock)
+		let listJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(listWithLock)) as? [String: Any])
+		let siteLockJSON = try #require(listJSON["siteLock"] as? [String: Any])
+		#expect(siteLockJSON["enabled"] as? Bool == true)
+		#expect(siteLockJSON["locked"] as? Bool == true)
+		#expect(siteLockJSON["lockEpoch"] as? String == lockStore.lockEpoch)
+		let siteLockRuleJSON = try #require(siteLockJSON["rule"] as? [String: Any])
+		#expect(siteLockRuleJSON["host"] as? String == "mail.google.com")
+
+		let unlockedHostSummary = BrowserPasswordNativeHost.listSiteLockSummary(
+			forHost: "example.com",
+			store: lockStore,
+			faceNames: faceNames
+		)
+		#expect(unlockedHostSummary.enabled == true && unlockedHostSummary.locked == false && unlockedHostSummary.rule == nil)
+
+		lockStore.isEnabled = false
+		let disabledStoreSummary = BrowserPasswordNativeHost.listSiteLockSummary(
+			forHost: "mail.google.com",
+			store: lockStore,
+			faceNames: [:]
+		)
+		#expect(disabledStoreSummary.enabled == false)
+		#expect(disabledStoreSummary.locked == false)
+		#expect(disabledStoreSummary.rule?.allowedFaceNames == ["Removed Face"])
+
+		#expect(BrowserPasswordNativeHost.normalizeFaceIDs(nil) == nil)
+		#expect(BrowserPasswordNativeHost.normalizeFaceIDs([]) == nil)
+		let faceB = UUID()
+		#expect(BrowserPasswordNativeHost.normalizeFaceIDs([faceA, faceB, faceA]) == [faceA, faceB])
+
+		let mutateResp = BrowserMutateLockRuleResponse(
+			ok: true,
+			action: .add,
+			origin: "https://mail.google.com",
+			enabled: true,
+			lockEpoch: lockStore.lockEpoch,
+			rulesRevision: lockStore.rulesRevision,
+			rule: BrowserLockRuleSummary(rule: added, faceNames: faceNames)
+		)
+		let mutateJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(mutateResp)) as? [String: Any])
+		#expect(mutateJSON["ok"] as? Bool == true)
+		#expect(mutateJSON["action"] as? String == "add")
+		#expect(mutateJSON["origin"] as? String == "https://mail.google.com")
+
+		let faceUnlock = BrowserUnlockSiteResponse(
+			unlocked: true,
+			origin: "https://mail.google.com",
+			lockEpoch: lockStore.lockEpoch,
+			verifiedFaceName: "Alex",
+			relockPolicy: .afterFiveMinutes,
+			ttlSeconds: 300
+		)
+		let faceUnlockJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(faceUnlock)) as? [String: Any])
+		#expect(faceUnlockJSON["unlocked"] as? Bool == true)
+		#expect(faceUnlockJSON["verifiedFaceName"] as? String == "Alex")
+		#expect(faceUnlockJSON["ttlSeconds"] as? Int == 300)
+		#expect(faceUnlockJSON["relockPolicy"] as? String == "afterFiveMinutes")
+
+		let ownerUnlock = BrowserUnlockSiteResponse(
+			unlocked: true,
+			origin: "https://mail.google.com",
+			lockEpoch: lockStore.lockEpoch,
+			verifiedFaceName: "Mac Owner",
+			relockPolicy: .everyTime,
+			ttlSeconds: nil
+		)
+		let ownerUnlockJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(ownerUnlock)) as? [String: Any])
+		#expect(ownerUnlockJSON["verifiedFaceName"] as? String == "Mac Owner")
+		#expect(ownerUnlockJSON["ttlSeconds"] == nil)
+		#expect(ownerUnlockJSON["relockPolicy"] as? String == "everyTime")
+	}
+
+	@Test func mutateLockRuleOwnerAuthAndWebsiteLockReadinessEnforceSecurityBoundaries() {
+		let faceA = UUID()
+		let faceB = UUID()
+		let ruleA = WebsiteLockRule(host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes)
+		let tighter = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .everyTime)
+		let looserPolicy = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFifteenMinutes)
+		let widerFaces = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA, faceB], relockPolicy: .afterFiveMinutes)
+
+		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: nil, proposedRule: ruleA))
+		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: tighter))
+		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: looserPolicy))
+		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: widerFaces))
+		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .remove, existingRule: ruleA, proposedRule: nil))
+		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: tighter))
+		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: looserPolicy))
+		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: widerFaces))
+
+		func makeLockReadiness(
+			hasConsoleSession: Bool = true,
+			enrollmentCorrupted: Bool = false,
+			cameraAuthorized: Bool = true,
+			hasEnabledFaces: Bool = true,
+			hasAllowedActiveFace: Bool = true,
+			hasTrustedCamera: Bool = true,
+			modelsAvailable: Bool = true
+		) -> BrowserPasswordNativeHost.WebsiteLockReadinessSnapshot {
+			BrowserPasswordNativeHost.WebsiteLockReadinessSnapshot(
+				hasConsoleSession: hasConsoleSession,
+				enrollmentCorrupted: enrollmentCorrupted,
+				cameraAuthorized: cameraAuthorized,
+				hasEnabledFaces: hasEnabledFaces,
+				hasAllowedActiveFace: hasAllowedActiveFace,
+				hasTrustedCamera: hasTrustedCamera,
+				modelsAvailable: modelsAvailable
+			)
+		}
+
+		// Paused / global lockout / multi-camera are intentionally absent from WebsiteLockReadinessSnapshot.
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness()) == nil)
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasConsoleSession: false))?.errorCode == .temporarilyUnavailable)
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(enrollmentCorrupted: true))?.errorCode == .internalError)
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(cameraAuthorized: false))?.errorCode == .cameraUnauthorized)
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasEnabledFaces: false, hasAllowedActiveFace: false))?.errorCode == .noEnrolledFace)
+
+		let revoked = BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasAllowedActiveFace: false))
+		#expect(revoked?.errorCode == .faceRevoked)
+		#expect(revoked?.settingsTarget == SettingsDestinationTarget(pane: "apps", section: "websiteLockSection"))
+
+		let badCamera = BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasTrustedCamera: false))
+		#expect(badCamera?.errorCode == .builtInCameraRequired)
+		#expect(badCamera?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
+
+		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(modelsAvailable: false))?.errorCode == .temporarilyUnavailable)
+	}
 }

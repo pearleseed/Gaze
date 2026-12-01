@@ -97,6 +97,7 @@ public enum BrowserPasswordNativeHost {
 		static let permissions = SettingsDestinationTarget(pane: "security", section: "permissionsSection")
 		static let websitePasswords = SettingsDestinationTarget(pane: "security", section: "websitePasswordsSection")
 		static let browserConnection = SettingsDestinationTarget(pane: "security", section: "browserConnectionSection")
+		static let websiteLock = SettingsDestinationTarget(pane: "apps", section: "websiteLockSection")
 	}
 
 	struct ReadinessSnapshot: Sendable {
@@ -109,6 +110,16 @@ public enum BrowserPasswordNativeHost {
 		let hasEnabledFaces: Bool
 		let hasBuiltInFace: Bool
 		let hasConsistentPinnedCamera: Bool
+		let modelsAvailable: Bool
+	}
+
+	struct WebsiteLockReadinessSnapshot: Sendable {
+		let hasConsoleSession: Bool
+		let enrollmentCorrupted: Bool
+		let cameraAuthorized: Bool
+		let hasEnabledFaces: Bool
+		let hasAllowedActiveFace: Bool
+		let hasTrustedCamera: Bool
 		let modelsAvailable: Bool
 	}
 
@@ -174,6 +185,14 @@ public enum BrowserPasswordNativeHost {
 				try handleOpenSettings(request: request)
 			case .hostIndex:
 				try handleHostIndex()
+			case .lockEpoch:
+				try handleLockEpoch()
+			case .lockRules:
+				try handleLockRules()
+			case .mutateLockRule:
+				try await handleMutateLockRule(request: request, browser: browser)
+			case .unlockSite:
+				try await handleUnlockSite(request: request, browser: browser)
 			}
 		} catch {
 			try? reply(mapFailure(error))
@@ -183,11 +202,11 @@ public enum BrowserPasswordNativeHost {
 	private static func handleStatus(browser: AppFillTargets.Browser) throws {
 		let enrollment = FaceEnrollmentStore()
 		let lockout = LockoutManager()
+		let lockStore = WebsiteLockStore()
 		let (snapshot, enrolledSummaries) = readinessSnapshot(enrollment: enrollment, lockout: lockout)
 		let issue = readinessFailure(from: snapshot)
 		let appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
 
-		// Milestone 1 reports website lock as inactive; Task 9 wires WebsiteLockStore.
 		try reply(BrowserStatusResponse(
 			protocolVersion: 2,
 			ready: issue == nil,
@@ -198,9 +217,9 @@ public enum BrowserPasswordNativeHost {
 			isLockedOut: snapshot.isLockedOut,
 			cameraAuthorized: snapshot.cameraAuthorized,
 			enrolledFaces: enrolledSummaries,
-			websiteLockEnabled: false,
-			lockedSiteCount: 0,
-			lockEpoch: nil
+			websiteLockEnabled: lockStore.isEnabled,
+			lockedSiteCount: lockStore.rules.count,
+			lockEpoch: lockStore.lockEpoch
 		))
 	}
 
@@ -222,7 +241,7 @@ public enum BrowserPasswordNativeHost {
 		let vault = WebsitePasswordStore(keychain: try? PasskeyStore())
 		let matches = try vault.candidates(matchingHost: host, includeRelated: request.includeRelated)
 		let enrollment = FaceEnrollmentStore()
-		let faceNames = Dictionary(enrollment.faces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+		let faceNames = faceNamesByID(from: enrollment)
 		let summaries = matches.prefix(100).map { match in
 			BrowserAccountSummary(
 				account: match.account,
@@ -230,8 +249,9 @@ public enum BrowserPasswordNativeHost {
 				matchKind: match.matchKind
 			)
 		}
-		// Task 9 populates siteLock from WebsiteLockStore.
-		try reply(BrowserListResponse(origin: origin, accounts: summaries, siteLock: nil))
+		let lockStore = WebsiteLockStore()
+		let siteLock = listSiteLockSummary(forHost: host, store: lockStore, faceNames: faceNames)
+		try reply(BrowserListResponse(origin: origin, accounts: summaries, siteLock: siteLock))
 	}
 
 	private static func handleFill(request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async throws {
@@ -352,20 +372,10 @@ public enum BrowserPasswordNativeHost {
 
 		let ownerApproved = await BiometricGate.require(.saveWebsitePassword, keepAccessoryPolicy: true)
 		try validateOwnerApproval(approved: ownerApproved, isCancelled: Task.isCancelled)
-		guard AutofillConsoleSession.current() != nil else {
-			throw BrowserHostFailure(
-				error: "Unlock your Mac before saving a website password.",
-				errorCode: .temporarilyUnavailable,
-				settingsTarget: nil
-			)
-		}
-		guard BrowserPasswordConnection.isRegistered(browser) else {
-			throw BrowserHostFailure(
-				error: "Gaze is not connected to \(browser.title). Reconnect it in Gaze Settings.",
-				errorCode: .hostUnregistered,
-				settingsTarget: SettingsTargets.browserConnection
-			)
-		}
+		try ensureSessionAndRegisteredBrowser(
+			browser,
+			lockedMessage: "Unlock your Mac before saving a website password."
+		)
 
 		// Re-read FaceEnrollmentStore and re-verify camera trust after awaiting Touch ID
 		// so a face disabled or removed mid-prompt cannot be re-enrolled into storage.
@@ -465,6 +475,356 @@ public enum BrowserPasswordNativeHost {
 		try reply(BrowserHostIndexBuilder.build(hosts: hosts))
 	}
 
+	// Reads only UserDefaults via WebsiteLockStore; must never touch FaceEnrollmentStore or SecureVault.
+	private static func handleLockEpoch() throws {
+		try reply(lockEpochResponse(from: WebsiteLockStore()))
+	}
+
+	private static func handleLockRules() throws {
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before reading Website Lock rules.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		let lockStore = WebsiteLockStore()
+		let enrollment = FaceEnrollmentStore()
+		try reply(lockRulesResponse(from: lockStore, faceNames: faceNamesByID(from: enrollment)))
+	}
+
+	private static func handleMutateLockRule(
+		request: BrowserPasswordRequest,
+		browser: AppFillTargets.Browser
+	) async throws {
+		guard let action = request.action else {
+			throw BrowserHostFailure(
+				error: "Specify a Website Lock action.",
+				errorCode: .validationFailed,
+				settingsTarget: nil
+			)
+		}
+		guard let origin = request.origin,
+			let host = request.exactHost,
+			WebsiteLockStore.normalizeHost(host) == host
+		else {
+			throw BrowserHostFailure(
+				error: "Gaze can lock only valid HTTPS websites.",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before changing Website Lock.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+
+		let lockStore = WebsiteLockStore()
+		let existingRule = lockStore.rule(forHost: host)
+		let requestedFaces = normalizeFaceIDs(request.allowedFaceIDs)
+		var loadedEnrollment: FaceEnrollmentStore?
+		if action != .remove, request.hasAllowedFaceIDs, let requestedFaces {
+			loadedEnrollment = try validatedEnabledFaceStore(requiring: requestedFaces)
+		}
+
+		let proposedRule: WebsiteLockRule?
+		switch action {
+		case .add:
+			let policy = request.relockPolicy ?? lockStore.defaultRelockPolicy
+			proposedRule = WebsiteLockRule(
+				id: existingRule?.id ?? UUID(),
+				host: host,
+				allowedFaceIDs: requestedFaces,
+				relockPolicy: policy
+			)
+		case .update:
+			guard let existingRule else {
+				throw BrowserHostFailure(
+					error: "No Website Lock rule exists for \(host).",
+					errorCode: .validationFailed,
+					settingsTarget: SettingsTargets.websiteLock
+				)
+			}
+			let targetFaces = request.hasAllowedFaceIDs ? requestedFaces : existingRule.allowedFaceIDs
+			let targetPolicy = request.relockPolicy ?? existingRule.relockPolicy
+			proposedRule = WebsiteLockRule(
+				id: existingRule.id,
+				host: host,
+				allowedFaceIDs: targetFaces,
+				relockPolicy: targetPolicy
+			)
+		case .remove:
+			guard existingRule != nil else {
+				throw BrowserHostFailure(
+					error: "No Website Lock rule exists for \(host).",
+					errorCode: .validationFailed,
+					settingsTarget: SettingsTargets.websiteLock
+				)
+			}
+			proposedRule = nil
+		}
+
+		let needsOwnerAuth = mutateLockRuleRequiresOwnerAuth(
+			action: action,
+			existingRule: existingRule,
+			proposedRule: proposedRule
+		)
+		if needsOwnerAuth {
+			let ownerApproved = await BiometricGate.require(.changeWebsiteLock, keepAccessoryPolicy: true)
+			try validateOwnerApproval(approved: ownerApproved, isCancelled: Task.isCancelled)
+			try ensureSessionAndRegisteredBrowser(
+				browser,
+				lockedMessage: "Unlock your Mac before changing Website Lock."
+			)
+			if action != .remove, request.hasAllowedFaceIDs, let requestedFaces {
+				loadedEnrollment = try validatedEnabledFaceStore(requiring: requestedFaces)
+			}
+		}
+
+		let freshStore = WebsiteLockStore()
+		let resultRule: WebsiteLockRule?
+		switch action {
+		case .add:
+			let freshExisting = freshStore.rule(forHost: host)
+			let effectivePolicy = request.relockPolicy ?? freshStore.defaultRelockPolicy
+			if let freshExisting {
+				let freshProposed = WebsiteLockRule(
+					id: freshExisting.id,
+					host: host,
+					allowedFaceIDs: requestedFaces,
+					relockPolicy: effectivePolicy
+				)
+				// Re-check weakening after Touch ID in case another writer tightened the rule mid-prompt.
+				if !needsOwnerAuth && WebsiteLockStore.isWeakening(from: freshExisting, to: freshProposed) {
+					throw BrowserHostFailure(
+						error: "Website Lock rules changed while saving. Try again.",
+						errorCode: .temporarilyUnavailable,
+						settingsTarget: SettingsTargets.websiteLock
+					)
+				}
+			}
+			guard let saved = freshStore.add(
+				host: host,
+				allowedFaceIDs: requestedFaces,
+				relockPolicy: effectivePolicy
+			) else {
+				throw BrowserHostFailure(
+					error: "Gaze can lock only valid HTTPS websites.",
+					errorCode: .invalidOrigin,
+					settingsTarget: nil
+				)
+			}
+			freshStore.isEnabled = true
+			resultRule = saved
+		case .update:
+			guard let freshExisting = freshStore.rule(forHost: host) else {
+				throw BrowserHostFailure(
+					error: "No Website Lock rule exists for \(host).",
+					errorCode: .validationFailed,
+					settingsTarget: SettingsTargets.websiteLock
+				)
+			}
+			let targetFaces = request.hasAllowedFaceIDs ? requestedFaces : freshExisting.allowedFaceIDs
+			let targetPolicy = request.relockPolicy ?? freshExisting.relockPolicy
+			let freshProposed = WebsiteLockRule(
+				id: freshExisting.id,
+				host: host,
+				allowedFaceIDs: targetFaces,
+				relockPolicy: targetPolicy
+			)
+			if !needsOwnerAuth && WebsiteLockStore.isWeakening(from: freshExisting, to: freshProposed) {
+				throw BrowserHostFailure(
+					error: "Website Lock rules changed while updating. Try again.",
+					errorCode: .temporarilyUnavailable,
+					settingsTarget: SettingsTargets.websiteLock
+				)
+			}
+			freshStore.update(freshProposed)
+			resultRule = freshStore.rule(forHost: host) ?? freshProposed
+		case .remove:
+			freshStore.remove(host: host)
+			resultRule = nil
+		}
+
+		let ruleSummary: BrowserLockRuleSummary?
+		if let resultRule {
+			let faceNames: [UUID: String]
+			if resultRule.allowedFaceIDs != nil {
+				let enrollment = loadedEnrollment ?? FaceEnrollmentStore()
+				faceNames = faceNamesByID(from: enrollment)
+			} else {
+				faceNames = [:]
+			}
+			ruleSummary = BrowserLockRuleSummary(rule: resultRule, faceNames: faceNames)
+		} else {
+			ruleSummary = nil
+		}
+
+		try reply(BrowserMutateLockRuleResponse(
+			ok: true,
+			action: action,
+			origin: origin,
+			enabled: freshStore.isEnabled,
+			lockEpoch: freshStore.lockEpoch,
+			rulesRevision: freshStore.rulesRevision,
+			rule: ruleSummary
+		))
+	}
+
+	private static func handleUnlockSite(
+		request: BrowserPasswordRequest,
+		browser: AppFillTargets.Browser
+	) async throws {
+		guard let origin = request.origin, let host = request.exactHost else {
+			throw BrowserHostFailure(
+				error: "Gaze can unlock only valid HTTPS websites.",
+				errorCode: .invalidOrigin,
+				settingsTarget: nil
+			)
+		}
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: "Unlock your Mac before unlocking a protected website.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		let lockStore = WebsiteLockStore()
+		guard lockStore.isEnabled, let rule = lockStore.rule(forHost: host) else {
+			throw BrowserHostFailure(
+				error: "\(host) is not currently locked by Gaze.",
+				errorCode: .validationFailed,
+				settingsTarget: SettingsTargets.websiteLock
+			)
+		}
+
+		let mode = request.mode ?? .face
+		switch mode {
+		case .ownerAuth:
+			let ownerApproved = await BiometricGate.require(.unlockWebsite, keepAccessoryPolicy: true)
+			try validateOwnerApproval(approved: ownerApproved, isCancelled: Task.isCancelled)
+			try ensureSessionAndRegisteredBrowser(
+				browser,
+				lockedMessage: "Unlock your Mac before unlocking a protected website."
+			)
+			let freshStore = WebsiteLockStore()
+			guard freshStore.isEnabled, let freshRule = freshStore.rule(forHost: host) else {
+				throw BrowserHostFailure(
+					error: "\(host) is no longer locked by Gaze.",
+					errorCode: .validationFailed,
+					settingsTarget: SettingsTargets.websiteLock
+				)
+			}
+			try reply(BrowserUnlockSiteResponse(
+				unlocked: true,
+				origin: origin,
+				lockEpoch: freshStore.lockEpoch,
+				verifiedFaceName: "Mac Owner",
+				relockPolicy: freshRule.relockPolicy,
+				ttlSeconds: freshRule.relockPolicy.ttlSeconds
+			))
+		case .face:
+			let enrollment = FaceEnrollmentStore()
+			let lockout = LockoutManager()
+			let initialSnapshot = websiteLockReadinessSnapshot(enrollment: enrollment, rule: rule)
+			if let failure = websiteLockReadinessFailure(from: initialSnapshot) {
+				throw failure
+			}
+
+			let allowedIDs = rule.allowedFaceIDs.map(Set.init)
+			let enabledFaces = enrollment.faces.filter(\.isEnabled)
+			let matchingFaces = allowedIDs.map { ids in enabledFaces.filter { ids.contains($0.id) } } ?? enabledFaces
+			let rows: [(label: String, value: String)]
+			if rule.allowedFaceIDs != nil {
+				rows = [
+					("Relock", rule.relockPolicy.title),
+					("Allowed faces", matchingFaces.map(\.name).joined(separator: ", ")),
+				]
+			} else {
+				rows = [("Relock", rule.relockPolicy.title)]
+			}
+			let details = FaceApprovalCheck.Details(
+				name: host,
+				action: "Unlock protected website",
+				rows: rows
+			)
+
+			let browserPID = getppid()
+			func current() -> Bool {
+				!Task.isCancelled && getppid() == browserPID && BrowserPasswordConnection.isRegistered(browser)
+			}
+
+			var releaseError: (any Error)?
+			var outcome: FaceApprovalCheck.Outcome = .unavailable
+			try await withBrowserFillLock {
+				let check = FaceApprovalCheck(store: enrollment, lockout: lockout)
+				outcome = await check.run(
+					subject: host,
+					details: details,
+					allowedFaceIDs: allowedIDs,
+					allowWhilePaused: true,
+					recordsGlobalLockout: false,
+					isStillWanted: { current() }
+				) { face in
+					guard current() else { return false }
+					let freshStore = WebsiteLockStore()
+					guard freshStore.isEnabled, let freshRule = freshStore.rule(forHost: host) else {
+						releaseError = BrowserHostFailure(
+							error: "\(host) is no longer locked by Gaze.",
+							errorCode: .validationFailed,
+							settingsTarget: SettingsTargets.websiteLock
+						)
+						return false
+					}
+					if let freshAllowed = freshRule.allowedFaceIDs, !freshAllowed.contains(face.id) {
+						releaseError = BrowserHostFailure(
+							error: "This face is no longer allowed to unlock \(host).",
+							errorCode: .faceRevoked,
+							settingsTarget: SettingsTargets.websiteLock
+						)
+						return false
+					}
+					do {
+						try reply(BrowserUnlockSiteResponse(
+							unlocked: true,
+							origin: origin,
+							lockEpoch: freshStore.lockEpoch,
+							verifiedFaceName: face.name,
+							relockPolicy: freshRule.relockPolicy,
+							ttlSeconds: freshRule.relockPolicy.ttlSeconds
+						))
+						return true
+					} catch {
+						releaseError = error
+						return false
+					}
+				}
+			}
+
+			let postFailure: BrowserHostFailure?
+			if outcome == .unavailable {
+				let latestRule = WebsiteLockStore().rule(forHost: host) ?? rule
+				postFailure = websiteLockReadinessFailure(
+					from: websiteLockReadinessSnapshot(enrollment: enrollment, rule: latestRule)
+				)
+			} else {
+				postFailure = nil
+			}
+			try resolveVerificationOutcome(
+				outcome,
+				releaseError: releaseError,
+				isStillCurrent: current(),
+				isRegistered: BrowserPasswordConnection.isRegistered(browser),
+				isLockedOut: false,
+				browserTitle: browser.title,
+				readinessFailure: postFailure
+			)
+		}
+	}
+
 	private static func verifyAccountWithFace(
 		request: BrowserPasswordRequest,
 		browser: AppFillTargets.Browser,
@@ -546,15 +906,7 @@ public enum BrowserPasswordNativeHost {
 		_ = try CameraDevice.trusted(pinnedID: assignedFace.cameraID)
 		_ = try CameraDevice.trusted(pinnedID: profile.face.cameraID)
 
-		let lockPath = FileManager.default.temporaryDirectory
-			.appendingPathComponent("com.pearleseed.Gaze.browser-fill.lock").path
-		let fd = open(lockPath, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
-		guard fd >= 0 else { throw PasskeyError.temporarilyUnavailable }
-		defer { close(fd) }
-		guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PasskeyError.temporarilyUnavailable }
-
 		let browserPID = getppid()
-		let check = FaceApprovalCheck(store: enrollment, lockout: lockout)
 		let isRelated = resolvedHost != requestHost
 		let rows: [(label: String, value: String)] = isRelated
 			? [("Account", account.username), ("Saved for", resolvedHost)]
@@ -569,19 +921,23 @@ public enum BrowserPasswordNativeHost {
 		}
 
 		var releaseError: (any Error)?
-		let outcome = await check.run(
-			subject: requestHost,
-			details: details,
-			verificationFace: profile.face,
-			isStillWanted: { current() }
-		) {
-			guard current() else { return false }
-			do {
-				try onApproved(vault, account, origin, resolvedHost)
-				return true
-			} catch {
-				releaseError = error
-				return false
+		var outcome: FaceApprovalCheck.Outcome = .unavailable
+		try await withBrowserFillLock {
+			let check = FaceApprovalCheck(store: enrollment, lockout: lockout)
+			outcome = await check.run(
+				subject: requestHost,
+				details: details,
+				verificationFace: profile.face,
+				isStillWanted: { current() }
+			) {
+				guard current() else { return false }
+				do {
+					try onApproved(vault, account, origin, resolvedHost)
+					return true
+				} catch {
+					releaseError = error
+					return false
+				}
 			}
 		}
 
@@ -654,6 +1010,224 @@ public enum BrowserPasswordNativeHost {
 				settingsTarget: nil
 			)
 		}
+	}
+
+	nonisolated static func lockEpochResponse(from store: WebsiteLockStore) -> BrowserLockEpochResponse {
+		BrowserLockEpochResponse(
+			enabled: store.isEnabled,
+			lockEpoch: store.lockEpoch,
+			rulesRevision: store.rulesRevision
+		)
+	}
+
+	nonisolated static func lockRulesResponse(
+		from store: WebsiteLockStore,
+		faceNames: [UUID: String]
+	) -> BrowserLockRulesResponse {
+		BrowserLockRulesResponse(
+			enabled: store.isEnabled,
+			lockEpoch: store.lockEpoch,
+			rulesRevision: store.rulesRevision,
+			defaultRelockPolicy: store.defaultRelockPolicy,
+			rules: store.rules.map { BrowserLockRuleSummary(rule: $0, faceNames: faceNames) }
+		)
+	}
+
+	nonisolated static func listSiteLockSummary(
+		forHost host: String,
+		store: WebsiteLockStore,
+		faceNames: [UUID: String]
+	) -> BrowserSiteLockSummary {
+		let enabled = store.isEnabled
+		let matchedRule = store.rule(forHost: host)
+		return BrowserSiteLockSummary(
+			enabled: enabled,
+			locked: enabled && matchedRule != nil,
+			rule: matchedRule.map { BrowserLockRuleSummary(rule: $0, faceNames: faceNames) },
+			lockEpoch: store.lockEpoch
+		)
+	}
+
+	nonisolated static func mutateLockRuleRequiresOwnerAuth(
+		action: BrowserPasswordRequest.MutateLockAction,
+		existingRule: WebsiteLockRule?,
+		proposedRule: WebsiteLockRule?
+	) -> Bool {
+		switch action {
+		case .remove:
+			return true
+		case .add, .update:
+			guard let existingRule, let proposedRule else { return false }
+			return WebsiteLockStore.isWeakening(from: existingRule, to: proposedRule)
+		}
+	}
+
+	nonisolated static func normalizeFaceIDs(_ ids: [UUID]?) -> [UUID]? {
+		guard let ids, !ids.isEmpty else { return nil }
+		var seen = Set<UUID>()
+		var deduplicated: [UUID] = []
+		deduplicated.reserveCapacity(ids.count)
+		for id in ids where seen.insert(id).inserted {
+			deduplicated.append(id)
+		}
+		return deduplicated.isEmpty ? nil : deduplicated
+	}
+
+	private static func faceNamesByID(from enrollment: FaceEnrollmentStore) -> [UUID: String] {
+		Dictionary(enrollment.faces.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+	}
+
+	private static func validatedEnabledFaceStore(requiring requestedFaces: [UUID]) throws -> FaceEnrollmentStore {
+		let enrollment = FaceEnrollmentStore()
+		guard !enrollment.isCorrupted else {
+			throw BrowserHostFailure(
+				error: "Gaze could not read your enrolled faces. Re-enroll in Gaze Settings.",
+				errorCode: .internalError,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		let enabledIDs = Set(enrollment.faces.filter(\.isEnabled).map(\.id))
+		guard !enabledIDs.isEmpty else {
+			throw BrowserHostFailure(
+				error: "Enroll or enable a face in Gaze Settings before assigning faces to Website Lock.",
+				errorCode: .noEnrolledFace,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		guard Set(requestedFaces).isSubset(of: enabledIDs) else {
+			throw BrowserHostFailure(
+				error: "One or more selected faces are no longer enabled in Gaze Settings.",
+				errorCode: .faceRevoked,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		return enrollment
+	}
+
+	private static func ensureSessionAndRegisteredBrowser(
+		_ browser: AppFillTargets.Browser,
+		lockedMessage: String
+	) throws {
+		guard AutofillConsoleSession.current() != nil else {
+			throw BrowserHostFailure(
+				error: lockedMessage,
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		guard BrowserPasswordConnection.isRegistered(browser) else {
+			throw BrowserHostFailure(
+				error: "Gaze is not connected to \(browser.title). Reconnect it in Gaze Settings.",
+				errorCode: .hostUnregistered,
+				settingsTarget: SettingsTargets.browserConnection
+			)
+		}
+	}
+
+	private static func withBrowserFillLock(_ body: () async throws -> Void) async throws {
+		let lockPath = FileManager.default.temporaryDirectory
+			.appendingPathComponent("com.pearleseed.Gaze.browser-fill.lock").path
+		let fd = open(lockPath, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
+		guard fd >= 0 else { throw PasskeyError.temporarilyUnavailable }
+		defer { close(fd) }
+		guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw PasskeyError.temporarilyUnavailable }
+		try await body()
+	}
+
+	private static func websiteLockReadinessSnapshot(
+		enrollment: FaceEnrollmentStore,
+		rule: WebsiteLockRule
+	) -> WebsiteLockReadinessSnapshot {
+		let enabledFaces = enrollment.faces.filter(\.isEnabled)
+		let allowedIDs = rule.allowedFaceIDs.map(Set.init)
+		let matchingFaces = allowedIDs.map { ids in enabledFaces.filter { ids.contains($0.id) } } ?? enabledFaces
+		let approvalContext = FaceApprovalCheck.resolveApprovalContext(
+			enabled: enabledFaces,
+			verificationFace: nil,
+			allowedFaceIDs: allowedIDs,
+			pinnedCameraID: enrollment.pinnedCameraID,
+			allowWhilePaused: true,
+			isPaused: Preferences.shared.isPaused,
+			isLockedOut: false,
+			recordsGlobalLockout: false
+		)
+		let hasTrustedCamera: Bool
+		if let approvalContext {
+			if approvalContext.usedBuiltInFallback {
+				hasTrustedCamera = true
+			} else {
+				hasTrustedCamera = (try? CameraDevice.trusted(
+					pinnedID: approvalContext.pinnedCameraID,
+					allowExternal: Preferences.shared.allowExternalCamera
+				)) != nil
+			}
+		} else {
+			hasTrustedCamera = false
+		}
+		return WebsiteLockReadinessSnapshot(
+			hasConsoleSession: AutofillConsoleSession.current() != nil,
+			enrollmentCorrupted: enrollment.isCorrupted,
+			cameraAuthorized: AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
+			hasEnabledFaces: !enabledFaces.isEmpty,
+			hasAllowedActiveFace: !matchingFaces.isEmpty,
+			hasTrustedCamera: hasTrustedCamera,
+			modelsAvailable: UnlockGuard.embedderBlocker() == nil && SpoofDetector.isAvailable
+		)
+	}
+
+	nonisolated static func websiteLockReadinessFailure(
+		from snapshot: WebsiteLockReadinessSnapshot
+	) -> BrowserHostFailure? {
+		if !snapshot.hasConsoleSession {
+			return BrowserHostFailure(
+				error: "Unlock your Mac before unlocking a protected website.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		if snapshot.enrollmentCorrupted {
+			return BrowserHostFailure(
+				error: "Gaze could not read your enrolled faces. Re-enroll in Gaze Settings.",
+				errorCode: .internalError,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.cameraAuthorized {
+			return BrowserHostFailure(
+				error: "Camera access is required. Allow Camera in Gaze Settings.",
+				errorCode: .cameraUnauthorized,
+				settingsTarget: SettingsTargets.permissions
+			)
+		}
+		if !snapshot.hasEnabledFaces {
+			return BrowserHostFailure(
+				error: "Enroll or enable a face in Gaze Settings, or unlock with Touch ID / Mac password.",
+				errorCode: .noEnrolledFace,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.hasAllowedActiveFace {
+			return BrowserHostFailure(
+				error: "None of the faces allowed for this website are enabled. Update the rule in Gaze Settings or unlock with Touch ID / Mac password.",
+				errorCode: .faceRevoked,
+				settingsTarget: SettingsTargets.websiteLock
+			)
+		}
+		if !snapshot.hasTrustedCamera {
+			return BrowserHostFailure(
+				error: "A trusted camera is unavailable for Website Lock. Check Camera settings or unlock with Touch ID / Mac password.",
+				errorCode: .builtInCameraRequired,
+				settingsTarget: SettingsTargets.face
+			)
+		}
+		if !snapshot.modelsAvailable {
+			return BrowserHostFailure(
+				error: "Face recognition models are currently unavailable in Gaze.",
+				errorCode: .temporarilyUnavailable,
+				settingsTarget: nil
+			)
+		}
+		return nil
 	}
 
 	private static func readinessSnapshot(
