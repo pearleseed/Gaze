@@ -240,12 +240,30 @@ function mockLockWorkerEnv({
     },
   };
 
+  function canReadTabUrl(tab) {
+    if (tabsGranted) return true;
+    if (typeof tab?.url !== 'string') return false;
+    try {
+      const parsed = new URL(tab.url);
+      return parsed.protocol === 'https:' && (originsSet.has(`${parsed.origin}/*`) || originsSet.has('https://*/*'));
+    } catch {
+      return false;
+    }
+  }
+
+  function projectTab(tab) {
+    if (!tab) return null;
+    if (canReadTabUrl(tab)) return { ...tab };
+    const { url: _hiddenUrl, ...withoutUrl } = tab;
+    return withoutUrl;
+  }
+
   const tabs = {
     onActivated: createEventTarget(),
     onUpdated: createEventTarget(),
     onRemoved: createEventTarget(),
     async get(tabId) {
-      return tabsList.find(t => t.id === tabId) || null;
+      return projectTab(tabsList.find(t => t.id === tabId) || null);
     },
     async query(queryInfo = {}) {
       let result = [...tabsList];
@@ -260,7 +278,7 @@ function mockLockWorkerEnv({
       }
       if (queryInfo.url) {
         const patterns = Array.isArray(queryInfo.url) ? queryInfo.url : [queryInfo.url];
-        result = result.filter(t => patterns.some(pat => {
+        result = result.filter(t => canReadTabUrl(t) && patterns.some(pat => {
           if (pat.endsWith('/*')) {
             const prefix = pat.slice(0, -1);
             return typeof t.url === 'string' && t.url.startsWith(prefix);
@@ -268,7 +286,7 @@ function mockLockWorkerEnv({
           return t.url === pat;
         }));
       }
-      return result;
+      return result.map(projectTab);
     },
     async sendMessage(tabId, message) {
       sentTabMessages.push({ tabId, ...message });
@@ -874,7 +892,15 @@ test('mutateLockRule remove cleans up host permission, dynamic script, leases, a
   assert.deepEqual(env.storage.session.siteLeases, {});
   assert.deepEqual(env.storage.session.lockedHosts, []);
   assert.equal(env.alarms.has('gaze-epoch-check'), false);
-  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.origin === 'https://mail.google.com'), true);
+  assert.equal(
+    env.sentTabMessages.some(m => m.type === 'siteLock:unlocked' && m.origin === 'https://mail.google.com' && m.tabId === 10),
+    true,
+  );
+  const activeTimer = env.timers.find(t => !t.cleared);
+  assert.ok(activeTimer);
+  env.badgeCalls.length = 0;
+  await activeTimer.fn();
+  assert.equal(env.badgeCalls.some(c => c.tabId === 10 && (c.text === 'LOCK' || c.text === 'OPEN')), false);
 });
 
 test('siteLock:unlock handles split cancellation (face aborts on tab navigate/close & popup disconnect, ownerAuth survives) and updates session + tabs', async () => {
@@ -1132,4 +1158,202 @@ test('badge updates prioritize LOCK/OPEN over hostIndex account counts and respe
   await env.bg.syncActiveTabBadge();
   assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 10 && c.text === 'LOCK'));
   assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === '2'));
+});
+
+test('concurrent lockAllSites / idle locked cancels popup face unlock and aborts stale ownerAuth / epoch / closed-tab unlocks', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+    ],
+    nowMs: 500_000,
+  });
+  await env.controller.syncLockedSites();
+  env.setManualNativeMode(true);
+
+  // 1) Popup-initiated mode:'face' unlock is cancelled when lockAllSites() runs
+  const popup = env.connectPopup();
+  popup.emitMessage({ type: 'popup:register', clientId: 'popup-face-race' });
+  const popupFacePromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'face',
+    origin: 'https://mail.google.com',
+    clientId: 'popup-face-race',
+  });
+  await env.flushMicrotasks();
+  const facePort = env.nativePorts.at(-1);
+  assert.equal(facePort.disconnected, false);
+
+  await env.controller.lockAllSites();
+  assert.equal(facePort.disconnected, true);
+  const faceResp = await popupFacePromise;
+  assert.equal(faceResp.ok, false);
+  assert.equal(faceResp.errorCode, 'cancelled');
+  assert.deepEqual(env.storage.session.siteLeases, {});
+
+  // 2) In-flight ownerAuth raced by chrome.idle 'locked' aborts without creating a lease or unlocking tabs
+  env.sentTabMessages.length = 0;
+  const ownerRacePromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'ownerAuth',
+    origin: 'https://mail.google.com',
+  });
+  await env.flushMicrotasks();
+  const ownerPort1 = env.nativePorts.at(-1);
+  await env.fireIdle('locked');
+  ownerPort1.emitMessage({
+    unlocked: true,
+    origin: 'https://mail.google.com',
+    lockEpoch: 'e1',
+    verifiedFaceName: 'Mac Owner',
+    relockPolicy: 'afterFiveMinutes',
+    ttlSeconds: 300,
+  });
+  const ownerRaceResp = await ownerRacePromise;
+  assert.equal(ownerRaceResp.ok, false);
+  assert.equal(ownerRaceResp.errorCode, 'cancelled');
+  assert.deepEqual(env.storage.session.siteLeases, {});
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:unlocked'), false);
+
+  // 3) In-flight ownerAuth with stale epoch (epoch bumped mid-prompt via lockEpoch) aborts without overwriting epoch
+  const staleEpochPromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'ownerAuth',
+    origin: 'https://mail.google.com',
+  });
+  await env.flushMicrotasks();
+  const ownerPort2 = env.nativePorts.at(-1);
+  env.setNativeState({ epoch: 'e2' });
+  env.setManualNativeMode(false);
+  await env.controller.syncLockedSites();
+  assert.equal(env.storage.session.lockEpoch, 'e2');
+  ownerPort2.emitMessage({
+    unlocked: true,
+    origin: 'https://mail.google.com',
+    lockEpoch: 'e1',
+    verifiedFaceName: 'Mac Owner',
+    relockPolicy: 'afterFiveMinutes',
+    ttlSeconds: 300,
+  });
+  const staleEpochResp = await staleEpochPromise;
+  assert.equal(staleEpochResp.ok, false);
+  assert.equal(staleEpochResp.errorCode, 'cancelled');
+  assert.equal(env.storage.session.lockEpoch, 'e2');
+  assert.deepEqual(env.storage.session.siteLeases, {});
+
+  // 4) In-flight ownerAuth for everyTime target tab closed mid-prompt aborts without persisting lease
+  env.setNativeState({
+    rules: [{ id: 'r1', host: 'mail.google.com', allowedFaceIDs: null, allowedFaceNames: [], relockPolicy: 'everyTime' }],
+  });
+  await env.controller.syncLockedSites();
+  env.setManualNativeMode(true);
+  const closedTabPromise = env.sendRuntimeMessage({
+    type: 'siteLock:unlock',
+    mode: 'ownerAuth',
+    origin: 'https://mail.google.com',
+    tabId: 10,
+  });
+  await env.flushMicrotasks();
+  const ownerPort3 = env.nativePorts.at(-1);
+  await env.fireTabRemoved(10);
+  ownerPort3.emitMessage({
+    unlocked: true,
+    origin: 'https://mail.google.com',
+    lockEpoch: 'e2',
+    verifiedFaceName: 'Mac Owner',
+    relockPolicy: 'everyTime',
+    ttlSeconds: null,
+  });
+  const closedTabResp = await closedTabPromise;
+  assert.equal(closedTabResp.ok, false);
+  assert.equal(closedTabResp.errorCode, 'cancelled');
+  assert.deepEqual(env.storage.session.siteLeases, {});
+});
+
+test('non-tab sender validation, tab origin spoofing rejection, and everyTime active-tab fallback', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    hasTabsPermission: true,
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'everyTime' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: false, url: 'https://mail.google.com/mail/u/0/' },
+      { id: 20, windowId: 1, active: true, url: 'https://other.example.com/' },
+    ],
+  });
+  await env.controller.syncLockedSites();
+
+  // Tab sender claiming message.origin different from sender.url is rejected
+  const spoofedTabStatus = await env.controller.handleMessage(
+    { type: 'siteLock:status', origin: 'https://mail.google.com' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/' }, frameId: 0, url: 'https://evil.com/' },
+  );
+  assert.equal(spoofedTabStatus.ok, false);
+  assert.equal(spoofedTabStatus.errorCode, 'invalidOrigin');
+
+  const spoofedTabUnlock = await env.controller.handleMessage(
+    { type: 'siteLock:unlock', origin: 'https://mail.google.com', mode: 'face' },
+    { tab: { id: 10, windowId: 1, url: 'https://mail.google.com/' }, frameId: 0, url: 'https://evil.com/' },
+  );
+  assert.equal(spoofedTabUnlock.ok, false);
+  assert.equal(spoofedTabUnlock.errorCode, 'invalidOrigin');
+
+  // Direct handleMessage calls with untrusted non-tab senders are rejected
+  const untrustedSenders = [
+    { id: 'untrusted-extension-id' },
+    { id: 'hoheimnlobcbodibboojfkingiloblmf', url: 'https://attacker.example/exploit.html' },
+    { id: 'hoheimnlobcbodibboojfkingiloblmf', origin: 'https://attacker.example' },
+    { url: 'chrome-extension://otherextensionid/popup.html' },
+  ];
+  for (const badSender of untrustedSenders) {
+    for (const msg of [
+      { type: 'siteLock:status', origin: 'https://mail.google.com' },
+      { type: 'siteLock:unlock', origin: 'https://mail.google.com', mode: 'ownerAuth' },
+      { type: 'siteLock:sync' },
+      { type: 'siteLock:lockAll' },
+      { type: 'siteLock:pendingPermissions' },
+    ]) {
+      const res = await env.controller.handleMessage(msg, badSender);
+      assert.equal(res.ok, false, `Expected rejection for ${msg.type} with ${JSON.stringify(badSender)}`);
+    }
+  }
+
+  // Trusted extension non-tab sender succeeds
+  const trustedSender = {
+    id: 'hoheimnlobcbodibboojfkingiloblmf',
+    url: 'chrome-extension://hoheimnlobcbodibboojfkingiloblmf/popup.html',
+    origin: 'chrome-extension://hoheimnlobcbodibboojfkingiloblmf',
+  };
+  const trustedStatus = await env.controller.handleMessage(
+    { type: 'siteLock:status', origin: 'https://mail.google.com' },
+    trustedSender,
+  );
+  assert.equal(trustedStatus.ok, true);
+  assert.equal(trustedStatus.locked, true);
+
+  // Popup everyTime unlock without tabId refuses to bind lease to active tab of an unrelated origin
+  const mismatchFallbackResp = await env.controller.handleMessage(
+    { type: 'siteLock:unlock', origin: 'https://mail.google.com', mode: 'ownerAuth' },
+    trustedSender,
+  );
+  assert.equal(mismatchFallbackResp.ok, false);
+  assert.equal(mismatchFallbackResp.errorCode, 'validationFailed');
+  assert.deepEqual(env.storage.session.siteLeases, {});
+});
+
+test('sendRelockToTab skips scripting.executeScript fallback when host permission is absent even with tabs permission granted', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: [],
+    hasTabsPermission: true,
+    nativeRules: [],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://mail.google.com/mail/u/0/' },
+    ],
+    rejectSendMessageForTabIds: new Set([10]),
+  });
+
+  await env.controller.seedLease('https://mail.google.com', { lockEpoch: 'e1', relockPolicy: 'afterFiveMinutes' });
+  await env.controller.lockAllSites();
+  assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:relock' && m.tabId === 10), true);
+  assert.deepEqual(env.executedScripts, []);
 });
