@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import LocalAuthentication
 
@@ -34,6 +35,8 @@ package enum BiometricGate {
 		case saveVaultPassword = "save a vault password"
 		case deleteVaultPassword = "delete a vault password"
 		case approveSudo = "approve sudo in Terminal with your face"
+		case changeWebsiteLock = "change Website Lock"
+		case unlockWebsite = "unlock a protected website"
 	}
 
 	package static var isAvailable: Bool {
@@ -63,17 +66,26 @@ package enum BiometricGate {
 	/// be left in is the one that decides who gets in.
 	@MainActor
 	package static func require(_ reason: Reason) async -> Bool {
-		await evaluate(reason)
+		await evaluate(reason, keepAccessoryPolicy: false)
 	}
 
 	@MainActor
-	private static func evaluate(_ reason: Reason) async -> Bool {
+	package static func require(_ reason: Reason, keepAccessoryPolicy: Bool) async -> Bool {
+		await evaluate(reason, keepAccessoryPolicy: keepAccessoryPolicy)
+	}
+
+	@MainActor
+	private static func evaluate(_ reason: Reason, keepAccessoryPolicy: Bool = false) async -> Bool {
 		let session = AutofillSessionLease()
 		guard session.isValid else { return false }
-		// The prompt is a system panel attached to this app. From an accessory app that
-		// never activates it can end up behind other windows, where it reads as the
-		// action having silently failed — so come forward first.
-		AppActivation.bringToFront()
+		if keepAccessoryPolicy {
+			NSApplication.shared.activate(ignoringOtherApps: true)
+		} else {
+			// The prompt is a system panel attached to this app. From an accessory app that
+			// never activates it can end up behind other windows, where it reads as the
+			// action having silently failed — so come forward first.
+			AppActivation.bringToFront()
+		}
 
 		let box = SendableLAContext()
 		session.onInvalidation = { box.invalidate() }

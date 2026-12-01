@@ -11,15 +11,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
 	private var invisibleWindowSweep: Timer?
 
-	/// The Finder extension's `gaze://app-lock/toggle` link. Each URL still goes
-	/// through face or password authorisation inside AppLockURLAction; the
-	/// click alone changes nothing.
+	/// Handles `gaze://settings?...` deep links and the Finder extension's
+	/// `gaze://app-lock/toggle` link. Settings links only navigate without mutating
+	/// stored data; App Lock links still go through face or password authorisation
+	/// inside AppLockURLAction.
 	func application(_ application: NSApplication, open urls: [URL]) {
-		guard urls.contains(where: { AppLockURLAction.bundleID(from: $0) != nil }) else { return }
+		if let target = urls.compactMap(SettingsURLAction.destination(from:)).last {
+			openSettingsFromDeepLink(target)
+		}
+
+		let appLockURLs = urls.filter { AppLockURLAction.bundleID(from: $0) != nil }
+		guard !appLockURLs.isEmpty else { return }
 		AppActivation.bringToFront(userInitiated: true)
 		Task { @MainActor in
 			let store = AppLockStore()
-			for url in urls { _ = await AppLockURLAction.perform(url: url, store: store) }
+			for url in appLockURLs { _ = await AppLockURLAction.perform(url: url, store: store) }
+		}
+	}
+
+	private func openSettingsFromDeepLink(_ target: SettingsDestinationTarget) {
+		AppActivation.bringToFront(userInitiated: true)
+		syncSettingsPresenter()
+		SettingsNavigator.shared.open(pane: target.pane, section: target.section)
+		guard SettingsNavigator.shared.presentSettings == nil else { return }
+		// Ensure SettingsOpenerSetup mounts if the menu bar icon was hidden before any window opened.
+		if !Preferences.shared.showsMenuBarIcon {
+			Preferences.shared.showsMenuBarIcon = true
+		}
+		DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+			MainActor.assumeIsolated {
+				self?.syncSettingsPresenter()
+				SettingsNavigator.shared.presentSettings?()
+			}
+		}
+	}
+
+	private func syncSettingsPresenter() {
+		if SettingsNavigator.shared.presentSettings == nil, let openSettings = AppActivation.openSettings {
+			SettingsNavigator.shared.presentSettings = openSettings
 		}
 	}
 

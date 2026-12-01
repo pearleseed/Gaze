@@ -37,8 +37,12 @@ package final class SettingsNavigator {
 	package init() {}
 
 	package func openUpdates() {
+		open(pane: "general", section: "updatesSection")
+	}
+
+	public func open(pane: String, section: String) {
 		nextToken &+= 1
-		pending = Request(pane: "general", section: "updatesSection", token: nextToken)
+		pending = Request(pane: pane, section: section, token: nextToken)
 		presentSettings?()
 	}
 }
