@@ -164,7 +164,7 @@ final class AppServices {
 		guard Self.executionPolicy == .normal, let faceApprovals else { return false }
 		let enabled = UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey)
 		if !enabled && vaultFill == nil {
-			return false
+			return true
 		}
 		let service = vaultFill ?? VaultPasswordFill(check: faceApprovals)
 		vaultFill = service

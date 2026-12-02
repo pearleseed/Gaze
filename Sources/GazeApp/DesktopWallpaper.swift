@@ -167,6 +167,7 @@ package final class DesktopWallpaper {
 	@ObservationIgnored private var fallbackPollTask: Task<Void, Never>?
 	@ObservationIgnored private let pollInterval: Duration
 	@ObservationIgnored private let onRefresh: (@MainActor () -> Void)?
+	@ObservationIgnored private let wallpaperURLProvider: (@MainActor () -> URL?)?
 
 	package var isFallbackPollingActive: Bool {
 		fallbackPollTask != nil && !activeTokenIDs.isEmpty
@@ -183,11 +184,13 @@ package final class DesktopWallpaper {
 	package init(
 		observeSystemEvents: Bool = true,
 		pollInterval: Duration = .seconds(2),
-		onRefresh: (@MainActor () -> Void)? = nil
+		onRefresh: (@MainActor () -> Void)? = nil,
+		wallpaperURLProvider: (@MainActor () -> URL?)? = nil
 	) {
 		self.observeSystemEvents = observeSystemEvents
 		self.pollInterval = pollInterval
 		self.onRefresh = onRefresh
+		self.wallpaperURLProvider = wallpaperURLProvider
 	}
 
 	isolated deinit {
@@ -287,6 +290,12 @@ package final class DesktopWallpaper {
 	/// Reload if the desktop picture has actually changed.
 	func load() {
 		guard !activeTokenIDs.isEmpty else { return }
+		if let wallpaperURLProvider {
+			resolveTask?.cancel()
+			resolveTask = nil
+			applyResolvedWallpaperURL(wallpaperURLProvider())
+			return
+		}
 		resolveTask?.cancel()
 		resolveTask = Task(priority: .utility) { [weak self] in
 			let aerial = await Self.aerialThumbnailURL()

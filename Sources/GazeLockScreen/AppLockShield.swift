@@ -294,7 +294,12 @@ package final class AppLockShield {
 	}
 
 	private func resolveTrackedPID(for bundleID: String) -> pid_t? {
-		if let pid = trackedPID, pid > 0, kill(pid, 0) == 0 {
+		if let pid = trackedPID,
+			pid > 0,
+			kill(pid, 0) == 0,
+			let running = NSRunningApplication(processIdentifier: pid),
+			!running.isTerminated,
+			running.bundleIdentifier == bundleID {
 			return pid
 		}
 		let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first

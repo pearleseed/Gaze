@@ -133,6 +133,7 @@ package final class AdminPromptApproval {
 	private let executionPolicy: UnlockExecutionPolicy
 	private let runningSecurityAgentsProvider: @MainActor () -> [pid_t]
 	private let isScreenLockedProvider: @MainActor () -> Bool
+	private let unlockRetryInterval: Duration
 	private let workspaceCenter: NotificationCenter
 	private let distributedCenter: NotificationCenter
 	private var isStarted = false
@@ -141,6 +142,8 @@ package final class AdminPromptApproval {
 	private var wasMonitoringActive = false
 	private var timer: Timer?
 	private var resumeTimer: Timer?
+	private var unlockRetryTask: Task<Void, Never>?
+	private var unlockRetryGeneration: UInt64 = 0
 	private var busy = false
 	private var approveTask: Task<Void, Never>?
 	private var approveGeneration: UInt64 = 0
@@ -148,6 +151,7 @@ package final class AdminPromptApproval {
 	/// Prompts already tried, so a refused or cancelled one is never retried.
 	private var handled: [AXUIElement] = []
 	private var axObservers: [pid_t: ManagedAXObserver] = [:]
+	private static let maxUnlockLagRetries = 8
 	private static let logger = Logger(subsystem: AppIdentity.loggerSubsystem, category: "AdminPrompt")
 	private nonisolated static let agentIdentifier = "com.apple.SecurityAgent"
 	/// `SecRequirement` is an immutable compiled Security framework expression;
@@ -217,6 +221,10 @@ package final class AdminPromptApproval {
 	}
 
 	package var isPollingActive: Bool { timer != nil }
+	package var isUnlockRetryActiveForTesting: Bool { unlockRetryTask != nil }
+	package static var frontmostAttributionForTesting: (bundleID: String?, pid: pid_t?) {
+		(frontmostBundleID, frontmostPID)
+	}
 
 	package convenience init(
 		store: FaceEnrollmentStore,
@@ -227,6 +235,7 @@ package final class AdminPromptApproval {
 		executionPolicy: UnlockExecutionPolicy = .current,
 		runningSecurityAgentsProvider: @escaping @MainActor () -> [pid_t] = AdminPromptApproval.defaultRunningSecurityAgents,
 		isScreenLockedProvider: @escaping @MainActor () -> Bool = AdminPromptApproval.defaultIsScreenLocked,
+		unlockRetryInterval: Duration = .milliseconds(250),
 		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
 		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
 	) {
@@ -237,6 +246,7 @@ package final class AdminPromptApproval {
 			executionPolicy: executionPolicy,
 			runningSecurityAgentsProvider: runningSecurityAgentsProvider,
 			isScreenLockedProvider: isScreenLockedProvider,
+			unlockRetryInterval: unlockRetryInterval,
 			workspaceCenter: workspaceCenter,
 			distributedCenter: distributedCenter
 		)
@@ -249,6 +259,7 @@ package final class AdminPromptApproval {
 		executionPolicy: UnlockExecutionPolicy = .current,
 		runningSecurityAgentsProvider: @escaping @MainActor () -> [pid_t] = AdminPromptApproval.defaultRunningSecurityAgents,
 		isScreenLockedProvider: @escaping @MainActor () -> Bool = AdminPromptApproval.defaultIsScreenLocked,
+		unlockRetryInterval: Duration = .milliseconds(250),
 		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
 		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
 	) {
@@ -259,6 +270,7 @@ package final class AdminPromptApproval {
 		self.executionPolicy = executionPolicy
 		self.runningSecurityAgentsProvider = runningSecurityAgentsProvider
 		self.isScreenLockedProvider = isScreenLockedProvider
+		self.unlockRetryInterval = unlockRetryInterval
 		self.workspaceCenter = workspaceCenter
 		self.distributedCenter = distributedCenter
 	}
@@ -341,6 +353,7 @@ package final class AdminPromptApproval {
 					MainActor.assumeIsolated {
 						guard let self else { return }
 						self.isLockedByNotification = false
+						self.cancelUnlockRetry()
 						self.syncTimerState()
 					}
 				}
@@ -405,6 +418,8 @@ package final class AdminPromptApproval {
 
 	private func tearDownActiveMonitoring() {
 		wasMonitoringActive = false
+		Self.frontmostBundleID = nil
+		Self.frontmostPID = nil
 		timer?.invalidate()
 		timer = nil
 		approveGeneration &+= 1
@@ -431,6 +446,7 @@ package final class AdminPromptApproval {
 	}
 
 	private func tearDownPowerAndLockObservers() {
+		cancelUnlockRetry()
 		isSleeping = false
 		isLockedByNotification = false
 		for observer in powerObservers {
@@ -446,6 +462,7 @@ package final class AdminPromptApproval {
 	private func tearDownTimersAndObservers() {
 		resumeTimer?.invalidate()
 		resumeTimer = nil
+		cancelUnlockRetry()
 		tearDownActiveMonitoring()
 		tearDownPowerAndLockObservers()
 		if let preferenceObserver {
@@ -455,6 +472,36 @@ package final class AdminPromptApproval {
 		if let passwordReplayObserver {
 			NotificationCenter.default.removeObserver(passwordReplayObserver)
 			self.passwordReplayObserver = nil
+		}
+	}
+
+	private func cancelUnlockRetry() {
+		unlockRetryGeneration &+= 1
+		unlockRetryTask?.cancel()
+		unlockRetryTask = nil
+	}
+
+	private func scheduleUnlockRetryIfNeeded() {
+		guard unlockRetryTask == nil else { return }
+		unlockRetryGeneration &+= 1
+		let generation = unlockRetryGeneration
+		let interval = unlockRetryInterval
+		unlockRetryTask = Task { [weak self] in
+			for _ in 0..<Self.maxUnlockLagRetries {
+				try? await Task.sleep(for: interval)
+				guard !Task.isCancelled, let self, self.unlockRetryGeneration == generation else { return }
+				self.syncTimerState()
+				if self.isMonitoringActive
+					|| !self.isStarted
+					|| !self.basePolicyEnabled
+					|| self.isPausedNow
+					|| self.isSleeping
+					|| self.isLockedByNotification {
+					break
+				}
+			}
+			guard let self, self.unlockRetryGeneration == generation else { return }
+			self.unlockRetryTask = nil
 		}
 	}
 
@@ -505,8 +552,14 @@ package final class AdminPromptApproval {
 
 		guard isMonitoringActive else {
 			tearDownActiveMonitoring()
+			if isStarted, basePolicyEnabled, !isPausedNow, !isSleeping, !isLockedByNotification, isScreenLockedProvider() {
+				scheduleUnlockRetryIfNeeded()
+			} else {
+				cancelUnlockRetry()
+			}
 			return
 		}
+		cancelUnlockRetry()
 
 		let becomingActive = !wasMonitoringActive
 		wasMonitoringActive = true
@@ -640,10 +693,11 @@ package final class AdminPromptApproval {
 			guard ContinuousClock.now >= pausedUntil else { return }
 			self.pausedUntil = nil
 		}
-		guard isMonitoringActive, !busy, check != nil, AXIsProcessTrusted(), AutofillConsoleSession.current() != nil else {
+		guard isMonitoringActive, !busy, let check, AXIsProcessTrusted(), AutofillConsoleSession.current() != nil else {
 			if !busy { handled.removeAll() }
 			return
 		}
+		guard !check.isBusy else { return }
 		let agentPIDs = runningSecurityAgentsProvider()
 		guard !agentPIDs.isEmpty else {
 			handled.removeAll()

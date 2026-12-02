@@ -1,6 +1,7 @@
 import Darwin
 import Foundation
 import GazeSecurity
+import os
 import Testing
 
 @Suite("Sudo PAM Install & Uninstall Scripts")
@@ -309,6 +310,125 @@ struct SudoInstallScriptTests {
 			Issue.record("Expected CancellationError")
 		} catch is CancellationError {
 			// expected
+		}
+	}
+
+	private nonisolated static func awaitDispatchGroup(_ group: DispatchGroup, on queue: DispatchQueue) async {
+		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+			group.notify(queue: queue) {
+				continuation.resume()
+			}
+		}
+	}
+
+	private nonisolated static func makeFinishedCounter(
+		_ counter: OSAllocatedUnfairLock<Int>,
+		group: DispatchGroup
+	) -> @Sendable (Bool) -> Void {
+		{ _ in
+			counter.withLock { $0 += 1 }
+			group.leave()
+		}
+	}
+
+	@Test @MainActor func privilegedRunnerSkipsZombieAskpassPromptWhenChildExits() async throws {
+		// 1. If the child is no longer running when "ask\n" is read on the FIFO queue,
+		// promptPassword never runs and completionGroup still leaves exactly once.
+		do {
+			var pipeFDs: [Int32] = [-1, -1]
+			#expect(Darwin.pipe(&pipeFDs) == 0)
+			let readFD = pipeFDs[0]
+			let writeFD = pipeFDs[1]
+			defer {
+				Darwin.close(readFD)
+				Darwin.close(writeFD)
+			}
+
+			let queue = DispatchQueue(label: "com.pearleseed.gaze.askpass-stopped-before-read", qos: .userInitiated)
+			let isRunning = OSAllocatedUnfairLock(initialState: false)
+			let promptCount = OSAllocatedUnfairLock(initialState: 0)
+			let finishedCount = OSAllocatedUnfairLock(initialState: 0)
+			let group = DispatchGroup()
+			group.enter()
+
+			let bytes = Array("ask\n".utf8)
+			bytes.withUnsafeBytes { buf in
+				_ = Darwin.write(writeFD, buf.baseAddress, buf.count)
+			}
+			SudoApproval.runAskpassFifoStepForTesting(
+				reqFD: readFD,
+				resPath: "/nonexistent/res.fifo",
+				queue: queue,
+				isRunning: isRunning,
+				promptPassword: { _ in
+					promptCount.withLock { $0 += 1 }
+					return "unused"
+				},
+				onFinished: Self.makeFinishedCounter(finishedCount, group: group)
+			)
+			await Self.awaitDispatchGroup(group, on: queue)
+			#expect(promptCount.withLock { $0 } == 0)
+			#expect(finishedCount.withLock { $0 } == 1)
+		}
+
+		// 2. If "ask\n" arrives while running, then the child exits before the @MainActor
+		// prompt task executes, promptPassword is skipped and completionGroup leaves once on queue.
+		do {
+			var pipeFDs: [Int32] = [-1, -1]
+			#expect(Darwin.pipe(&pipeFDs) == 0)
+			let readFD = pipeFDs[0]
+			let writeFD = pipeFDs[1]
+			defer {
+				Darwin.close(readFD)
+				Darwin.close(writeFD)
+			}
+
+			let queue = DispatchQueue(label: "com.pearleseed.gaze.askpass-exits-before-mainactor", qos: .userInitiated)
+			let isRunning = OSAllocatedUnfairLock(initialState: true)
+			let promptCount = OSAllocatedUnfairLock(initialState: 0)
+			let finishedCount = OSAllocatedUnfairLock(initialState: 0)
+			let group = DispatchGroup()
+			group.enter()
+
+			let bytes = Array("ask\n".utf8)
+			bytes.withUnsafeBytes { buf in
+				_ = Darwin.write(writeFD, buf.baseAddress, buf.count)
+			}
+			SudoApproval.runAskpassFifoStepForTesting(
+				reqFD: readFD,
+				resPath: "/nonexistent/res.fifo",
+				queue: queue,
+				isRunning: isRunning,
+				promptPassword: { _ in
+					promptCount.withLock { $0 += 1 }
+					return "unused"
+				},
+				onFinished: Self.makeFinishedCounter(finishedCount, group: group)
+			)
+			// Barrier ensures runFifoStep read "ask\n" and enqueued the @MainActor Task while
+			// MainActor is still executing this frame; flipping isRunning = false simulates
+			// process exit occurring before the @MainActor Task runs.
+			queue.sync {}
+			isRunning.withLock { $0 = false }
+
+			await Self.awaitDispatchGroup(group, on: queue)
+			#expect(promptCount.withLock { $0 } == 0)
+			#expect(finishedCount.withLock { $0 } == 1)
+		}
+
+		// 3. Repeated real child exits right after writing "ask\n" to req.fifo never hang or fail cleanup.
+		let exitRaceScript = #"""
+		req=$(sed -n "s/.*> '\([^']*\)'.*/\1/p" "$SUDO_ASKPASS" | head -n1)
+		[ -n "$req" ] && printf 'ask\n' > "$req"
+		exit 0
+		"""#
+		for _ in 0..<10 {
+			try await SudoApproval.runPrivileged(
+				"echo ok",
+				executableURL: URL(fileURLWithPath: "/bin/sh"),
+				arguments: ["-c", exitRaceScript],
+				promptPassword: { _ in nil }
+			)
 		}
 	}
 }

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import CoreGraphics
 import Foundation
 import GazeApp
 import GazeCore
@@ -250,14 +251,34 @@ struct IdleEfficiencyTests {
 		#expect(wallpaper.isFallbackPollingActive == false)
 	}
 
-	@Test func desktopWallpaperTiesSystemObserversAndBitmapLifetimeToPollingTokens() {
+	@Test func desktopWallpaperTiesSystemObserversAndBitmapLifetimeToPollingTokens() async throws {
+		let tempURL = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-wallpaper-\(UUID().uuidString).png")
+		defer { try? FileManager.default.removeItem(at: tempURL) }
+
+		let colorSpace = CGColorSpaceCreateDeviceRGB()
+		let ctx = try #require(CGContext(
+			data: nil,
+			width: 32,
+			height: 32,
+			bitsPerComponent: 8,
+			bytesPerRow: 32 * 4,
+			space: colorSpace,
+			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+		))
+		ctx.setFillColor(CGColor(red: 0.2, green: 0.45, blue: 0.85, alpha: 1.0))
+		ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+		let cgImage = try #require(ctx.makeImage())
+		let pngData = try #require(NSBitmapImageRep(cgImage: cgImage).representation(using: .png, properties: [:]))
+		try pngData.write(to: tempURL)
+
 		let wallpaper = DesktopWallpaper(
 			observeSystemEvents: true,
 			pollInterval: .seconds(2),
-			onRefresh: {}
+			wallpaperURLProvider: { tempURL }
 		)
 
-		// Zero observers/FSEvents active before any Settings -> Notch preview opens.
+		// Zero observers/FSEvents or cached bitmap before any Settings -> Notch preview opens.
 		#expect(wallpaper.isObservingSystemEventsForTesting == false)
 		#expect(wallpaper.isFallbackPollingActive == false)
 		#expect(wallpaper.image == nil)
@@ -266,9 +287,19 @@ struct IdleEfficiencyTests {
 		#expect(wallpaper.isObservingSystemEventsForTesting == true)
 		#expect(wallpaper.isFallbackPollingActive == true)
 
+		let deadline = ContinuousClock.now.advanced(by: .seconds(5))
+		while wallpaper.image == nil && ContinuousClock.now < deadline {
+			try? await Task.sleep(for: .milliseconds(10))
+		}
+		let loaded = try #require(wallpaper.image)
+		#expect(loaded.size.width > 0 && loaded.size.height > 0)
+
 		token.invalidate()
 		#expect(wallpaper.isObservingSystemEventsForTesting == false)
 		#expect(wallpaper.isFallbackPollingActive == false)
+		#expect(wallpaper.image == nil)
+
+		try? await Task.sleep(for: .milliseconds(40))
 		#expect(wallpaper.image == nil)
 	}
 
@@ -522,6 +553,152 @@ struct IdleEfficiencyTests {
 		#expect(lockedAtStart.isPollingActive == true)
 	}
 
+	@Test func adminPromptApprovalRetriesUnlockLagAndCancelsRetryOnLockSleepOrStop() async {
+		@MainActor final class ProbeState {
+			var agentPIDs: [pid_t] = [4242]
+			var isLocked = true
+		}
+		let preferences = makeIsolatedPreferences()
+		preferences.approveAdminPrompts = true
+		let state = ProbeState()
+		let workspace = NotificationCenter()
+		let distributed = NotificationCenter()
+
+		let service = AdminPromptApproval(
+			preferences: preferences,
+			isPasswordReplayEnabled: { true },
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { state.agentPIDs },
+			isScreenLockedProvider: { state.isLocked },
+			unlockRetryInterval: .milliseconds(20),
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { service.stop() }
+
+		service.start()
+		#expect(service.isMonitoringActive == false)
+
+		// 1. Lock, then post screenIsUnlocked while CGSSessionScreenIsLocked still lags as true.
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == false)
+
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(service.isMonitoringActive == false)
+		#expect(service.isPollingActive == false)
+		#expect(service.isUnlockRetryActiveForTesting == true)
+
+		// Flip session lock to false shortly after; bounded retry must automatically arm monitoring & polling.
+		try? await Task.sleep(for: .milliseconds(35))
+		state.isLocked = false
+		let armDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+		while (!service.isPollingActive || service.isUnlockRetryActiveForTesting)
+			&& ContinuousClock.now < armDeadline {
+			try? await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == true)
+		#expect(service.isUnlockRetryActiveForTesting == false)
+
+		// 2. Retry task cancels cleanly on screen lock, system sleep, and stop().
+		state.isLocked = true
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == true)
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == false)
+
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == true)
+		workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == false)
+
+		workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+		#expect(service.isUnlockRetryActiveForTesting == true)
+		service.stop()
+		#expect(service.isUnlockRetryActiveForTesting == false)
+
+		// 3. Bounded retry exhausts cleanly if session lock never clears.
+		let bounded = AdminPromptApproval(
+			preferences: preferences,
+			isPasswordReplayEnabled: { true },
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { true },
+			unlockRetryInterval: .milliseconds(5),
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { bounded.stop() }
+		bounded.start()
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(bounded.isUnlockRetryActiveForTesting == true)
+		let exhaustDeadline = ContinuousClock.now.advanced(by: .seconds(2))
+		while bounded.isUnlockRetryActiveForTesting && ContinuousClock.now < exhaustDeadline {
+			try? await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(bounded.isUnlockRetryActiveForTesting == false)
+		#expect(bounded.isMonitoringActive == false)
+	}
+
+	@Test func adminPromptApprovalClearsFrontmostAttributionOnTeardown() {
+		@MainActor final class ProbeState {
+			var isLocked = false
+		}
+		let preferences = makeIsolatedPreferences()
+		preferences.approveAdminPrompts = true
+		let state = ProbeState()
+		let workspace = NotificationCenter()
+		let distributed = NotificationCenter()
+		let currentApp = NSRunningApplication.current
+
+		let service = AdminPromptApproval(
+			preferences: preferences,
+			isPasswordReplayEnabled: { true },
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { state.isLocked },
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { service.stop() }
+
+		service.start()
+		#expect(service.isMonitoringActive == true)
+
+		func recordCurrentAppAsFrontmost() {
+			workspace.post(
+				name: NSWorkspace.didActivateApplicationNotification,
+				object: nil,
+				userInfo: [NSWorkspace.applicationUserInfoKey: currentApp]
+			)
+			#expect(AdminPromptApproval.frontmostAttributionForTesting.pid == currentApp.processIdentifier)
+			#expect(AdminPromptApproval.frontmostAttributionForTesting.bundleID == currentApp.bundleIdentifier)
+		}
+
+		// Screen lock clears attribution.
+		recordCurrentAppAsFrontmost()
+		state.isLocked = true
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.bundleID == nil)
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.pid == nil)
+
+		// Unlock -> record -> timed pause clears attribution.
+		state.isLocked = false
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		recordCurrentAppAsFrontmost()
+		preferences.pause(for: 60)
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.bundleID == nil)
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.pid == nil)
+
+		// Resume -> record -> stop clears attribution.
+		preferences.resume()
+		recordCurrentAppAsFrontmost()
+		service.stop()
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.bundleID == nil)
+		#expect(AdminPromptApproval.frontmostAttributionForTesting.pid == nil)
+	}
+
 	// MARK: - SettingsView External Refresh Coalescing
 
 	@Test func externalRefreshCoalescerSuppressesBurstsWithinWindowAndAllowsForcedOrExpiredRefreshes() {
@@ -570,34 +747,33 @@ struct IdleEfficiencyTests {
 	}
 
 	@Test func hotPlugCameraWaiterWakesOnConnectNotificationRechecksOnTimeoutAndStopsOnCancel() async {
-		// 1. Wakes immediately on AVCaptureDevice.wasConnectedNotification without waiting for deadline.
+		// 1. Wakes deterministically on AVCaptureDevice.wasConnectedNotification without waiting for deadline.
 		let center = NotificationCenter()
 		var checks = 0
 		var connectedCamera: String?
-		let postTask = Task {
-			try? await Task.sleep(for: .milliseconds(40))
-			connectedCamera = "usb-cam-1"
-			center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
-		}
 		let start = ContinuousClock.now
 		let connectOutcome = await LockWatcher.waitForHotPluggedCamera(
 			until: start.advanced(by: .seconds(5)),
 			notificationCenter: center,
 			shouldContinue: { true },
-			select: {
+			select: { () -> String? in
 				checks += 1
+				if checks == 1 {
+					connectedCamera = "usb-cam-1"
+					center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
+					return nil
+				}
 				return connectedCamera
 			}
 		)
-		await postTask.value
 		#expect(connectOutcome == .selected("usb-cam-1"))
 		#expect(checks == 2)
 		#expect(start.duration(to: .now) < .seconds(2))
 
-		// 2. On timeout without notification, re-checks once at deadline.
+		// 2. On timeout without notification, re-checks once at deadline and returns .selected or .timedOut.
 		var timeoutChecks = 0
-		let timeoutOutcome = await LockWatcher.waitForHotPluggedCamera(
-			until: ContinuousClock.now.advanced(by: .milliseconds(40)),
+		let timeoutSelected = await LockWatcher.waitForHotPluggedCamera(
+			until: ContinuousClock.now.advanced(by: .milliseconds(30)),
 			notificationCenter: center,
 			shouldContinue: { true },
 			select: {
@@ -605,10 +781,31 @@ struct IdleEfficiencyTests {
 				return timeoutChecks >= 2 ? "late-cam" : nil
 			}
 		)
-		#expect(timeoutOutcome == .selected("late-cam"))
+		#expect(timeoutSelected == .selected("late-cam"))
 		#expect(timeoutChecks == 2)
 
-		// 3. Cancellation exits promptly as .stopped.
+		var expiredChecks = 0
+		let timedOutOutcome = await LockWatcher.waitForHotPluggedCamera(
+			until: ContinuousClock.now.advanced(by: .milliseconds(30)),
+			notificationCenter: center,
+			shouldContinue: { true },
+			select: {
+				expiredChecks += 1
+				return nil as String?
+			}
+		)
+		#expect(timedOutOutcome == .timedOut)
+		#expect(expiredChecks == 2)
+
+		// 3. shouldContinue() == false and Task cancellation exit promptly as .stopped.
+		let stoppedByPolicy = await LockWatcher.waitForHotPluggedCamera(
+			until: ContinuousClock.now.advanced(by: .seconds(5)),
+			notificationCenter: center,
+			shouldContinue: { false },
+			select: { "unused" }
+		)
+		#expect(stoppedByPolicy == .stopped)
+
 		let cancelStart = ContinuousClock.now
 		let waiting = Task {
 			await LockWatcher.waitForHotPluggedCamera(
@@ -618,7 +815,7 @@ struct IdleEfficiencyTests {
 				select: { nil as String? }
 			)
 		}
-		try? await Task.sleep(for: .milliseconds(30))
+		try? await Task.sleep(for: .milliseconds(20))
 		waiting.cancel()
 		let cancelOutcome = await waiting.value
 		#expect(cancelOutcome == .stopped)

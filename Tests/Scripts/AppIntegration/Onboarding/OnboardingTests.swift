@@ -45,11 +45,6 @@ struct OnboardingTests {
 				"limitations": ["Render callbacks, not physical display scanout", "Camera and authentication services are test doubles"]],
 				options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("motion-cadence.json"))
 		}
-		let wallpaper = DesktopWallpaper.shared
-		let deadline = Date(timeIntervalSinceNow: 2)
-		while wallpaper.image == nil && Date() < deadline {
-			RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.05))
-		}
 		for scheme in [ColorScheme.dark, .light] {
 			app.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
 			for page in ReviewPage.allCases {

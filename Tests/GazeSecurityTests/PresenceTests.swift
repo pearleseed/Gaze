@@ -347,6 +347,7 @@ struct PresenceTests {
 			var leaseCount = 0
 			var locked = true
 			var idleSeconds: TimeInterval = 25
+			var displaySleepPrevented = false
 		}
 		let workspace = NotificationCenter()
 		let distributed = NotificationCenter()
@@ -356,45 +357,74 @@ struct PresenceTests {
 			store: store,
 			idleSecondsProvider: { state.idleSeconds },
 			isScreenLockedProvider: { state.locked },
-			displaySleepPreventedProvider: { false },
+			displaySleepPreventedProvider: { state.displaySleepPrevented },
+			isEnabledProvider: { true },
+			permissionsGrantedProvider: { true },
 			onLeaseCreatedForTesting: { state.leaseCount += 1 },
 			workspaceCenter: workspace,
 			distributedCenter: distributed
 		)
 		defer { watcher.stop() }
 
-		// While unlocked/unsuspended and idle >= 20 s, tickOnce runs immediately and skips
-		// AutofillSessionLease creation because isScreenLockedProvider() returns true.
+		// (a) Starting while locked initializes isSuspended == true and creates 0 leases even with idle >= 20 s.
 		watcher.start()
-		#expect(watcher.isSuspendedForTesting == false)
-		await Task.yield()
-		#expect(state.leaseCount == 0)
-
-		// Screen lock suspends loop immediately and prevents lease creation.
-		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
 		#expect(watcher.isSuspendedForTesting == true)
 		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
 		#expect(state.leaseCount == 0)
 
-		// Screen unlock resumes loop; idle < 20 s gates the loop into adaptive sleep without creating a lease.
+		// Unlock notification while session lock still reads true skips lease inside tickOnce().
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(watcher.isSuspendedForTesting == false)
+		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
+		#expect(state.leaseCount == 0)
+
+		// (b) Screen lock suspends loop immediately and prevents lease creation even with idle >= 20 s.
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(watcher.isSuspendedForTesting == true)
 		state.locked = false
+		state.idleSeconds = 25
+		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
+		#expect(state.leaseCount == 0)
+
+		// Screen unlock with idle < 20 s gates the loop into adaptive sleep without creating a lease.
 		state.idleSeconds = 5
 		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
 		#expect(watcher.isSuspendedForTesting == false)
 		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
 		#expect(state.leaseCount == 0)
 
-		// Sleep suspends, wake resumes (for both system sleep and display sleep).
+		// System and display sleep suspend immediately and prevent lease creation even with idle >= 20 s.
 		workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
 		#expect(watcher.isSuspendedForTesting == true)
+		state.idleSeconds = 25
+		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
+		#expect(state.leaseCount == 0)
+
+		state.idleSeconds = 5
 		workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
 		#expect(watcher.isSuspendedForTesting == false)
 
 		workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
 		#expect(watcher.isSuspendedForTesting == true)
+		state.idleSeconds = 25
+		await Task.yield()
+		try? await Task.sleep(for: .milliseconds(20))
+		#expect(state.leaseCount == 0)
+
+		// (c) Resuming with locked = false, idleSeconds = 25, displaySleepPrevented = true enters tickOnce()
+		// past the cheap guards, creates a lease, and returns cleanly before touching camera or ScreenLock.
+		state.displaySleepPrevented = true
 		workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
 		#expect(watcher.isSuspendedForTesting == false)
-		await Task.yield()
-		#expect(state.leaseCount == 0)
+		let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+		while state.leaseCount == 0 && ContinuousClock.now < deadline {
+			try? await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(state.leaseCount >= 1)
 	}
 }

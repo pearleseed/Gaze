@@ -123,6 +123,10 @@ package final class SudoApproval {
 				// Dispatch peer verification and request reading off the accept loop
 				// so one slow peer never stalls accepting another connection.
 				queue.async { [weak self] in
+					guard self != nil else {
+						Darwin.close(incoming)
+						return
+					}
 					guard let request = Self.readRequest(from: incoming) else {
 						Darwin.close(incoming)
 						return
@@ -487,13 +491,38 @@ package final class SudoApproval {
 		field.stringValue = ""
 		return response == .alertFirstButtonReturn ? value : nil
 	}
+
+	package static func runAskpassFifoStepForTesting(
+		reqFD: Int32,
+		resPath: String,
+		queue: DispatchQueue,
+		isRunning: OSAllocatedUnfairLock<Bool>,
+		cancelled: Bool = false,
+		promptPassword: @escaping @MainActor @Sendable (Int) async -> String?,
+		onFinished: @escaping @Sendable (Bool) -> Void
+	) {
+		let controlLock = OSAllocatedUnfairLock(
+			initialState: SudoAskpassBridge.ControlState(cancelled: cancelled)
+		)
+		SudoAskpassBridge.runFifoStep(
+			reqFD: reqFD,
+			resPath: resPath,
+			queue: queue,
+			attempt: 0,
+			userCancelled: false,
+			isRunning: isRunning,
+			controlLock: controlLock,
+			promptPassword: promptPassword,
+			onFinished: onFinished
+		)
+	}
 }
 
 /// Bridges `sudo -A`'s `SUDO_ASKPASS` helper back to Gaze over two private
 /// `0600` FIFOs in a `0700` temporary directory so passwords never touch disk,
 /// `argv`, or environment variables, and Touch ID (`pam_tid.so`) succeeds
 /// without ever raising a password prompt.
-private final class SudoAskpassBridge: Sendable {
+fileprivate final class SudoAskpassBridge: Sendable {
 	struct Outcome: Sendable {
 		let exitCode: Int32
 		let stderr: String
@@ -563,7 +592,7 @@ private final class SudoAskpassBridge: Sendable {
 		var continuation: CheckedContinuation<Int32, Never>?
 	}
 
-	private struct ControlState: Sendable {
+	fileprivate struct ControlState: Sendable {
 		var started = false
 		var terminated = false
 		var cancelled = false
@@ -665,6 +694,7 @@ private final class SudoAskpassBridge: Sendable {
 		let terminationState = OSAllocatedUnfairLock(initialState: TerminationState())
 
 		process.terminationHandler = { terminatedProcess in
+			isRunning.withLock { $0 = false }
 			controlLock.withLock { $0.terminated = true }
 			let status = terminatedProcess.terminationStatus
 			let continuation = terminationState.withLock { state -> CheckedContinuation<Int32, Never>? in
@@ -806,7 +836,7 @@ private final class SudoAskpassBridge: Sendable {
 		}
 	}
 
-	private static func runFifoStep(
+	fileprivate static func runFifoStep(
 		reqFD: Int32,
 		resPath: String,
 		queue: DispatchQueue,
@@ -824,8 +854,21 @@ private final class SudoAskpassBridge: Sendable {
 					return
 				}
 				guard line == "ask" else { continue }
+				guard isRunning.withLock({ $0 }) else {
+					onFinished(userCancelled)
+					return
+				}
 				let nextAttempt = attempt + 1
 				let task = Task { @MainActor in
+					guard !Task.isCancelled,
+						isRunning.withLock({ $0 }),
+						!controlLock.withLock({ $0.cancelled }) else {
+						controlLock.withLock { $0.activePromptTask = nil }
+						queue.async {
+							onFinished(userCancelled)
+						}
+						return
+					}
 					let password = await promptPassword(nextAttempt)
 					controlLock.withLock { $0.activePromptTask = nil }
 					let nextCancelled = userCancelled || (password == nil)

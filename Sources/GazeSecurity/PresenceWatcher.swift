@@ -27,6 +27,8 @@ package final class PresenceWatcher {
 	private let idleSecondsProvider: @MainActor () -> TimeInterval
 	private let isScreenLockedProvider: @MainActor () -> Bool
 	private let displaySleepPreventedProvider: @MainActor () -> Bool
+	private let isEnabledProvider: @MainActor () -> Bool
+	private let permissionsGrantedProvider: @MainActor () -> Bool
 	private let onLeaseCreatedForTesting: (@MainActor () -> Void)?
 	private let workspaceCenter: NotificationCenter
 	private let distributedCenter: NotificationCenter
@@ -47,6 +49,10 @@ package final class PresenceWatcher {
 		idleSecondsProvider: @escaping @MainActor () -> TimeInterval = PresenceWatcher.defaultIdleSeconds,
 		isScreenLockedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultIsScreenLocked,
 		displaySleepPreventedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultDisplaySleepIsPrevented,
+		isEnabledProvider: @escaping @MainActor () -> Bool = { Preferences.shared.walkAwayLock && !Preferences.shared.isPaused },
+		permissionsGrantedProvider: @escaping @MainActor () -> Bool = {
+			AXIsProcessTrusted() && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+		},
 		onLeaseCreatedForTesting: (@MainActor () -> Void)? = nil,
 		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
 		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
@@ -55,6 +61,8 @@ package final class PresenceWatcher {
 		self.idleSecondsProvider = idleSecondsProvider
 		self.isScreenLockedProvider = isScreenLockedProvider
 		self.displaySleepPreventedProvider = displaySleepPreventedProvider
+		self.isEnabledProvider = isEnabledProvider
+		self.permissionsGrantedProvider = permissionsGrantedProvider
 		self.onLeaseCreatedForTesting = onLeaseCreatedForTesting
 		self.workspaceCenter = workspaceCenter
 		self.distributedCenter = distributedCenter
@@ -67,9 +75,11 @@ package final class PresenceWatcher {
 	package func start() {
 		guard !isStarted else { return }
 		isStarted = true
-		isSuspended = false
+		isSuspended = isScreenLockedProvider()
 		installObservers()
-		spawnLoop()
+		if !isSuspended {
+			spawnLoop()
+		}
 		Self.logger.notice("Walk-away locking enabled; camera checks require idle input and permissions.")
 	}
 
@@ -114,8 +124,7 @@ package final class PresenceWatcher {
 					at: .now
 				)
 				if nextSleep > .zero {
-					let delay = max(.seconds(1), nextSleep)
-					try? await Task.sleep(for: delay, tolerance: min(.seconds(5), delay / 4))
+					try? await Task.sleep(for: nextSleep, tolerance: min(.seconds(5), nextSleep / 4))
 					guard !Task.isCancelled, self.generation == runningGeneration else { return }
 					continue
 				}
@@ -179,12 +188,10 @@ package final class PresenceWatcher {
 		guard schedule.permits(idleSeconds: idleSeconds, at: .now),
 			confirmationGeneration == nil,
 			UnlockExecutionPolicy.current.permitsAutomaticLocking,
-			Preferences.shared.walkAwayLock,
-			!Preferences.shared.isPaused,
+			isEnabledProvider(),
 			!isScreenLockedProvider(),
 			idleSeconds >= Self.armIdle,
-			AXIsProcessTrusted(),
-			AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+			permissionsGrantedProvider()
 		else { return false }
 
 		let session = AutofillSessionLease()
@@ -212,12 +219,12 @@ package final class PresenceWatcher {
 
 	private func decision(generation expected: UInt64, session: AutofillSessionLease,
 		absenceProven: Bool) -> PresenceLockDecision {
-		PresenceLockDecision(
+		let enabled = isEnabledProvider()
+		return PresenceLockDecision(
 			executionPermitsLocking: UnlockExecutionPolicy.current.permitsAutomaticLocking,
-			permissionsGranted: AXIsProcessTrusted()
-				&& AVCaptureDevice.authorizationStatus(for: .video) == .authorized,
-			walkAwayEnabled: Preferences.shared.walkAwayLock,
-			paused: Preferences.shared.isPaused,
+			permissionsGranted: permissionsGrantedProvider(),
+			walkAwayEnabled: enabled,
+			paused: !enabled,
 			cancelled: Task.isCancelled,
 			generationCurrent: expected == generation,
 			sessionUnlockedAndActive: session.isValid && !isScreenLockedProvider(),
