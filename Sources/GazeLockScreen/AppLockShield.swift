@@ -14,6 +14,27 @@ package enum AppLockScanState: Equatable, Sendable {
 	case resting
 }
 
+/// Adaptive polling and windowless-hide backoff policy for `AppLockShield`.
+package struct AppLockShieldFollowPolicy: Sendable {
+	package static func pollInterval(
+		shown: Bool,
+		hasAXObserver: Bool,
+		stationaryDuration: Duration
+	) -> (interval: Duration, tolerance: Duration) {
+		if !shown { return (.milliseconds(60), .milliseconds(10)) }
+		if hasAXObserver { return (.milliseconds(1500), .milliseconds(300)) }
+		if stationaryDuration >= .seconds(2) { return (.milliseconds(500), .milliseconds(100)) }
+		if stationaryDuration >= .milliseconds(500) { return (.milliseconds(250), .milliseconds(50)) }
+		return (.milliseconds(16), .milliseconds(4))
+	}
+
+	package static func windowlessHideDelay(hideAttempts: Int) -> Duration? {
+		let delays: [Duration] = [.milliseconds(500), .seconds(1), .seconds(2)]
+		guard hideAttempts >= 0, hideAttempts < delays.count else { return nil }
+		return delays[hideAttempts]
+	}
+}
+
 /// Mutable caption state shared with the hosted SwiftUI view.
 ///
 /// The hosting view outlives any single show, so the caption lives in an
@@ -26,6 +47,10 @@ package final class AppLockShieldStatus {
 	/// Drives the face the same way the lock-screen panel does: looking, the
 	/// frown when it can't help, and the smile when it's you.
 	package var phase: NotchCapsuleModel.Phase = .scanning
+	package var isVisible = false
+	package var shouldAnimateMark: Bool { isVisible && phase != .locked }
+
+	package init() {}
 }
 
 /// The lock over a locked app.
@@ -50,6 +75,7 @@ package final class AppLockShield {
 	private var window: AppLockShieldWindow?
 	private var escMonitor: Any?
 	private var bundleID: String?
+	private var trackedPID: pid_t?
 	private var appName = "this app"
 	/// Keeps the shield on the app's windows as they move, and waits for the first
 	/// window of an app that's still launching.
@@ -57,6 +83,13 @@ package final class AppLockShield {
 	/// Accessibility notifications for the locked app's windows moving and resizing, so
 	/// the shield moves with them immediately rather than on the next poll.
 	private var windowObserver: AXObserver?
+	private var windowObserverElement: AXUIElement?
+	private var windowObserverNotifications: [String] = []
+	private var pendingWindowSync = false
+	private var windowSyncGeneration: UInt64 = 0
+	private var lastFrameChangedAt: ContinuousClock.Instant = .now
+	private var windowlessSince: ContinuousClock.Instant = .now
+	private var hideAttempts = 0
 	/// Set once the face or password has let the person in, so a late scan report
 	/// can't turn "Unlocked" back into an error.
 	private var didUnlock = false
@@ -65,6 +98,15 @@ package final class AppLockShield {
 
 	package init(machine: AppLockStateMachine) {
 		self.machine = machine
+	}
+
+	isolated deinit {
+		clearEscMonitor()
+		followTask?.cancel()
+		followTask = nil
+		stopWindowObserver()
+		window?.orderOut(nil)
+		window = nil
 	}
 
 	/// Attaches this shield to an external trigger registration callback, so callers
@@ -84,9 +126,14 @@ package final class AppLockShield {
 		self.bundleID = bundleID
 		didUnlock = false
 		let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+		trackedPID = app?.processIdentifier
 		appName = app?.localizedName ?? "this app"
 		status.caption = "Looking for you"
 		status.phase = .scanning
+		status.isVisible = false
+		lastFrameChangedAt = .now
+		windowlessSince = .now
+		hideAttempts = 0
 
 		let window = AppLockShieldWindow()
 		window.contentView = shieldRoot(icon: app?.icon ?? NSWorkspace.shared.icon(forFile: "/Applications"))
@@ -156,25 +203,19 @@ package final class AppLockShield {
 	}
 
 	package func dismiss(hidingApp: Bool = true) {
-		stopFaceScan?()
-		clearEscMonitor()
-		followTask?.cancel()
-		followTask = nil
-		stopWindowObserver()
+		stopFollowingHooks()
 		if hidingApp, let id = bundleID {
-			NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.hide()
+			hideApplication(bundleID: id, pid: trackedPID)
 		}
+		trackedPID = nil
 		window?.orderOut(nil)
 		window = nil
 		bundleID = nil
 	}
 
 	private func dissolve() {
-		stopFaceScan?()
-		clearEscMonitor()
-		followTask?.cancel()
-		followTask = nil
-		stopWindowObserver()
+		stopFollowingHooks()
+		trackedPID = nil
 		bundleID = nil
 		guard let window else { return }
 		self.window = nil
@@ -196,13 +237,20 @@ package final class AppLockShield {
 	/// Orders out any existing window and clears its hooks, without hiding an
 	/// app. Re-entrant shows replace rather than stack.
 	private func teardownWindow() {
+		stopFollowingHooks()
+		trackedPID = nil
+		window?.orderOut(nil)
+		window = nil
+	}
+
+	private func stopFollowingHooks() {
 		stopFaceScan?()
 		clearEscMonitor()
 		followTask?.cancel()
 		followTask = nil
 		stopWindowObserver()
-		window?.orderOut(nil)
-		window = nil
+		status.isVisible = false
+		hideAttempts = 0
 	}
 
 	private func clearEscMonitor() {
@@ -219,31 +267,79 @@ package final class AppLockShield {
 	/// An app opened while locked has no window yet when it activates, so this waits
 	/// for one instead of covering the whole screen.
 	private func follow(bundleID: String) async {
-		var shown = false
-		var waited: Duration = .zero
 		while !Task.isCancelled, let window, self.bundleID == bundleID {
-			if let frame = Self.windowFrame(for: bundleID) {
-				if window.frame != frame { place(window, at: frame) }
-				if !shown {
-					window.alphaValue = 1
-					window.orderFront(nil)
-					shown = true
+			if let pid = resolveTrackedPID(for: bundleID), let frame = Self.windowFrame(forPID: pid) {
+				showOrUpdateShield(window, at: frame)
+			} else {
+				hideShieldIfVisible(window)
+				if windowlessSince.duration(to: .now) >= .seconds(3) {
+					guard let delay = AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: hideAttempts) else {
+						dismiss(hidingApp: false)
+						break
+					}
+					hideAttempts += 1
+					hideApplication(bundleID: bundleID, pid: trackedPID)
+					try? await Task.sleep(for: delay, tolerance: min(.milliseconds(200), delay / 5))
+					continue
 				}
-			} else if shown {
-				// Its windows went away (minimised or closed): nothing left to cover.
-				window.orderOut(nil)
-				shown = false
-			} else if waited >= .seconds(3) {
-				// Still no window after launching: keep the app out of the way instead.
-				NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.hide()
 			}
-			// Every display frame while shown, so a drag or resize is tracked smoothly
-			// rather than in visible steps.
-			// With Accessibility notifications the poll is only a safety net.
-			let step: Duration = !shown ? .milliseconds(60) : windowObserver != nil ? .milliseconds(100) : .milliseconds(16)
-			try? await Task.sleep(for: step)
-			waited += step
+			let stationaryDuration = lastFrameChangedAt.duration(to: .now)
+			let poll = AppLockShieldFollowPolicy.pollInterval(
+				shown: status.isVisible,
+				hasAXObserver: windowObserver != nil,
+				stationaryDuration: stationaryDuration
+			)
+			try? await Task.sleep(for: poll.interval, tolerance: poll.tolerance)
 		}
+	}
+
+	private func resolveTrackedPID(for bundleID: String) -> pid_t? {
+		if let pid = trackedPID, pid > 0, kill(pid, 0) == 0 {
+			return pid
+		}
+		let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
+		let newPID = app?.processIdentifier
+		if newPID != trackedPID {
+			trackedPID = newPID
+			if let app {
+				startWindowObserver(for: app)
+			} else {
+				stopWindowObserver()
+			}
+		}
+		return trackedPID
+	}
+
+	private func hideApplication(bundleID: String, pid: pid_t?) {
+		if let pid, pid > 0, let app = NSRunningApplication(processIdentifier: pid),
+			app.bundleIdentifier == bundleID {
+			app.hide()
+			return
+		}
+		NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.hide()
+	}
+
+	private func showOrUpdateShield(_ window: NSWindow, at frame: NSRect) {
+		let frameChanged = window.frame != frame
+		if frameChanged {
+			place(window, at: frame)
+			lastFrameChangedAt = .now
+		}
+		if !status.isVisible {
+			window.alphaValue = 1
+			window.orderFront(nil)
+			status.isVisible = true
+			lastFrameChangedAt = .now
+			hideAttempts = 0
+		}
+	}
+
+	private func hideShieldIfVisible(_ window: NSWindow) {
+		guard status.isVisible else { return }
+		window.orderOut(nil)
+		status.isVisible = false
+		windowlessSince = .now
+		hideAttempts = 0
 	}
 
 	/// Moves the shield with no implicit animation, so it sticks to the window instead of
@@ -258,34 +354,80 @@ package final class AppLockShield {
 
 	/// Called from the Accessibility observer whenever the app's windows move or change.
 	fileprivate func windowsChanged() {
-		guard let window, let bundleID, let frame = Self.windowFrame(for: bundleID) else { return }
-		if window.frame != frame { place(window, at: frame) }
+		guard !pendingWindowSync, window != nil, bundleID != nil else { return }
+		pendingWindowSync = true
+		let generation = windowSyncGeneration
+		DispatchQueue.main.async { [weak self] in
+			MainActor.assumeIsolated {
+				self?.flushPendingWindowSync(generation: generation)
+			}
+		}
+	}
+
+	private func flushPendingWindowSync(generation: UInt64) {
+		guard pendingWindowSync, windowSyncGeneration == generation else { return }
+		pendingWindowSync = false
+		syncWindowFrame()
+	}
+
+	private func syncWindowFrame() {
+		guard let window, let bundleID else { return }
+		if let pid = resolveTrackedPID(for: bundleID), let frame = Self.windowFrame(forPID: pid) {
+			showOrUpdateShield(window, at: frame)
+		} else {
+			hideShieldIfVisible(window)
+		}
 	}
 
 	private func startWindowObserver(for app: NSRunningApplication?) {
 		stopWindowObserver()
-		guard let pid = app?.processIdentifier, AXIsProcessTrusted() else { return }
+		guard let pid = app?.processIdentifier, pid > 0, AXIsProcessTrusted() else { return }
 		var created: AXObserver?
 		let callback: AXObserverCallback = { _, _, _, refcon in
-			guard let refcon else { return }
+			guard let refcon, Thread.isMainThread else { return }
 			let shield = Unmanaged<AppLockShield>.fromOpaque(refcon).takeUnretainedValue()
 			MainActor.assumeIsolated { shield.windowsChanged() }
 		}
 		guard AXObserverCreate(pid, callback, &created) == .success, let observer = created else { return }
 		let element = AXUIElementCreateApplication(pid)
 		let refcon = Unmanaged.passUnretained(self).toOpaque()
-		for name in [kAXWindowMovedNotification, kAXWindowResizedNotification, kAXFocusedWindowChangedNotification,
-			kAXWindowCreatedNotification, kAXUIElementDestroyedNotification] {
-			AXObserverAddNotification(observer, element, name as CFString, refcon)
+		let notifications = [
+			kAXWindowMovedNotification,
+			kAXWindowResizedNotification,
+			kAXFocusedWindowChangedNotification,
+			kAXWindowCreatedNotification,
+			kAXUIElementDestroyedNotification,
+			kAXApplicationHiddenNotification,
+			kAXWindowMiniaturizedNotification,
+		]
+		var registered: [String] = []
+		for name in notifications {
+			if AXObserverAddNotification(observer, element, name as CFString, refcon) == .success {
+				registered.append(name)
+			}
 		}
-		CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+		guard !registered.isEmpty else { return }
 		windowObserver = observer
+		windowObserverElement = element
+		windowObserverNotifications = registered
+		CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
 	}
 
 	private func stopWindowObserver() {
+		pendingWindowSync = false
+		windowSyncGeneration &+= 1
 		guard let observer = windowObserver else { return }
-		CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
 		windowObserver = nil
+		if let element = windowObserverElement {
+			for name in windowObserverNotifications {
+				AXObserverRemoveNotification(observer, element, name as CFString)
+			}
+		}
+		windowObserverElement = nil
+		windowObserverNotifications = []
+		let source = AXObserverGetRunLoopSource(observer)
+		CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+		CFRunLoopSourceInvalidate(source)
 	}
 
 	/// The union of the app's ordinary windows, in AppKit screen coordinates.
@@ -293,8 +435,8 @@ package final class AppLockShield {
 	/// Only layer-0 windows count: menu bar extras and popovers sit on other layers
 	/// and would stretch the shield across the screen. `CGWindowListCopyWindowInfo`
 	/// measures from the top-left of the main display; AppKit from the bottom-left.
-	private static func windowFrame(for bundleID: String) -> NSRect? {
-		guard let pid = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first?.processIdentifier,
+	private static func windowFrame(forPID pid: pid_t) -> NSRect? {
+		guard pid > 0,
 			let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
 				as? [[String: Any]],
 			let primaryHeight = NSScreen.screens.first?.frame.height
@@ -434,9 +576,9 @@ private struct AppLockShieldView: View {
 	private var shieldMark: some View {
 		if usesNativeMark {
 			NotchFaceMark(phase: status.phase, usesNativeAnimation: true,
-				colour: animationColour, active: true)
+				colour: animationColour, active: status.shouldAnimateMark)
 		} else {
-			GazeFaceMark(phase: status.phase, active: true)
+			GazeFaceMark(phase: status.phase, active: status.shouldAnimateMark)
 		}
 	}
 

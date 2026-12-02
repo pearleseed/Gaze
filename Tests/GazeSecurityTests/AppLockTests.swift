@@ -346,4 +346,34 @@ struct AppLockTests {
 		#expect(FinderLockMenu.bundleID(forAppURL: dir) == nil)
 		#expect(FinderLockMenu.bundleID(forAppURL: dir.appendingPathComponent("Missing.app", isDirectory: true)) == nil)
 	}
+
+	@Test func appLockShieldFollowPolicyBacksOffWhenStationaryOrAXActive() {
+		// Before initial window appears -> fast 60 ms discovery
+		#expect(AppLockShieldFollowPolicy.pollInterval(shown: false, hasAXObserver: true, stationaryDuration: .zero).interval == .milliseconds(60))
+		// With AXObserver active -> slow 1.5 s toleranced safety poll
+		let axPoll = AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: true, stationaryDuration: .zero)
+		#expect(axPoll.interval == .milliseconds(1500))
+		#expect(axPoll.tolerance >= .milliseconds(250))
+		// Without AXObserver: 16 ms while moving -> 250 ms after 0.5 s stationary -> 500 ms after 2 s stationary
+		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .zero).interval == .milliseconds(16))
+		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .milliseconds(600)).interval == .milliseconds(250))
+		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .seconds(2)).interval == .milliseconds(500))
+		// Windowless app hide stops after bounded attempts instead of spinning 60 ms forever
+		#expect(AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: 0) == .milliseconds(500))
+		#expect(AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: 2) == .seconds(2))
+		#expect(AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: 3) == nil)
+	}
+
+	@Test @MainActor func appLockShieldStatusDisablesMarkAnimationWhenLockedOrHidden() {
+		let status = AppLockShieldStatus()
+		status.phase = .scanning
+		status.isVisible = false
+		#expect(status.shouldAnimateMark == false)
+
+		status.isVisible = true
+		#expect(status.shouldAnimateMark == true)
+
+		status.phase = .locked
+		#expect(status.shouldAnimateMark == false)
+	}
 }
