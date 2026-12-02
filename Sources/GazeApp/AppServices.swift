@@ -149,6 +149,8 @@ final class AppServices {
 			appLockShield = shield
 			appLockRecognizer = recognizer
 		} else {
+			appLockRecognizer?.stop()
+			appLockShield?.dismiss()
 			appLockWatcher?.stop()
 			appLockWatcher = nil
 			appLockShield = nil

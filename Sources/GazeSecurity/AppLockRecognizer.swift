@@ -43,8 +43,9 @@ package final class AppLockRecognizer {
 	/// success path, chaining any previous `faceUnlockAttempt` handler.
 	package func attach(to shield: AppLockShield) {
 		let previous = shield.faceUnlockAttempt
-		shield.faceUnlockAttempt = { [weak self] bundleID in
+		shield.faceUnlockAttempt = { [weak self, weak shield] bundleID in
 			previous?(bundleID)
+			guard let shield else { return }
 			self?.startScan(bundleID: bundleID, shield: shield)
 		}
 		shield.stopFaceScan = { [weak self] in self?.stop() }
@@ -64,7 +65,14 @@ package final class AppLockRecognizer {
 		// Wait for the previous scan's camera to close first. Two sessions at once
 		// starved the new one of frames, which read as "camera stalled".
 		let previous = finishingTask
+		scanGeneration &+= 1
+		let myGeneration = scanGeneration
 		scanTask = Task { [weak self, weak shield] in
+			defer {
+				if let self, self.scanGeneration == myGeneration {
+					self.finishingTask = nil
+				}
+			}
 			await previous?.value
 			guard let self, let shield, !Task.isCancelled else { return }
 			await self.runScan(bundleID: bundleID, shield: shield)
@@ -77,8 +85,13 @@ package final class AppLockRecognizer {
 		scanTask = nil
 	}
 
+	isolated deinit {
+		stop()
+	}
+
 	/// The last scan, kept after `stop()` so the next one can wait for its camera.
 	private var finishingTask: Task<Void, Never>?
+	private var scanGeneration: UInt64 = 0
 
 	/// How long to keep looking while the shield is up before resting the camera.
 	/// Clicking the face starts looking again.
@@ -113,6 +126,7 @@ package final class AppLockRecognizer {
 			embedder.warmUp()
 			SpoofDetector.shared?.warmUp()
 		}
+		defer { warmUp.cancel() }
 		let started = ContinuousClock.now
 		var failures = 0
 		while !Task.isCancelled, started.duration(to: .now) < Self.lookingLimit {

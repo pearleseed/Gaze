@@ -1,5 +1,7 @@
 import Foundation
 import GazeCore
+import GazeLockScreen
+import GazeRecognition
 import GazeSecurity
 import Testing
 
@@ -259,5 +261,28 @@ struct AppLockTests {
 			#expect(!(await AppLockURLAction.perform(url: neverURL, store: store, authorize: { _ in true })))
 			#expect(!store.isLocked(bundleID))
 		}
+	}
+
+	@Test func appLockRecognizerAttachDoesNotRetainCycleAppLockShield() throws {
+		let (store, cleanup) = try makeIsolatedStore()
+		defer { cleanup() }
+		let machine = AppLockStateMachine(store: store)
+		let enrollment = FaceEnrollmentStore(
+			loadVault: { _ in nil },
+			storeVault: { _, _ in },
+			removeVault: { _ in }
+		)
+
+		weak var weakShield: AppLockShield?
+		weak var weakRecognizer: AppLockRecognizer?
+		do {
+			let shield = AppLockShield(machine: machine)
+			let recognizer = AppLockRecognizer(store: enrollment, machine: machine)
+			recognizer.attach(to: shield)
+			weakShield = shield
+			weakRecognizer = recognizer
+		}
+		#expect(weakShield == nil)
+		#expect(weakRecognizer == nil)
 	}
 }
