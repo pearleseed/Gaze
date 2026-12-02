@@ -1,10 +1,24 @@
 import AppKit
+import AVFoundation
 import Foundation
 import GazeCamera
 import GazeCore
 import GazeLockScreen
 import GazeRecognition
 import os
+
+/// Adaptive polling schedule for `LockWatcher.startUnlockWatchdog()`.
+package struct UnlockWatchdogSchedule: Sendable {
+	package static func nextSleep(elapsedLocked: Duration, unlockedStreak: Int) -> (interval: Duration, tolerance: Duration) {
+		if unlockedStreak > 0 {
+			return (.seconds(1), .milliseconds(100))
+		}
+		if elapsedLocked <= .seconds(10) {
+			return (.seconds(1), .milliseconds(200))
+		}
+		return (.seconds(3), .seconds(1))
+	}
+}
 
 extension LockWatcher {
 
@@ -229,20 +243,37 @@ extension LockWatcher {
 	/// Only an entry counts, so a pointer left parked at the notch does not loop scans.
 	internal func watchPointerForRetry() {
 		pointerRetry?.cancel()
-		let moves = CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved)
+		let initialMoves = CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved)
 		let startedInNotch = NotchMetrics.pointerIsInHoverZone()
 		pointerRetry = Task { [weak self] in
+			var lastMoves = initialMoves
 			var wasInNotch = startedInNotch
+			var isMoving = false
 			while !Task.isCancelled {
-				try? await Task.sleep(for: .milliseconds(250))
+				let interval: Duration = isMoving ? .milliseconds(250) : .milliseconds(500)
+				let tolerance: Duration = isMoving ? .milliseconds(50) : .milliseconds(100)
+				do { try await Task.sleep(for: interval, tolerance: tolerance) }
+				catch { return }
 				guard let self, !Task.isCancelled, self.isLocked else { return }
-				let inNotch = NotchMetrics.pointerIsInHoverZone()
-				let enteredNotch = inNotch && !wasInNotch
-				wasInNotch = inNotch
+				guard !Self.displaysAreAsleep() else {
+					isMoving = false
+					continue
+				}
+				let nowMoves = CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved)
+				let stationary = nowMoves == lastMoves
+				lastMoves = nowMoves
+				isMoving = !stationary
+				let enteredNotch: Bool
+				if stationary && !startedInNotch {
+					enteredNotch = false
+				} else {
+					let inNotch = NotchMetrics.pointerIsInHoverZone()
+					enteredNotch = inNotch && !wasInNotch
+					wasInNotch = inNotch
+				}
 				let needsNotchEntry = Self.manualInputObserved || self.cameraFailed
-				guard enteredNotch || (!needsNotchEntry
-					&& CGEventSource.counterForEventType(.hidSystemState, eventType: .mouseMoved) != moves) else { continue }
-				guard !self.screenSaverRunning, self.attempt == nil, !Self.displaysAreAsleep() else { continue }
+				guard enteredNotch || (!needsNotchEntry && nowMoves != initialMoves) else { continue }
+				guard !self.screenSaverRunning, self.attempt == nil else { continue }
 				if needsNotchEntry {
 					Self.manualInputObserved = false
 					Self.logger.notice("Pointer entered the notch; looking again.")
@@ -255,13 +286,18 @@ extension LockWatcher {
 		}
 	}
 
-	/// Two unlocked readings a second apart end the attempt as if the notification had come.
+	/// Two consecutive unlocked readings end the attempt as if the notification had come.
 	internal func startUnlockWatchdog() {
 		unlockWatchdog?.cancel()
+		let startedAt = ContinuousClock.now
 		unlockWatchdog = Task { [weak self] in
 			var unlockedReadings = 0
 			while !Task.isCancelled {
-				try? await Task.sleep(for: .seconds(1))
+				let next = UnlockWatchdogSchedule.nextSleep(
+					elapsedLocked: startedAt.duration(to: .now),
+					unlockedStreak: unlockedReadings)
+				do { try await Task.sleep(for: next.interval, tolerance: next.tolerance) }
+				catch { return }
 				guard let self, !Task.isCancelled, self.isLocked else { return }
 				unlockedReadings = Self.screenIsLocked() ? 0 : unlockedReadings + 1
 				if unlockedReadings >= 2 {
@@ -337,13 +373,29 @@ extension LockWatcher {
 				// Preserve camera preference order when several enrolled devices may return.
 				let startedAt = firstFrameAt == nil ? attemptStartedAt ?? .now : .now
 				let deadline = startedAt.advanced(by: LockWakePolicy.cameraStartupBudget)
-				while selected == nil, .now < deadline {
-					do { try await Task.sleep(for: .milliseconds(200)) }
-					catch { return nil }
-					guard attemptID == identifier, isLocked, !Task.isCancelled,
-						!Self.manualInputObserved, Preferences.shared.allowExternalCamera else { return nil }
-					available = CameraDevice.candidates(allowExternal: true).map(\.uniqueID)
-					selected = store.unlockCamera(allowExternal: true, available: available)
+				let outcome = await Self.waitForHotPluggedCamera(
+					until: deadline,
+					shouldContinue: { [weak self] in
+						guard let self else { return false }
+						return self.attemptID == identifier && self.isLocked
+							&& !Self.manualInputObserved && Preferences.shared.allowExternalCamera
+					},
+					select: { [self] in
+						let candidates = CameraDevice.candidates(allowExternal: true).map(\.uniqueID)
+						guard let choice = self.store.unlockCamera(allowExternal: true, available: candidates) else {
+							return nil as (available: [String], choice: (cameraID: String, faceIDs: [UUID]))?
+						}
+						return (candidates, choice)
+					}
+				)
+				switch outcome {
+				case .selected(let match):
+					available = match.available
+					selected = match.choice
+				case .timedOut:
+					selected = nil
+				case .stopped:
+					return nil
 				}
 			}
 		}
@@ -452,7 +504,61 @@ extension LockWatcher {
 		let challengeGate = UnlockChallengeGate(requiredActions: context.movementCount.rawValue)
 		return (camera, cameraRequestedAt, inputMonitor, evaluator, challenge, challengeGate)
 	}
+
+	package enum HotPlugWaitOutcome<T: Sendable>: Sendable {
+		case selected(T)
+		case timedOut
+		case stopped
+	}
+
+	/// Waits for `AVCaptureDevice.wasConnectedNotification` up to `deadline`, re-checking on connect
+	/// and once at timeout. Subscribes before the first check to avoid lost-notification races.
+	package static func waitForHotPluggedCamera<T: Sendable>(
+		until deadline: ContinuousClock.Instant,
+		notificationCenter: NotificationCenter = .default,
+		shouldContinue: @MainActor () -> Bool,
+		select: @MainActor () -> T?
+	) async -> HotPlugWaitOutcome<T> {
+		let (events, signal) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+		let observer = notificationCenter.addObserver(
+			forName: AVCaptureDevice.wasConnectedNotification,
+			object: nil,
+			queue: nil
+		) { _ in
+			signal.yield()
+		}
+		let timeoutTask = Task {
+			do { try await ContinuousClock().sleep(until: deadline) }
+			catch { return }
+			signal.finish()
+		}
+		defer {
+			notificationCenter.removeObserver(observer)
+			timeoutTask.cancel()
+			signal.finish()
+		}
+
+		var iterator = events.makeAsyncIterator()
+		while true {
+			guard shouldContinue(), !Task.isCancelled else { return .stopped }
+			if let selected = select() {
+				return .selected(selected)
+			}
+			guard ContinuousClock.now < deadline else {
+				return shouldContinue() && !Task.isCancelled ? .timedOut : .stopped
+			}
+			if await iterator.next() == nil {
+				guard shouldContinue(), !Task.isCancelled else { return .stopped }
+				if let selected = select() {
+					return .selected(selected)
+				}
+				return shouldContinue() && !Task.isCancelled ? .timedOut : .stopped
+			}
+		}
+	}
 }
+
+extension LockWatcher.HotPlugWaitOutcome: Equatable where T: Equatable {}
 
 /// Tracks attempt environment, Space-retry forgiveness, and manual-input interruption
 /// during a single unlock attempt.

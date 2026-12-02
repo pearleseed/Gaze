@@ -248,4 +248,32 @@ struct NotchLogicTests {
 		#expect(compact.glyphTop > notchInset + 6)
 		#expect(compact.glyphTop + compact.glyphSide + 30 < defaultHeight - 20)
 	}
+
+	@Test @MainActor func notchHoverZoneCacheReusesComputedRectsUntilScreenChangeNotification() {
+		var screenQueries = 0
+		let center = NotificationCenter()
+		let cache = NotchHoverZoneCache(notificationCenter: center) {
+			screenQueries += 1
+			return [CGRect(x: 500, y: 800, width: 280, height: 40)]
+		}
+		defer { cache.stop() }
+
+		#expect(cache.contains(CGPoint(x: 600, y: 820)) == true)
+		// Inclusive on top/right edges just like NotchMetrics.zone(_:includes:)
+		#expect(cache.contains(CGPoint(x: 780, y: 840)) == true)
+		#expect(cache.contains(CGPoint(x: 100, y: 100)) == false)
+		#expect(screenQueries == 1)
+
+		center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+		#expect(cache.contains(CGPoint(x: 600, y: 820)) == true)
+		#expect(screenQueries == 2)
+
+		// After stop(), observer is removed so screen-change notifications no longer invalidate.
+		cache.stop()
+		_ = cache.contains(CGPoint(x: 600, y: 820))
+		#expect(screenQueries == 3)
+		center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
+		_ = cache.contains(CGPoint(x: 600, y: 820))
+		#expect(screenQueries == 3)
+	}
 }

@@ -62,11 +62,13 @@ package enum NotchMetrics {
 		point.x >= zone.minX && point.x <= zone.maxX && point.y >= zone.minY && point.y <= zone.maxY
 	}
 
+	@MainActor
+	private static let hoverZoneCache = NotchHoverZoneCache()
+
 	/// Whether the pointer is over the notch area of any display right now.
 	@MainActor
 	package static func pointerIsInHoverZone() -> Bool {
-		let point = NSEvent.mouseLocation
-		return NSScreen.screens.contains { zone(hoverZone(on: $0), includes: point) }
+		hoverZoneCache.contains(NSEvent.mouseLocation)
 	}
 
 	/// The rectangle the notch itself occupies, in screen coordinates.
@@ -78,5 +80,63 @@ package enum NotchMetrics {
 			y: screen.frame.maxY - height,
 			width: width,
 			height: height)
+	}
+}
+
+/// Caches computed notch hover-zone rectangles and invalidates them on display topology changes.
+@MainActor
+package final class NotchHoverZoneCache {
+
+	private let notificationCenter: NotificationCenter
+	private let zonesProvider: @MainActor () -> [CGRect]
+	private var cachedZones: [CGRect]?
+	private var observer: NSObjectProtocol?
+
+	package init(
+		notificationCenter: NotificationCenter = .default,
+		zonesProvider: @escaping @MainActor () -> [CGRect] = {
+			NSScreen.screens.map { NotchMetrics.hoverZone(on: $0) }
+		}
+	) {
+		self.notificationCenter = notificationCenter
+		self.zonesProvider = zonesProvider
+		self.observer = notificationCenter.addObserver(
+			forName: NSApplication.didChangeScreenParametersNotification,
+			object: nil,
+			queue: nil
+		) { [weak self] _ in
+			if Thread.isMainThread {
+				MainActor.assumeIsolated { self?.invalidate() }
+			} else {
+				Task { @MainActor [weak self] in self?.invalidate() }
+			}
+		}
+	}
+
+	isolated deinit {
+		stop()
+	}
+
+	package func invalidate() {
+		cachedZones = nil
+	}
+
+	package func stop() {
+		if let observer {
+			notificationCenter.removeObserver(observer)
+			self.observer = nil
+		}
+		cachedZones = nil
+	}
+
+	package func contains(_ point: CGPoint) -> Bool {
+		let zones: [CGRect]
+		if let cachedZones {
+			zones = cachedZones
+		} else {
+			zones = zonesProvider()
+			cachedZones = zones
+		}
+		return zones.contains { NotchMetrics.zone($0, includes: point) }
 	}
 }

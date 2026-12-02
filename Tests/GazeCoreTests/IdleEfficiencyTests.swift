@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import GazeApp
 import GazeCore
@@ -517,5 +518,88 @@ struct IdleEfficiencyTests {
 		// Disappear/reset clears the window.
 		coalescer.reset()
 		#expect(coalescer.shouldRefresh(now: t0.advanced(by: .milliseconds(205))) == true)
+	}
+
+	// MARK: - LockWatcher Watchdog Schedule & Camera Hot-Plug Waiter
+
+	@Test func unlockWatchdogScheduleBacksOffWhenLockedIdleAndStaysFastOnFirstUnlockReading() {
+		// First 10 s after lock: 1 s polling
+		let early = UnlockWatchdogSchedule.nextSleep(elapsedLocked: .seconds(2), unlockedStreak: 0)
+		#expect(early.interval == .seconds(1))
+		#expect(early.tolerance == .milliseconds(200))
+
+		let boundary = UnlockWatchdogSchedule.nextSleep(elapsedLocked: .seconds(10), unlockedStreak: 0)
+		#expect(boundary.interval == .seconds(1))
+		#expect(boundary.tolerance == .milliseconds(200))
+
+		// Idle locked (> 10 s) with 0 unlocked readings: 3 s polling with 1 s tolerance
+		let idle = UnlockWatchdogSchedule.nextSleep(elapsedLocked: .seconds(30), unlockedStreak: 0)
+		#expect(idle.interval == .seconds(3))
+		#expect(idle.tolerance == .seconds(1))
+
+		// As soon as 1 unlocked reading is seen, drop back to 1 s verification for the 2nd consecutive check
+		let confirming = UnlockWatchdogSchedule.nextSleep(elapsedLocked: .seconds(120), unlockedStreak: 1)
+		#expect(confirming.interval == .seconds(1))
+		#expect(confirming.tolerance == .milliseconds(100))
+
+		let earlyConfirming = UnlockWatchdogSchedule.nextSleep(elapsedLocked: .seconds(2), unlockedStreak: 1)
+		#expect(earlyConfirming.interval == .seconds(1))
+		#expect(earlyConfirming.tolerance == .milliseconds(100))
+	}
+
+	@Test func hotPlugCameraWaiterWakesOnConnectNotificationRechecksOnTimeoutAndStopsOnCancel() async {
+		// 1. Wakes immediately on AVCaptureDevice.wasConnectedNotification without waiting for deadline.
+		let center = NotificationCenter()
+		var checks = 0
+		var connectedCamera: String?
+		let postTask = Task {
+			try? await Task.sleep(for: .milliseconds(40))
+			connectedCamera = "usb-cam-1"
+			center.post(name: AVCaptureDevice.wasConnectedNotification, object: nil)
+		}
+		let start = ContinuousClock.now
+		let connectOutcome = await LockWatcher.waitForHotPluggedCamera(
+			until: start.advanced(by: .seconds(5)),
+			notificationCenter: center,
+			shouldContinue: { true },
+			select: {
+				checks += 1
+				return connectedCamera
+			}
+		)
+		await postTask.value
+		#expect(connectOutcome == .selected("usb-cam-1"))
+		#expect(checks == 2)
+		#expect(start.duration(to: .now) < .seconds(2))
+
+		// 2. On timeout without notification, re-checks once at deadline.
+		var timeoutChecks = 0
+		let timeoutOutcome = await LockWatcher.waitForHotPluggedCamera(
+			until: ContinuousClock.now.advanced(by: .milliseconds(40)),
+			notificationCenter: center,
+			shouldContinue: { true },
+			select: {
+				timeoutChecks += 1
+				return timeoutChecks >= 2 ? "late-cam" : nil
+			}
+		)
+		#expect(timeoutOutcome == .selected("late-cam"))
+		#expect(timeoutChecks == 2)
+
+		// 3. Cancellation exits promptly as .stopped.
+		let cancelStart = ContinuousClock.now
+		let waiting = Task {
+			await LockWatcher.waitForHotPluggedCamera(
+				until: ContinuousClock.now.advanced(by: .seconds(10)),
+				notificationCenter: center,
+				shouldContinue: { !Task.isCancelled },
+				select: { nil as String? }
+			)
+		}
+		try? await Task.sleep(for: .milliseconds(30))
+		waiting.cancel()
+		let cancelOutcome = await waiting.value
+		#expect(cancelOutcome == .stopped)
+		#expect(cancelStart.duration(to: .now) < .seconds(2))
 	}
 }
