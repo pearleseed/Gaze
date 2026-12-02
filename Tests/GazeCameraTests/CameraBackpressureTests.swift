@@ -455,4 +455,25 @@ struct CameraBackpressureTests {
 		#expect(fullController.evidenceContinuity.revision != fullRevision)
 		#expect(fullAbsences == [.detectionFailed])
 	}
+
+	@Test func sampleProxyPresenceOnlyThrottlesFramesWithinMinimumInterval() throws {
+		let runner = CountingVisionRunner(faces: [])
+		let outputs = Mutex<[SampleProxy.Output]>([])
+		let proxy = SampleProxy(
+			analysisMode: .presenceOnly,
+			makeVisionRunner: { _ in runner },
+			onOutput: { output in outputs.withLock { $0.append(output) } }
+		)
+
+		let buffer = try makeStubPixelBuffer()
+		let t0 = ContinuousClock.now
+		proxy.process(buffer: buffer, capturedAt: t0)
+		proxy.process(buffer: buffer, capturedAt: t0.advanced(by: .milliseconds(33)))
+		proxy.process(buffer: buffer, capturedAt: t0.advanced(by: .milliseconds(150)))
+		proxy.process(buffer: buffer, capturedAt: t0.advanced(by: .milliseconds(200)))
+
+		#expect(SampleProxy.presenceMinimumInterval == .milliseconds(200))
+		#expect(runner.recordedCounts.rectangles == 2)
+		#expect(outputs.withLock { $0.count } == 2)
+	}
 }

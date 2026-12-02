@@ -1,5 +1,7 @@
+import AppKit
 import Foundation
 import GazeCamera
+import GazeRecognition
 import GazeSecurity
 import Testing
 
@@ -320,5 +322,79 @@ struct PresenceTests {
 		let completion = t0.advanced(by: .milliseconds(4_650))
 		let finalOut = CameraController.sanitizeForQueue(.presence(verdict: .noFace, capturedAt: completion), now: completion)
 		#expect(feed(finalOut, frameID: nextID, observedAt: completion) == .absent)
+	}
+
+	@Test func presenceScheduleComputesAdaptiveSleepDuration() {
+		var schedule = PresenceCheckSchedule()
+		let t0 = ContinuousClock.now
+		// 3 s idle -> 17 s remaining until 20 s threshold
+		#expect(schedule.nextSleepDuration(idleSeconds: 3, at: t0) == .seconds(17))
+		// 19.6 s idle -> clamped to 1 s minimum floor
+		#expect(schedule.nextSleepDuration(idleSeconds: 19.6, at: t0) == .seconds(1))
+		// 25 s idle and no cooldown -> ready now (.zero)
+		#expect(schedule.nextSleepDuration(idleSeconds: 25, at: t0) == .zero)
+		// After finishing a check -> wait full 30 s retry cooldown
+		schedule.finished(at: t0)
+		#expect(schedule.nextSleepDuration(idleSeconds: 25, at: t0.advanced(by: .seconds(5))) == .seconds(25))
+		// Invalid idle falls back to idleRequired
+		#expect(schedule.nextSleepDuration(idleSeconds: .nan, at: t0) == .seconds(20))
+		#expect(schedule.nextSleepDuration(idleSeconds: -1, at: t0) == .seconds(20))
+		#expect(schedule.nextSleepDuration(idleSeconds: .infinity, at: t0) == .seconds(20))
+	}
+
+	@Test @MainActor func presenceWatcherSuspendsOnLockAndSkipsLeaseWhenIdleChecksFail() async {
+		@MainActor final class ProbeState {
+			var leaseCount = 0
+			var locked = true
+			var idleSeconds: TimeInterval = 25
+		}
+		let workspace = NotificationCenter()
+		let distributed = NotificationCenter()
+		let state = ProbeState()
+		let store = FaceEnrollmentStore(loadVault: { _ in nil })
+		let watcher = PresenceWatcher(
+			store: store,
+			idleSecondsProvider: { state.idleSeconds },
+			isScreenLockedProvider: { state.locked },
+			displaySleepPreventedProvider: { false },
+			onLeaseCreatedForTesting: { state.leaseCount += 1 },
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { watcher.stop() }
+
+		// While unlocked/unsuspended and idle >= 20 s, tickOnce runs immediately and skips
+		// AutofillSessionLease creation because isScreenLockedProvider() returns true.
+		watcher.start()
+		#expect(watcher.isSuspendedForTesting == false)
+		await Task.yield()
+		#expect(state.leaseCount == 0)
+
+		// Screen lock suspends loop immediately and prevents lease creation.
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(watcher.isSuspendedForTesting == true)
+		await Task.yield()
+		#expect(state.leaseCount == 0)
+
+		// Screen unlock resumes loop; idle < 20 s gates the loop into adaptive sleep without creating a lease.
+		state.locked = false
+		state.idleSeconds = 5
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(watcher.isSuspendedForTesting == false)
+		await Task.yield()
+		#expect(state.leaseCount == 0)
+
+		// Sleep suspends, wake resumes (for both system sleep and display sleep).
+		workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+		#expect(watcher.isSuspendedForTesting == true)
+		workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+		#expect(watcher.isSuspendedForTesting == false)
+
+		workspace.post(name: NSWorkspace.screensDidSleepNotification, object: nil)
+		#expect(watcher.isSuspendedForTesting == true)
+		workspace.post(name: NSWorkspace.screensDidWakeNotification, object: nil)
+		#expect(watcher.isSuspendedForTesting == false)
+		await Task.yield()
+		#expect(state.leaseCount == 0)
 	}
 }

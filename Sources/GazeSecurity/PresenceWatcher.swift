@@ -24,49 +24,174 @@ package final class PresenceWatcher {
 	private static let sampleInterval: Duration = .milliseconds(800)
 
 	private let store: FaceEnrollmentStore
+	private let idleSecondsProvider: @MainActor () -> TimeInterval
+	private let isScreenLockedProvider: @MainActor () -> Bool
+	private let displaySleepPreventedProvider: @MainActor () -> Bool
+	private let onLeaseCreatedForTesting: (@MainActor () -> Void)?
+	private let workspaceCenter: NotificationCenter
+	private let distributedCenter: NotificationCenter
 	private var loop: Task<Void, Never>?
 	private var confirmationGeneration: UInt64?
 	private var generation: UInt64 = 0
 	private var activeCamera: CameraController?
 	private var schedule = PresenceCheckSchedule()
+	private var isStarted = false
+	private var isSuspended = false
+	private var workspaceObservers: [NSObjectProtocol] = []
+	private var distributedObservers: [NSObjectProtocol] = []
 
-	package init(store: FaceEnrollmentStore) {
+	package var isSuspendedForTesting: Bool { isSuspended }
+
+	package init(
+		store: FaceEnrollmentStore,
+		idleSecondsProvider: @escaping @MainActor () -> TimeInterval = PresenceWatcher.defaultIdleSeconds,
+		isScreenLockedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultIsScreenLocked,
+		displaySleepPreventedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultDisplaySleepIsPrevented,
+		onLeaseCreatedForTesting: (@MainActor () -> Void)? = nil,
+		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
+	) {
 		self.store = store
+		self.idleSecondsProvider = idleSecondsProvider
+		self.isScreenLockedProvider = isScreenLockedProvider
+		self.displaySleepPreventedProvider = displaySleepPreventedProvider
+		self.onLeaseCreatedForTesting = onLeaseCreatedForTesting
+		self.workspaceCenter = workspaceCenter
+		self.distributedCenter = distributedCenter
+	}
+
+	isolated deinit {
+		stop()
 	}
 
 	package func start() {
-		guard loop == nil else { return }
-		generation &+= 1
-		let runningGeneration = generation
-		loop = Task { [weak self] in
-			while !Task.isCancelled {
-				try? await Task.sleep(for: Self.tick)
-				guard let self, !Task.isCancelled, self.generation == runningGeneration else { return }
-				await self.tickOnce()
-			}
-		}
+		guard !isStarted else { return }
+		isStarted = true
+		isSuspended = false
+		installObservers()
+		spawnLoop()
 		Self.logger.notice("Walk-away locking enabled; camera checks require idle input and permissions.")
 	}
 
 	package func stop() {
+		isStarted = false
+		isSuspended = false
+		removeObservers()
+		cancelLoopAndCamera()
+		schedule = PresenceCheckSchedule()
+	}
+
+	private func suspend() {
+		guard isStarted, !isSuspended else { return }
+		isSuspended = true
+		cancelLoopAndCamera()
+	}
+
+	private func resume() {
+		guard isStarted, isSuspended else { return }
+		isSuspended = false
+		spawnLoop()
+	}
+
+	private func cancelLoopAndCamera() {
 		generation &+= 1
 		loop?.cancel()
 		loop = nil
 		activeCamera?.stop()
 		activeCamera = nil
 		confirmationGeneration = nil
-		schedule = PresenceCheckSchedule()
+	}
+
+	private func spawnLoop() {
+		guard isStarted, !isSuspended, loop == nil else { return }
+		generation &+= 1
+		let runningGeneration = generation
+		loop = Task { [weak self] in
+			while !Task.isCancelled {
+				guard let self, self.generation == runningGeneration else { return }
+				let nextSleep = self.schedule.nextSleepDuration(
+					idleSeconds: self.idleSecondsProvider(),
+					at: .now
+				)
+				if nextSleep > .zero {
+					let delay = max(.seconds(1), nextSleep)
+					try? await Task.sleep(for: delay, tolerance: min(.seconds(5), delay / 4))
+					guard !Task.isCancelled, self.generation == runningGeneration else { return }
+					continue
+				}
+				let didRunCheck = await self.tickOnce()
+				guard !Task.isCancelled, self.generation == runningGeneration else { return }
+				if !didRunCheck {
+					try? await Task.sleep(for: Self.tick, tolerance: min(.seconds(5), Self.tick / 4))
+				}
+			}
+		}
+	}
+
+	private func installObservers() {
+		guard workspaceObservers.isEmpty, distributedObservers.isEmpty else { return }
+		distributedObservers.append(
+			distributedCenter.addObserver(
+				forName: Notification.Name("com.apple.screenIsLocked"),
+				object: nil,
+				queue: .main
+			) { [weak self] _ in
+				MainActor.assumeIsolated { self?.suspend() }
+			}
+		)
+		distributedObservers.append(
+			distributedCenter.addObserver(
+				forName: Notification.Name("com.apple.screenIsUnlocked"),
+				object: nil,
+				queue: .main
+			) { [weak self] _ in
+				MainActor.assumeIsolated { self?.resume() }
+			}
+		)
+		for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+			workspaceObservers.append(
+				workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+					MainActor.assumeIsolated { self?.suspend() }
+				}
+			)
+		}
+		for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+			workspaceObservers.append(
+				workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+					MainActor.assumeIsolated { self?.resume() }
+				}
+			)
+		}
+	}
+
+	private func removeObservers() {
+		for observer in workspaceObservers { workspaceCenter.removeObserver(observer) }
+		workspaceObservers.removeAll()
+		for observer in distributedObservers { distributedCenter.removeObserver(observer) }
+		distributedObservers.removeAll()
 	}
 
 	// MARK: - The check
 
-	private func tickOnce() async {
-		guard schedule.permits(idleSeconds: Self.idleSeconds(), at: .now),
-			confirmationGeneration == nil else { return }
+	@discardableResult
+	private func tickOnce() async -> Bool {
+		let idleSeconds = idleSecondsProvider()
+		guard schedule.permits(idleSeconds: idleSeconds, at: .now),
+			confirmationGeneration == nil,
+			UnlockExecutionPolicy.current.permitsAutomaticLocking,
+			Preferences.shared.walkAwayLock,
+			!Preferences.shared.isPaused,
+			!isScreenLockedProvider(),
+			idleSeconds >= Self.armIdle,
+			AXIsProcessTrusted(),
+			AVCaptureDevice.authorizationStatus(for: .video) == .authorized
+		else { return false }
+
 		let session = AutofillSessionLease()
+		onLeaseCreatedForTesting?()
 		defer { session.invalidate() }
 		let myGeneration = generation
-		guard decision(generation: myGeneration, session: session, absenceProven: true).allowsLock else { return }
+		guard decision(generation: myGeneration, session: session, absenceProven: true).allowsLock else { return false }
 
 		confirmationGeneration = myGeneration
 		defer {
@@ -76,12 +201,13 @@ package final class PresenceWatcher {
 				schedule.finished(at: .now)
 			}
 		}
-		guard let capturedAt = await confirmedAbsence(generation: myGeneration, session: session) else { return }
+		guard let capturedAt = await confirmedAbsence(generation: myGeneration, session: session) else { return true }
 		let now = ContinuousClock.now
 		guard decision(generation: myGeneration, session: session,
-			absenceProven: capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge).allowsLock else { return }
+			absenceProven: capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge).allowsLock else { return true }
 		Self.logger.notice("Sustained absence detected; requesting screen lock.")
 		ScreenLock.now()
+		return true
 	}
 
 	private func decision(generation expected: UInt64, session: AutofillSessionLease,
@@ -94,9 +220,9 @@ package final class PresenceWatcher {
 			paused: Preferences.shared.isPaused,
 			cancelled: Task.isCancelled,
 			generationCurrent: expected == generation,
-			sessionUnlockedAndActive: session.isValid,
-			inputIdle: Self.idleSeconds() >= Self.armIdle,
-			displayAssertionHeld: Self.displaySleepIsPrevented(),
+			sessionUnlockedAndActive: session.isValid && !isScreenLockedProvider(),
+			inputIdle: idleSecondsProvider() >= Self.armIdle,
+			displayAssertionHeld: displaySleepPreventedProvider(),
 			absenceProven: absenceProven)
 	}
 
@@ -188,11 +314,22 @@ package final class PresenceWatcher {
 	// MARK: - System state
 
 	/// Seconds since the last keyboard or pointer event anywhere in the session.
-	private static func idleSeconds() -> TimeInterval {
+	package static func defaultIdleSeconds() -> TimeInterval {
 		// `~0` is the documented "any event type" wildcard; there is no named constant for
 		// it, and asking per-type would miss whichever type the user is actually using.
 		guard let any = CGEventType(rawValue: ~0) else { return 0 }
 		return CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: any)
+	}
+
+	/// Queries the window server for whether the current session screen is locked.
+	package static func defaultIsScreenLocked() -> Bool {
+		guard
+			let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+			let locked = session["CGSSessionScreenIsLocked"] as? Bool
+		else {
+			return false
+		}
+		return locked
 	}
 
 	private static func seconds(_ duration: Duration) -> TimeInterval {
@@ -201,7 +338,7 @@ package final class PresenceWatcher {
 	}
 
 	/// Display-awake assertions suppress checks; they are not proof of media playback.
-	private static func displaySleepIsPrevented() -> Bool {
+	package static func defaultDisplaySleepIsPrevented() -> Bool {
 		var byProcess: Unmanaged<CFDictionary>?
 		guard IOPMCopyAssertionsByProcess(&byProcess) == kIOReturnSuccess,
 			let processes = byProcess?.takeRetainedValue() as? [NSNumber: [[String: Any]]]

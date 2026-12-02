@@ -721,6 +721,7 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 		}
 	}
 
+	package static let presenceMinimumInterval: Duration = .milliseconds(200)
 	private static let nextFrameToken = Atomic<UInt64>(1)
 
 	private static func allocateFrameToken() -> UInt64 {
@@ -735,6 +736,7 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 	private let landmarksRequest = VNDetectFaceLandmarksRequest()
 	private let qualityRequest = VNDetectFaceCaptureQualityRequest()
 	private let allowsBystanders: Bool
+	private var lastPresenceProcessedAt: ContinuousClock.Instant?
 
 	package init(
 		analysisMode: CameraAnalysisMode = .full,
@@ -789,7 +791,15 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 	}
 
 	package func process(buffer: CVPixelBuffer, capturedAt: ContinuousClock.Instant) {
-		if analysisMode == .full {
+		if analysisMode == .presenceOnly {
+			if let last = lastPresenceProcessedAt,
+				capturedAt >= last,
+				last.duration(to: capturedAt) < Self.presenceMinimumInterval
+			{
+				return
+			}
+			lastPresenceProcessedAt = capturedAt
+		} else {
 			SceneBrightness.record(buffer, at: capturedAt)
 		}
 
