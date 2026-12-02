@@ -40,6 +40,10 @@ package final class SudoApproval {
 		self.check = check
 	}
 
+	isolated deinit {
+		stop()
+	}
+
 	/// Binds the socket and starts answering requests. Safe to call twice.
 	package func start() {
 		guard source == nil else { return }
@@ -116,14 +120,21 @@ package final class SudoApproval {
 					if errno == EINTR { continue }
 					return
 				}
-				// Peer verification and the one-line read block briefly, so they
-				// stay on this background queue; only the face check itself
-				// needs the main actor.
-				guard let request = Self.readRequest(from: incoming) else {
-					Darwin.close(incoming)
-					continue
+				// Dispatch peer verification and request reading off the accept loop
+				// so one slow peer never stalls accepting another connection.
+				queue.async { [weak self] in
+					guard let request = Self.readRequest(from: incoming) else {
+						Darwin.close(incoming)
+						return
+					}
+					Task { [weak self] in
+						guard let self else {
+							Darwin.close(request.fd)
+							return
+						}
+						await self.decide(request)
+					}
 				}
-				Task { [weak self] in await self?.decide(request) }
 			}
 		}
 		reader.setCancelHandler { Darwin.close(fd); unlink(path) }
@@ -185,6 +196,10 @@ package final class SudoApproval {
 			logger.notice("Rejected a sudo request from pid \(peerPid, privacy: .public): not /usr/bin/sudo.")
 			return nil
 		}
+		let flags = fcntl(fd, F_GETFL)
+		if flags >= 0, (flags & O_NONBLOCK) != 0 {
+			_ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+		}
 		var noSigPipe: Int32 = 1
 		setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
 		var timeout = timeval(tv_sec: 2, tv_usec: 0)
@@ -192,18 +207,26 @@ package final class SudoApproval {
 		setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 		var bytes: [UInt8] = []
 		bytes.reserveCapacity(128)
-		while bytes.count < 512 {
-			var byte: UInt8 = 0
-			let received = Darwin.read(fd, &byte, 1)
-			if received < 0 {
-				if errno == EINTR { continue }
-				return nil
+		let completed = withUnsafeTemporaryAllocation(of: UInt8.self, capacity: 512) { buffer -> Bool in
+			guard let base = buffer.baseAddress else { return false }
+			while bytes.count < 512 {
+				let remaining = 512 - bytes.count
+				let received = Darwin.read(fd, base, remaining)
+				if received < 0 {
+					if errno == EINTR { continue }
+					return false
+				}
+				if received == 0 { return false }
+				let chunk = UnsafeBufferPointer(start: base, count: received)
+				if let newlineIndex = chunk.firstIndex(of: 10) {
+					bytes.append(contentsOf: chunk[..<newlineIndex])
+					return true
+				}
+				bytes.append(contentsOf: chunk)
 			}
-			if received == 0 { return nil }
-			if byte == 10 { break }
-			bytes.append(byte)
+			return true
 		}
-		guard !bytes.isEmpty, let line = String(bytes: bytes, encoding: .utf8),
+		guard completed, !bytes.isEmpty, let line = String(bytes: bytes, encoding: .utf8),
 			line.hasPrefix("SUDO ") else { return nil }
 		let rest = line.dropFirst("SUDO ".count)
 		guard let tab = rest.firstIndex(of: "\t") else { return nil }
@@ -233,21 +256,39 @@ package final class SudoApproval {
 		return true
 	}
 
-	private func decide(_ request: Request) async {
-		defer { Darwin.close(request.fd) }
-		func reply(_ text: String) {
-			text.withCString { pointer in
-				var sent = 0
-				let count = Int(strlen(pointer))
-				while sent < count {
-					let written = Darwin.write(request.fd, pointer.advanced(by: sent), count - sent)
-					if written < 0 {
-						if errno == EINTR { continue }
-						return
-					}
-					if written <= 0 { return }
-					sent += written
+	private nonisolated static func write(fd: Int32, text: String) {
+		_ = fcntl(fd, F_SETNOSIGPIPE, 1)
+		text.withCString { pointer in
+			var sent = 0
+			let count = Int(strlen(pointer))
+			while sent < count {
+				let written = Darwin.write(fd, pointer.advanced(by: sent), count - sent)
+				if written < 0 {
+					if errno == EINTR { continue }
+					return
 				}
+				if written <= 0 { return }
+				sent += written
+			}
+		}
+	}
+
+	private func decide(_ request: Request) async {
+		let fd = request.fd
+		var handedOffFD = false
+		defer {
+			if !handedOffFD {
+				DispatchQueue.global(qos: .userInitiated).async {
+					Darwin.close(fd)
+				}
+			}
+		}
+		func reply(_ text: String) {
+			guard !handedOffFD else { return }
+			handedOffFD = true
+			DispatchQueue.global(qos: .userInitiated).async {
+				Self.write(fd: fd, text: text)
+				Darwin.close(fd)
 			}
 		}
 		// One request at a time: a second sudo while the panel is busy waits
@@ -517,12 +558,83 @@ private final class SudoAskpassBridge: Sendable {
 		self.askpassPath = askpass
 	}
 
+	private struct TerminationState: Sendable {
+		var status: Int32?
+		var continuation: CheckedContinuation<Int32, Never>?
+	}
+
+	private struct ControlState: Sendable {
+		var started = false
+		var terminated = false
+		var cancelled = false
+		var activePromptTask: Task<Void, Never>?
+	}
+
+	private final class PipeCollector: Sendable {
+		private let handle: FileHandle
+		private let readLock = NSLock()
+		private let state = OSAllocatedUnfairLock(initialState: State())
+
+		private struct State: Sendable {
+			var data = Data()
+			var isDrained = false
+		}
+
+		init(handle: FileHandle) {
+			self.handle = handle
+			handle.readabilityHandler = { [weak self] fileHandle in
+				guard let self else {
+					fileHandle.readabilityHandler = nil
+					return
+				}
+				self.consumeAvailable(from: fileHandle)
+			}
+		}
+
+		private func consumeAvailable(from fileHandle: FileHandle) {
+			var shouldClearHandler = false
+			readLock.withLock {
+				let alreadyDrained = state.withLock { $0.isDrained }
+				guard !alreadyDrained else { return }
+				let chunk = fileHandle.availableData
+				if chunk.isEmpty {
+					state.withLock { $0.isDrained = true }
+					shouldClearHandler = true
+				} else {
+					state.withLock { $0.data.append(chunk) }
+				}
+			}
+			if shouldClearHandler {
+				fileHandle.readabilityHandler = nil
+			}
+		}
+
+		func drainRemaining() -> Data {
+			handle.readabilityHandler = nil
+			return readLock.withLock {
+				let alreadyDrained = state.withLock { $0.isDrained }
+				if !alreadyDrained {
+					let remaining = (try? handle.readToEnd()) ?? Data()
+					return state.withLock { state in
+						state.isDrained = true
+						if !remaining.isEmpty {
+							state.data.append(remaining)
+						}
+						return state.data
+					}
+				}
+				return state.withLock { $0.data }
+			}
+		}
+	}
+
 	func run(
 		executableURL: URL,
 		arguments: [String],
 		promptPassword: @escaping @MainActor @Sendable (Int) async -> String?
 	) async throws -> Outcome {
 		defer { try? FileManager.default.removeItem(atPath: tempDir) }
+		try Task.checkCancellation()
 
 		// Open req.fifo O_RDWR before spawning the child so reads block cleanly
 		// across multiple retries and shutdown can always wake the reader with "DONE\n".
@@ -531,7 +643,6 @@ private final class SudoAskpassBridge: Sendable {
 			throw SudoApprovalError.scriptFailed("Could not open askpass request pipe.")
 		}
 		_ = fcntl(reqFD, F_SETNOSIGPIPE, 1)
-		defer { Darwin.close(reqFD) }
 
 		let process = Process()
 		process.executableURL = executableURL
@@ -546,61 +657,218 @@ private final class SudoAskpassBridge: Sendable {
 		process.standardOutput = stdoutPipe
 		process.standardError = stderrPipe
 
+		let stdoutCollector = PipeCollector(handle: stdoutPipe.fileHandleForReading)
+		let stderrCollector = PipeCollector(handle: stderrPipe.fileHandleForReading)
+
 		let isRunning = OSAllocatedUnfairLock(initialState: true)
+		let controlLock = OSAllocatedUnfairLock(initialState: ControlState())
+		let terminationState = OSAllocatedUnfairLock(initialState: TerminationState())
 
-		let stdoutTask = Task.detached(priority: .utility) {
-			_ = stdoutPipe.fileHandleForReading.readDataToEndOfFile()
-		}
-		let stderrTask = Task.detached(priority: .utility) {
-			String(decoding: stderrPipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-		}
-
-		let resPath = self.resPath
-		let askpassTask = Task.detached(priority: .userInitiated) { () -> Bool in
-			var attempt = 0
-			var userCancelled = false
-			while let line = Self.readLine(fd: reqFD) {
-				if line == "DONE" { break }
-				guard line == "ask" else { continue }
-				attempt += 1
-				let password = await promptPassword(attempt)
-				let payload: [UInt8]
-				if let password {
-					let singleLine = password.components(separatedBy: .newlines).first ?? ""
-					payload = Array("OK\n\(singleLine)\n".utf8)
-				} else {
-					userCancelled = true
-					payload = Array("CANCEL\n".utf8)
-				}
-				Self.sendResponse(payload, to: resPath, stillRunning: { isRunning.withLock { $0 } })
+		process.terminationHandler = { terminatedProcess in
+			controlLock.withLock { $0.terminated = true }
+			let status = terminatedProcess.terminationStatus
+			let continuation = terminationState.withLock { state -> CheckedContinuation<Int32, Never>? in
+				guard state.status == nil else { return nil }
+				state.status = status
+				let pending = state.continuation
+				state.continuation = nil
+				return pending
 			}
-			return userCancelled
+			continuation?.resume(returning: status)
 		}
 
 		do {
 			try process.run()
 		} catch {
 			isRunning.withLock { $0 = false }
-			_ = Self.writeAll(fd: reqFD, bytes: Array("DONE\n".utf8))
-			_ = await askpassTask.value
-			stdoutPipe.fileHandleForWriting.closeFile()
-			stderrPipe.fileHandleForWriting.closeFile()
-			await stdoutTask.value
-			_ = await stderrTask.value
+			try? stdoutPipe.fileHandleForWriting.close()
+			try? stderrPipe.fileHandleForWriting.close()
+			let cleanupGroup = DispatchGroup()
+			Self.enqueuePipeDrain(
+				stdoutCollector: stdoutCollector,
+				stderrCollector: stderrCollector,
+				group: cleanupGroup,
+				queue: DispatchQueue.global(qos: .utility)
+			)
+			await Self.wait(group: cleanupGroup, on: DispatchQueue.global(qos: .userInitiated))
+			Darwin.close(reqFD)
 			throw SudoApprovalError.scriptFailed(error.localizedDescription)
 		}
 
-		let exitCode: Int32 = await Task.detached(priority: .userInitiated) {
-			process.waitUntilExit()
-			return process.terminationStatus
-		}.value
+		let cancelledDuringLaunch = controlLock.withLock { state -> Bool in
+			state.started = true
+			if Task.isCancelled { state.cancelled = true }
+			return state.cancelled && !state.terminated
+		}
+		if cancelledDuringLaunch {
+			isRunning.withLock { $0 = false }
+			process.terminate()
+		}
+
+		let fifoQueue = DispatchQueue(label: "com.pearleseed.gaze.sudo-askpass.fifo", qos: .userInitiated)
+		let completionGroup = DispatchGroup()
+		let userCancelledLock = OSAllocatedUnfairLock(initialState: false)
+
+		completionGroup.enter()
+		Self.runFifoStep(
+			reqFD: reqFD,
+			resPath: self.resPath,
+			queue: fifoQueue,
+			attempt: 0,
+			userCancelled: false,
+			isRunning: isRunning,
+			controlLock: controlLock,
+			promptPassword: promptPassword
+		) { userCancelled in
+			userCancelledLock.withLock { $0 = userCancelled }
+			completionGroup.leave()
+		}
+
+		let exitCode: Int32 = await withTaskCancellationHandler {
+			await withCheckedContinuation { continuation in
+				let alreadyExited = terminationState.withLock { state -> Int32? in
+					if let status = state.status { return status }
+					state.continuation = continuation
+					return nil
+				}
+				if let alreadyExited {
+					continuation.resume(returning: alreadyExited)
+				}
+			}
+		} onCancel: {
+			let (shouldTerminate, promptTask) = controlLock.withLock { state in
+				state.cancelled = true
+				let task = state.activePromptTask
+				state.activePromptTask = nil
+				return (state.started && !state.terminated, task)
+			}
+			isRunning.withLock { $0 = false }
+			promptTask?.cancel()
+			if shouldTerminate {
+				process.terminate()
+			}
+		}
 
 		isRunning.withLock { $0 = false }
-		_ = Self.writeAll(fd: reqFD, bytes: Array("DONE\n".utf8))
-		let cancelled = await askpassTask.value
-		await stdoutTask.value
-		let stderr = await stderrTask.value
+
+		let drainQueue = DispatchQueue.global(qos: .utility)
+		let ioQueue = DispatchQueue.global(qos: .userInitiated)
+		let stderrResult = OSAllocatedUnfairLock(initialState: "")
+
+		completionGroup.enter()
+		ioQueue.async {
+			_ = Self.writeAll(fd: reqFD, bytes: Array("DONE\n".utf8))
+			completionGroup.leave()
+		}
+		Self.enqueuePipeDrain(
+			stdoutCollector: stdoutCollector,
+			stderrCollector: stderrCollector,
+			group: completionGroup,
+			queue: drainQueue,
+			stderrResult: stderrResult
+		)
+
+		await Self.wait(group: completionGroup, on: ioQueue)
+		Darwin.close(reqFD)
+
+		try Task.checkCancellation()
+
+		let cancelled = userCancelledLock.withLock { $0 }
+		let stderr = stderrResult.withLock { $0 }
 		return Outcome(exitCode: exitCode, stderr: stderr, cancelled: cancelled)
+	}
+
+	private static func enqueuePipeDrain(
+		stdoutCollector: PipeCollector,
+		stderrCollector: PipeCollector,
+		group: DispatchGroup,
+		queue: DispatchQueue,
+		stderrResult: OSAllocatedUnfairLock<String>? = nil
+	) {
+		group.enter()
+		queue.async {
+			_ = stdoutCollector.drainRemaining()
+			group.leave()
+		}
+		group.enter()
+		queue.async {
+			let data = stderrCollector.drainRemaining()
+			stderrResult?.withLock { $0 = String(decoding: data, as: UTF8.self) }
+			group.leave()
+		}
+	}
+
+	private static func wait(group: DispatchGroup, on queue: DispatchQueue) async {
+		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+			group.notify(queue: queue) {
+				continuation.resume()
+			}
+		}
+	}
+
+	private static func runFifoStep(
+		reqFD: Int32,
+		resPath: String,
+		queue: DispatchQueue,
+		attempt: Int,
+		userCancelled: Bool,
+		isRunning: OSAllocatedUnfairLock<Bool>,
+		controlLock: OSAllocatedUnfairLock<ControlState>,
+		promptPassword: @escaping @MainActor @Sendable (Int) async -> String?,
+		onFinished: @escaping @Sendable (Bool) -> Void
+	) {
+		queue.async {
+			while let line = readLine(fd: reqFD) {
+				if line == "DONE" {
+					onFinished(userCancelled)
+					return
+				}
+				guard line == "ask" else { continue }
+				let nextAttempt = attempt + 1
+				let task = Task { @MainActor in
+					let password = await promptPassword(nextAttempt)
+					controlLock.withLock { $0.activePromptTask = nil }
+					let nextCancelled = userCancelled || (password == nil)
+					let payload: [UInt8]
+					if let password {
+						let singleLine = password.components(separatedBy: .newlines).first ?? ""
+						payload = Array("OK\n\(singleLine)\n".utf8)
+					} else {
+						payload = Array("CANCEL\n".utf8)
+					}
+					queue.async {
+						sendResponse(
+							payload,
+							to: resPath,
+							on: queue,
+							stillRunning: { isRunning.withLock { $0 } }
+						) {
+							runFifoStep(
+								reqFD: reqFD,
+								resPath: resPath,
+								queue: queue,
+								attempt: nextAttempt,
+								userCancelled: nextCancelled,
+								isRunning: isRunning,
+								controlLock: controlLock,
+								promptPassword: promptPassword,
+								onFinished: onFinished
+							)
+						}
+					}
+				}
+				let alreadyCancelled = controlLock.withLock { state -> Bool in
+					if state.cancelled { return true }
+					state.activePromptTask = task
+					return false
+				}
+				if alreadyCancelled {
+					task.cancel()
+				}
+				return
+			}
+			onFinished(userCancelled)
+		}
 	}
 
 	private static func readLine(fd: Int32) -> String? {
@@ -619,21 +887,38 @@ private final class SudoAskpassBridge: Sendable {
 		return String(bytes: bytes, encoding: .utf8)
 	}
 
-	private static func sendResponse(_ bytes: [UInt8], to path: String, stillRunning: () -> Bool) {
-		var fd: Int32 = -1
-		for _ in 0..<200 {
-			fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW)
-			if fd >= 0 { break }
-			if errno != ENXIO && errno != EINTR { return }
-			if !stillRunning() { return }
-			usleep(10_000)
+	private static func sendResponse(
+		_ bytes: [UInt8],
+		to path: String,
+		on queue: DispatchQueue,
+		stillRunning: @escaping @Sendable () -> Bool,
+		attempt: Int = 0,
+		completion: @escaping @Sendable () -> Void
+	) {
+		let fd = open(path, O_WRONLY | O_NONBLOCK | O_NOFOLLOW)
+		if fd >= 0 {
+			let flags = fcntl(fd, F_GETFL)
+			if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
+			_ = fcntl(fd, F_SETNOSIGPIPE, 1)
+			_ = writeAll(fd: fd, bytes: bytes)
+			Darwin.close(fd)
+			completion()
+			return
 		}
-		guard fd >= 0 else { return }
-		defer { Darwin.close(fd) }
-		let flags = fcntl(fd, F_GETFL)
-		if flags >= 0 { _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) }
-		_ = fcntl(fd, F_SETNOSIGPIPE, 1)
-		_ = writeAll(fd: fd, bytes: bytes)
+		if (errno != ENXIO && errno != EINTR) || !stillRunning() || attempt + 1 >= 200 {
+			completion()
+			return
+		}
+		queue.asyncAfter(deadline: .now() + .milliseconds(10)) {
+			sendResponse(
+				bytes,
+				to: path,
+				on: queue,
+				stillRunning: stillRunning,
+				attempt: attempt + 1,
+				completion: completion
+			)
+		}
 	}
 
 	private static func writeAll(fd: Int32, bytes: [UInt8]) -> Bool {

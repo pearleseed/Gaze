@@ -210,4 +210,105 @@ struct SudoInstallScriptTests {
 			// expected
 		}
 	}
+
+	@Test func privilegedRunnerDoesNotStarveCooperativeThreadPoolUnderConcurrency() async throws {
+		let fm = FileManager.default
+		let dir = fm.temporaryDirectory.appendingPathComponent("Gaze-askpass-concurrent-test-\(UUID().uuidString)")
+		try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+		defer { try? fm.removeItem(at: dir) }
+
+		let timeoutError = SudoApprovalError.scriptFailed("Timed out waiting for concurrent askpass runs.")
+		try await withThrowingTaskGroup(of: Void.self) { outer in
+			outer.addTask {
+				try await withThrowingTaskGroup(of: Void.self) { group in
+					for idx in 0..<6 {
+						group.addTask {
+							let captured = dir.appendingPathComponent("captured-\(idx).txt").path
+							let script = """
+							pw=$("$SUDO_ASKPASS") || exit 1
+							[ "$pw" = "ok-pass-\(idx)" ] || exit 2
+							printf 'stdout-%d\\n' \(idx)
+							printf '%s' "$pw" > '\(captured)'
+							"""
+							try await SudoApproval.runPrivileged(
+								"echo ok",
+								executableURL: URL(fileURLWithPath: "/bin/sh"),
+								arguments: ["-c", script],
+								promptPassword: { _ in
+									try? await Task.sleep(for: .milliseconds(10))
+									return "ok-pass-\(idx)"
+								}
+							)
+							#expect(try String(contentsOfFile: captured, encoding: .utf8) == "ok-pass-\(idx)")
+						}
+					}
+					try await group.waitForAll()
+				}
+			}
+			outer.addTask {
+				try await Task.sleep(for: .seconds(5))
+				throw timeoutError
+			}
+			try await outer.next()
+			outer.cancelAll()
+		}
+	}
+
+	@Test func privilegedRunnerDrainsLargePipesAndCleansUpOnLaunchErrorOrCancellation() async throws {
+		// 1. Over-64KB stdout does not stall while stderr tail bytes are preserved on exit.
+		let pipeScript = """
+		python3 -c 'import sys; sys.stdout.write("x" * 131072); sys.stdout.flush()'
+		printf 'stderr-prefix-and-tail-marker' >&2
+		exit 3
+		"""
+		do {
+			try await SudoApproval.runPrivileged(
+				"echo ok",
+				executableURL: URL(fileURLWithPath: "/bin/sh"),
+				arguments: ["-c", pipeScript],
+				promptPassword: { _ in nil }
+			)
+			Issue.record("Expected SudoApprovalError.scriptFailed")
+		} catch SudoApprovalError.scriptFailed(let message) {
+			#expect(message.contains("stderr-prefix-and-tail-marker"))
+		}
+
+		// 2. Failing process.run() cleans up pipes, FIFO, and continuations cleanly.
+		let missingExecutable = URL(fileURLWithPath: "/nonexistent/gaze-sudo-missing-\(UUID().uuidString)")
+		do {
+			try await SudoApproval.runPrivileged(
+				"echo ok",
+				executableURL: missingExecutable,
+				arguments: ["-A"],
+				promptPassword: { _ in nil }
+			)
+			Issue.record("Expected SudoApprovalError.scriptFailed")
+		} catch SudoApprovalError.scriptFailed {
+			// expected
+		}
+
+		// 3. Cancelling a runPrivileged Task mid-askpass terminates promptly without hanging.
+		let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+		let task = Task {
+			try await SudoApproval.runPrivileged(
+				"echo ok",
+				executableURL: URL(fileURLWithPath: "/bin/sh"),
+				arguments: ["-c", #""$SUDO_ASKPASS" >/dev/null || exit 1"#],
+				promptPassword: { _ in
+					startedContinuation.yield()
+					startedContinuation.finish()
+					try? await Task.sleep(for: .seconds(10))
+					return nil
+				}
+			)
+		}
+		for await _ in startedStream { break }
+		task.cancel()
+		do {
+			try await task.value
+			Issue.record("Expected CancellationError")
+		} catch is CancellationError {
+			// expected
+		}
+	}
 }
