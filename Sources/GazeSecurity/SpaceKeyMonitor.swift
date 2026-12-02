@@ -22,6 +22,7 @@ package final class SpaceKeyMonitor {
 
 	/// Fires on spacebar key-down only, not release.
 	package var onSpaceKeyDown: (() -> Void)?
+	package var onStopForTesting: (() -> Void)?
 
 	private var manager: IOHIDManager?
 
@@ -86,7 +87,7 @@ package final class SpaceKeyMonitor {
 				}
 				return
 			}
-			Logger(subsystem: AppIdentity.loggerSubsystem, category: "SpaceKeyMonitor").notice("Space pressed.")
+			SpaceKeyMonitor.logger.notice("Space pressed.")
 			MainActor.assumeIsolated { monitor.onSpaceKeyDown?() }
 		}, context)
 
@@ -102,6 +103,7 @@ package final class SpaceKeyMonitor {
 
 	/// Idempotent.
 	package func stop() {
+		onStopForTesting?()
 		guard let manager else { return }
 		Self.logger.notice("Space monitor stopping; heard \(self.keyDownsSeen) key press(es) this lock.")
 		keyDownsSeen = 0
@@ -109,5 +111,9 @@ package final class SpaceKeyMonitor {
 		IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 		IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
 		self.manager = nil
+	}
+
+	isolated deinit {
+		stop()
 	}
 }

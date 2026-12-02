@@ -62,6 +62,11 @@ package final class LockWatcher {
 	/// Listens for Space on the lock screen so it retries the scan. Started with the
 	/// lock, stopped with the unlock; never runs otherwise.
 	internal let spaceMonitor = SpaceKeyMonitor()
+
+	package var onSpaceMonitorStopForTesting: (() -> Void)? {
+		get { spaceMonitor.onStopForTesting }
+		set { spaceMonitor.onStopForTesting = newValue }
+	}
 	/// Set once Gaze has explained why it isn't looking on this lock, so the reason
 	/// shows once rather than on every wake and Space press.
 	internal var explainedStandDown = false
@@ -340,6 +345,7 @@ package final class LockWatcher {
 		// Nobody can see it, and the brightness it boosted should come back down.
 		LockScreenLight.shared.hide()
 		capsule.hide()
+		spaceMonitor.stop()
 		guard attempt != nil else { return }
 		submissionID = nil
 		didSubmitPassword = false
@@ -349,6 +355,10 @@ package final class LockWatcher {
 		attempt?.cancel()
 		attempt = nil
 		attemptID = nil
+	}
+
+	package func tearDownForSleepForTesting() {
+		tearDownForSleep(reason: "Test sleep", endReason: "test-sleep")
 	}
 
 	/// The screen saver started and covers everything. Stop like the display

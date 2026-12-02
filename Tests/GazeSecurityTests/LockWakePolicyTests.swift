@@ -1,4 +1,5 @@
 import Foundation
+import GazeRecognition
 import GazeSecurity
 import Testing
 
@@ -175,5 +176,28 @@ struct LockWakePolicyTests {
 			total += interval
 		}
 		#expect(total >= .seconds(2) && total <= .seconds(5))
+	}
+
+	@MainActor @Test func spaceKeyMonitorDeinitInvokesStopCleanup() {
+		var stops = 0
+		do {
+			let monitor = SpaceKeyMonitor()
+			monitor.onStopForTesting = { stops += 1 }
+		}
+		#expect(stops == 1)
+	}
+
+	@MainActor @Test func lockWatcherSleepTearDownStopsSpaceMonitor() {
+		let enrollment = FaceEnrollmentStore(
+			loadVault: { _ in nil },
+			storeVault: { _, _ in },
+			removeVault: { _ in }
+		)
+		let lockout = LockoutManager(load: { nil }, save: { _ in })
+		let watcher = LockWatcher(store: enrollment, lockout: lockout)
+		var stops = 0
+		watcher.onSpaceMonitorStopForTesting = { stops += 1 }
+		watcher.tearDownForSleepForTesting()
+		#expect(stops == 1)
 	}
 }
