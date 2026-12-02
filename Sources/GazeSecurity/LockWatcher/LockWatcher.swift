@@ -327,6 +327,7 @@ package final class LockWatcher {
 
 	private func tearDownForSleep(reason: String, endReason: String) {
 		lastSleepAt = .now
+		lastFacePixelBuffer = nil
 		if Self.isClamshellClosed() {
 			clamshellClosedAtSleep = true
 		}
@@ -359,6 +360,17 @@ package final class LockWatcher {
 
 	package func tearDownForSleepForTesting() {
 		tearDownForSleep(reason: "Test sleep", endReason: "test-sleep")
+	}
+
+	package func updateLastFacePixelBuffer(
+		_ buffer: CVPixelBuffer,
+		photoPolicy: UnlockAttemptLog.PhotoPolicy = UnlockAttemptLog.shared.photoPolicy
+	) {
+		lastFacePixelBuffer = photoPolicy == .off ? nil : buffer
+	}
+
+	package var hasLastFacePixelBufferForTesting: Bool {
+		lastFacePixelBuffer != nil
 	}
 
 	/// The screen saver started and covers everything. Stop like the display

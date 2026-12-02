@@ -274,7 +274,7 @@ extension LockWatcher {
 				if lastFaceAt.duration(to: .now) >= .seconds(Self.searchWindow) { break }
 				continue
 			}
-			lastFacePixelBuffer = sample.pixelBuffer
+			updateLastFacePixelBuffer(sample.pixelBuffer)
 
 			// A beat after a rejection before looking again, so the panel has time to say
 			// "not recognised" and the next attempt is not judged on the same frames.

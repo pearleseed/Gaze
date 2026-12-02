@@ -1,3 +1,4 @@
+import CoreVideo
 import Foundation
 import GazeRecognition
 import GazeSecurity
@@ -199,5 +200,24 @@ struct LockWakePolicyTests {
 		watcher.onSpaceMonitorStopForTesting = { stops += 1 }
 		watcher.tearDownForSleepForTesting()
 		#expect(stops == 1)
+	}
+
+	@MainActor @Test func lockWatcherGatesLastFacePixelBufferOnPhotoPolicyAndClearsOnSleep() throws {
+		var pixelBuffer: CVPixelBuffer?
+		#expect(CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer) == kCVReturnSuccess)
+		let buffer = try #require(pixelBuffer)
+
+		let enrollment = FaceEnrollmentStore(loadVault: { _ in nil }, storeVault: { _, _ in }, removeVault: { _ in })
+		let lockout = LockoutManager(load: { nil }, save: { _ in })
+		let watcher = LockWatcher(store: enrollment, lockout: lockout)
+
+		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .off)
+		#expect(!watcher.hasLastFacePixelBufferForTesting)
+
+		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .whenNotGaze)
+		#expect(watcher.hasLastFacePixelBufferForTesting)
+
+		watcher.tearDownForSleepForTesting()
+		#expect(!watcher.hasLastFacePixelBufferForTesting)
 	}
 }

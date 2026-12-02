@@ -45,6 +45,8 @@ package struct FaceSample: @unchecked Sendable {
 	/// A reported zero means unusable; missing quality is a separate state.
 	package var hasQualityMeasurement: Bool
 	package let pixelBuffer: CVPixelBuffer
+	/// Monotonic per-sample token for deduplication without retaining `pixelBuffer`; `0` means synthetic.
+	package var frameToken: UInt64
 	/// Other faces in the same frame, largest first, when bystanders are allowed. Each is
 	/// matched on its own; the one that matches an enrolled face is the one used.
 	package var bystanders: [FaceSample]
@@ -56,6 +58,7 @@ package struct FaceSample: @unchecked Sendable {
 		quality: Float,
 		hasQualityMeasurement: Bool = true,
 		pixelBuffer: CVPixelBuffer,
+		frameToken: UInt64 = 0,
 		bystanders: [FaceSample] = []
 	) {
 		self.landmarks = landmarks
@@ -64,6 +67,7 @@ package struct FaceSample: @unchecked Sendable {
 		self.quality = quality
 		self.hasQualityMeasurement = hasQualityMeasurement
 		self.pixelBuffer = pixelBuffer
+		self.frameToken = frameToken
 		self.bystanders = bystanders
 	}
 }
@@ -717,6 +721,13 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 		}
 	}
 
+	private static let nextFrameToken = Atomic<UInt64>(1)
+
+	private static func allocateFrameToken() -> UInt64 {
+		let token = nextFrameToken.wrappingAdd(1, ordering: .relaxed).oldValue
+		return token == 0 ? 1 : token
+	}
+
 	private let analysisMode: CameraAnalysisMode
 	private let onOutput: @Sendable (Output) -> Void
 	private let makeVisionRunner: @Sendable (CVPixelBuffer) -> any FaceVisionRunning
@@ -821,8 +832,12 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 			onOutput(.full(sample: nil, absence: detected.isEmpty ? .noFace : .multipleFaces(detected.count), capturedAt: capturedAt))
 			return
 		}
-		let samples = candidates.compactMap {
-			runner.analyseFace($0, using: landmarksRequest, qualityRequest: qualityRequest, buffer: buffer)
+		let samples = candidates.compactMap { candidate -> FaceSample? in
+			guard var sample = runner.analyseFace(candidate, using: landmarksRequest, qualityRequest: qualityRequest, buffer: buffer) else {
+				return nil
+			}
+			sample.frameToken = Self.allocateFrameToken()
+			return sample
 		}
 		guard var primary = samples.first else {
 			onOutput(.full(sample: nil, absence: .analysisFailed, capturedAt: capturedAt))

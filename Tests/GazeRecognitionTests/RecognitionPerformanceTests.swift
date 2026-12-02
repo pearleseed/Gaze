@@ -508,4 +508,33 @@ struct RecognitionPerformanceTests {
 			Issue.record("Expected .spoof at 0.90 threshold, got \(decision)")
 		}
 	}
+
+	@Test func irisLocatorDoesNotRetainPixelBufferAndSkipsCacheForZeroToken() throws {
+		IrisLocator.forgetFrame()
+		defer { IrisLocator.forgetFrame() }
+
+		let buffer = try makePixelBuffer(width: 64, height: 64, fillByte: 120)
+		let retainBefore = CFGetRetainCount(buffer)
+		let box = CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.6)
+		let landmarks = try makeStubLandmarks(pixelBuffer: buffer, boundingBox: box)
+		do {
+			let sample = FaceSample(
+				landmarks: landmarks, boundingBox: box, pose: .zero,
+				quality: 0.85, hasQualityMeasurement: true, pixelBuffer: buffer, frameToken: 42
+			)
+			_ = IrisLocator.gaze(sample)
+		}
+		// IrisLocator must hold zero references to buffer even without calling forgetFrame().
+		#expect(CFGetRetainCount(buffer) == retainBefore)
+		#expect(IrisLocator.cachedFrameTokenForTesting == 42)
+
+		// Synthetic FaceSample with default frameToken == 0 must not collide with cached results.
+		IrisLocator.seedCachedGazeForTesting(token: 0, gaze: IrisLocator.Gaze(x: 0.99, y: 0.99))
+		let synthetic = FaceSample(
+			landmarks: landmarks, boundingBox: box, pose: .zero,
+			quality: 0.85, hasQualityMeasurement: true, pixelBuffer: buffer
+		)
+		#expect(synthetic.frameToken == 0)
+		#expect(IrisLocator.gaze(synthetic)?.x != 0.99)
+	}
 }

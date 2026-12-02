@@ -26,8 +26,9 @@ package enum IrisLocator {
 	private struct State: @unchecked Sendable {
 		let context = CIContext(options: [.cacheIntermediates: false])
 		var warming = false
-		/// The last frame's answer, so the same frame read twice runs the model once.
-		var lastBuffer: CVPixelBuffer?
+		/// The last frame's token and answer, so the same sample read twice runs the model once
+		/// without retaining its `CVPixelBuffer`.
+		var lastFrameToken: UInt64 = 0
 		var lastResult: Gaze?
 		var scratch: CVPixelBuffer?
 	}
@@ -77,22 +78,38 @@ package enum IrisLocator {
 	/// Nil when the model is missing or no eye could be read.
 	package static func horizontalOffset(_ sample: FaceSample) -> Double? { gaze(sample)?.x }
 
-	/// Drops the remembered camera frame. Holding it kept the camera's buffer pool
-	/// alive between locks, about 19 MB doing nothing.
+	/// Drops the remembered gaze result.
 	package static func forgetFrame() {
 		state.withLock { state in
-			state.lastBuffer = nil
+			state.lastFrameToken = 0
 			state.lastResult = nil
 		}
 	}
 
-	package static func gaze(_ sample: FaceSample) -> Gaze? {
-		let buffer = sample.pixelBuffer
-		if let cached = state.withLock({ $0.lastBuffer === buffer ? Optional($0.lastResult) : nil }) { return cached }
-		let result = measure(sample)
+	package static var cachedFrameTokenForTesting: UInt64 {
+		state.withLock { $0.lastFrameToken }
+	}
+
+	package static func seedCachedGazeForTesting(token: UInt64, gaze: Gaze?) {
 		state.withLock { state in
-			state.lastBuffer = buffer
-			state.lastResult = result
+			state.lastFrameToken = token
+			state.lastResult = gaze
+		}
+	}
+
+	package static func gaze(_ sample: FaceSample) -> Gaze? {
+		let token = sample.frameToken
+		if token != 0,
+			let cached = state.withLock({ $0.lastFrameToken == token ? Optional($0.lastResult) : nil })
+		{
+			return cached
+		}
+		let result = measure(sample)
+		if token != 0 {
+			state.withLock { state in
+				state.lastFrameToken = token
+				state.lastResult = result
+			}
 		}
 		return result
 	}
