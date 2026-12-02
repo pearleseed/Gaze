@@ -1,3 +1,4 @@
+import CoreFoundation
 import Foundation
 
 /// The Finder's contextual-menu decision. Foundation-only in GazeCore so the
@@ -20,7 +21,7 @@ public enum FinderLockMenu {
 	/// The selection's bundle ID when it is a single .app, else nil.
 	public static func bundleID(forAppURL url: URL) -> String? {
 		guard url.pathExtension == "app" else { return nil }
-		return Bundle(url: url)?.bundleIdentifier
+		return (CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any])?[kCFBundleIdentifierKey as String] as? String
 	}
 
 	public static func toggleURL(for bundleID: String) -> URL? {

@@ -94,6 +94,16 @@ public final class AppLockStore {
 		Set(groupDefaults?.stringArray(forKey: Key.lockedApps) ?? [])
 	}
 
+	/// The shared-suite copy of `isEnabled`, for the Finder extension's side.
+	public var mirroredIsEnabled: Bool {
+		groupDefaults?.bool(forKey: Key.isEnabled) ?? false
+	}
+
+	/// Whether `bundleID` is locked according to the shared-suite copy.
+	public func isMirroredLocked(_ bundleID: String) -> Bool {
+		!Self.isNeverLockable(bundleID) && mirroredBundleIDs.contains(bundleID)
+	}
+
 	/// Which "Lock again" option is in force. After quitting by default.
 	public var relockPolicy: AppLockRelockPolicy {
 		get {

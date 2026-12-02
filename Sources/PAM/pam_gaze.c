@@ -42,10 +42,13 @@
 #include <bsm/audit.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <poll.h>
 #include <pwd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #define GAZE_SOCKET_REL "/Library/Application Support/Gaze/sudo.sock"
@@ -54,6 +57,7 @@
 #define GAZE_COMMAND_MAX 300
 #define GAZE_MORE " [+more]"
 #define GAZE_TIMEOUT_SEC 35
+#define GAZE_SEND_TIMEOUT_SEC 2
 #define GAZE_PATH_MAX 1024
 #define GAZE_PROCARGS_MAX 8192
 #define GAZE_LINE_MAX 512
@@ -179,30 +183,96 @@ static int write_all(int fd, const char *buf, size_t count) {
 }
 
 /* Reads one '\n'-terminated line (the '\n' is consumed, not stored) into resp,
- * which holds up to capacity bytes plus NUL. Returns the length, or -1 on
- * error, EOF before any byte, or a line that does not fit. */
-static long read_line(int fd, char *resp, size_t capacity) {
-	size_t len = 0;
+ * which holds up to capacity bytes plus NUL, within timeout_sec monotonic
+ * seconds. Returns the length before '\n', or -1 on timeout, EOF before '\n',
+ * overflow beyond capacity, trailing bytes after '\n', or error. */
+static long read_line(int fd, char *resp, size_t capacity, int timeout_sec) {
+	if (resp == NULL || timeout_sec <= 0 || capacity >= (size_t)LONG_MAX) {
+		return -1;
+	}
+	resp[0] = '\0';
+
+	struct timespec deadline;
+	if (clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) {
+		return -1;
+	}
+	deadline.tv_sec += timeout_sec;
+
+	size_t total = 0;
+	size_t limit = capacity + 1;
 	for (;;) {
-		char c = 0;
-		ssize_t n = read(fd, &c, 1);
+		struct timespec now;
+		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+			return -1;
+		}
+		long long sec_diff = (long long)deadline.tv_sec - (long long)now.tv_sec;
+		long long nsec_diff = (long long)deadline.tv_nsec - (long long)now.tv_nsec;
+		if (nsec_diff < 0) {
+			sec_diff -= 1;
+			nsec_diff += 1000000000LL;
+		}
+		if (sec_diff < 0 || (sec_diff == 0 && nsec_diff <= 0)) {
+			resp[0] = '\0';
+			return -1;
+		}
+		int remaining_ms;
+		if (sec_diff > INT_MAX / 1000) {
+			remaining_ms = INT_MAX;
+		} else {
+			long long ms = sec_diff * 1000LL + (nsec_diff + 999999LL) / 1000000LL;
+			remaining_ms = (ms > INT_MAX) ? INT_MAX : (int)ms;
+		}
+
+		struct pollfd pfd;
+		pfd.fd = fd;
+		pfd.events = POLLIN;
+		pfd.revents = 0;
+		int ready = poll(&pfd, 1, remaining_ms);
+		if (ready < 0) {
+			if (errno == EINTR) {
+				continue;
+			}
+			resp[0] = '\0';
+			return -1;
+		}
+		if (ready == 0) {
+			resp[0] = '\0';
+			return -1;
+		}
+		if ((pfd.revents & (POLLERR | POLLNVAL)) != 0
+			|| (pfd.revents & (POLLIN | POLLHUP)) == 0) {
+			resp[0] = '\0';
+			return -1;
+		}
+
+		ssize_t n = read(fd, resp + total, limit - total);
 		if (n < 0) {
 			if (errno == EINTR) {
 				continue;
 			}
+			resp[0] = '\0';
 			return -1;
 		}
 		if (n == 0) {
+			resp[0] = '\0';
 			return -1;
 		}
-		if (c == '\n') {
-			resp[len] = '\0';
-			return (long)len;
+		size_t prev = total;
+		total += (size_t)n;
+		for (size_t i = prev; i < total; i++) {
+			if (resp[i] == '\n') {
+				if (i > capacity || i + 1 != total) {
+					resp[0] = '\0';
+					return -1;
+				}
+				resp[i] = '\0';
+				return (long)i;
+			}
 		}
-		if (len >= capacity) {
+		if (total >= limit) {
+			resp[0] = '\0';
 			return -1;
 		}
-		resp[len++] = c;
 	}
 }
 
@@ -218,7 +288,7 @@ static int verify_listener(int fd) {
 	if (getsockopt(fd, SOL_LOCAL, LOCAL_PEERTOKEN, &token, &token_len) != 0) {
 		return -1;
 	}
-	int reqfd = open(GAZE_REQUIREMENT_PATH, O_RDONLY);
+	int reqfd = open(GAZE_REQUIREMENT_PATH, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
 	if (reqfd < 0) {
 		return -1;
 	}
@@ -330,8 +400,11 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char *arg
 	if (user == NULL || user[0] == '\0') {
 		return PAM_IGNORE;
 	}
-	struct passwd *pw = getpwnam(user);
-	if (pw == NULL || pw->pw_dir == NULL || pw->pw_dir[0] == '\0') {
+	struct passwd pw_storage;
+	struct passwd *pw = NULL;
+	char pw_buf[4096];
+	int pw_rc = getpwnam_r(user, &pw_storage, pw_buf, sizeof(pw_buf), &pw);
+	if (pw_rc != 0 || pw == NULL || pw->pw_dir == NULL || pw->pw_dir[0] == '\0') {
 		return PAM_IGNORE;
 	}
 	const char rel[] = GAZE_SOCKET_REL;
@@ -367,11 +440,23 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char *arg
 	if (fd < 0) {
 		return PAM_IGNORE;
 	}
-	struct timeval tv;
-	tv.tv_sec = GAZE_TIMEOUT_SEC;
-	tv.tv_usec = 0;
-	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0
-		|| setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+	if (fcntl(fd, F_SETFD, FD_CLOEXEC) != 0) {
+		close(fd);
+		return PAM_IGNORE;
+	}
+	int nosigpipe = 1;
+	if (setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe)) != 0) {
+		close(fd);
+		return PAM_IGNORE;
+	}
+	struct timeval rcv_tv;
+	rcv_tv.tv_sec = GAZE_TIMEOUT_SEC;
+	rcv_tv.tv_usec = 0;
+	struct timeval snd_tv;
+	snd_tv.tv_sec = GAZE_SEND_TIMEOUT_SEC;
+	snd_tv.tv_usec = 0;
+	if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rcv_tv, sizeof(rcv_tv)) != 0
+		|| setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &snd_tv, sizeof(snd_tv)) != 0) {
 		close(fd);
 		return PAM_IGNORE;
 	}
@@ -415,7 +500,7 @@ int pam_sm_authenticate(pam_handle_t *pamh, int flags, int argc, const char *arg
 	}
 
 	char resp[16];
-	long rlen = read_line(fd, resp, sizeof(resp) - 1);
+	long rlen = read_line(fd, resp, sizeof(resp) - 1, GAZE_TIMEOUT_SEC);
 	close(fd);
 	if (rlen == 2 && resp[0] == 'O' && resp[1] == 'K') {
 		return PAM_SUCCESS;

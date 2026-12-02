@@ -285,4 +285,61 @@ struct AppLockTests {
 		#expect(weakShield == nil)
 		#expect(weakRecognizer == nil)
 	}
+
+	@Test func mirroredAppLockReadsReflectLiveSharedGroupUpdatesWithoutStaleStandardDefaults() throws {
+		let suiteA = "com.pearleseed.Gaze.AppLockTests.\(UUID().uuidString)"
+		let suiteB = "com.pearleseed.Gaze.AppLockTests.\(UUID().uuidString)"
+		let groupSuite = "com.pearleseed.Gaze.AppLockTests.group.\(UUID().uuidString)"
+		let defaultsA = try #require(UserDefaults(suiteName: suiteA))
+		let defaultsB = try #require(UserDefaults(suiteName: suiteB))
+		let group = try #require(UserDefaults(suiteName: groupSuite))
+		defer {
+			defaultsA.removePersistentDomain(forName: suiteA)
+			defaultsB.removePersistentDomain(forName: suiteB)
+			group.removePersistentDomain(forName: groupSuite)
+		}
+
+		let mainAppStore = AppLockStore(defaults: defaultsA, groupDefaults: group)
+		let finderStore = AppLockStore(defaults: defaultsB, groupDefaults: group)
+
+		#expect(!finderStore.mirroredIsEnabled)
+		#expect(!finderStore.isMirroredLocked(Self.lockedApp))
+
+		// Main app enables App Lock and locks an app AFTER finderStore was constructed.
+		mainAppStore.isEnabled = true
+		mainAppStore.add(Self.lockedApp)
+		#expect(finderStore.mirroredIsEnabled)
+		#expect(finderStore.isMirroredLocked(Self.lockedApp))
+
+		// Main app disables App Lock and removes the app later: mirrored reads reflect both immediately.
+		mainAppStore.isEnabled = false
+		mainAppStore.remove(Self.lockedApp)
+		#expect(!finderStore.mirroredIsEnabled)
+		#expect(!finderStore.isMirroredLocked(Self.lockedApp))
+
+		// Never-lockable apps still read false even if injected into shared defaults.
+		group.set([AppIdentity.bundleIdentifier], forKey: "appLockLockedApps")
+		#expect(!finderStore.isMirroredLocked(AppIdentity.bundleIdentifier))
+	}
+
+	@Test func finderLockMenuReadsBundleIDFromInfoPlistWithoutNonAppFalsePositives() throws {
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-finder-test-\(UUID().uuidString)", isDirectory: true)
+		let appURL = dir.appendingPathComponent("Sample.app", isDirectory: true)
+		try FileManager.default.createDirectory(at: appURL.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let plist = """
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0"><dict>
+			<key>CFBundleIdentifier</key><string>com.example.finder.sample</string>
+		</dict></plist>
+		"""
+		try plist.write(to: appURL.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+
+		#expect(FinderLockMenu.bundleID(forAppURL: appURL) == "com.example.finder.sample")
+		#expect(FinderLockMenu.bundleID(forAppURL: dir) == nil)
+		#expect(FinderLockMenu.bundleID(forAppURL: dir.appendingPathComponent("Missing.app", isDirectory: true)) == nil)
+	}
 }

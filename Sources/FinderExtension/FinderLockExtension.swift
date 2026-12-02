@@ -10,6 +10,7 @@ import GazeCore
 /// change with face or password first.
 @objc(FinderLockExtension)
 final class FinderLockExtension: FIFinderSync {
+	private let store = AppLockStore()
 
 	override init() {
 		super.init()
@@ -27,16 +28,15 @@ final class FinderLockExtension: FIFinderSync {
 	}
 
 	override func menu(for menuKind: FIMenuKind) -> NSMenu? {
-		guard menuKind == .contextualMenuForItems else { return nil }
+		guard menuKind == .contextualMenuForItems, store.mirroredIsEnabled else { return nil }
 		let selected = FIFinderSyncController.default().selectedItemURLs() ?? []
 		guard selected.count == 1,
 			let url = selected.first,
 			let bundleID = FinderLockMenu.bundleID(forAppURL: url)
 		else { return nil }
-		let store = AppLockStore()
 		guard
 			let title = FinderLockMenu.title(
-				selectedCount: 1, appBundleID: bundleID, isLocked: store.isLocked(bundleID))
+				selectedCount: 1, appBundleID: bundleID, isLocked: store.isMirroredLocked(bundleID))
 		else { return nil }
 		let menu = NSMenu()
 		let item = NSMenuItem(title: title, action: #selector(toggleLock(_:)), keyEquivalent: "")
