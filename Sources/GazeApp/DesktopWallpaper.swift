@@ -3,10 +3,8 @@ import CoreImage
 import CoreImage.CIFilterBuiltins
 import CoreServices
 import GazeCore
-import ImageIO
 import Observation
 import SwiftUI
-import UniformTypeIdentifiers
 import os
 
 struct WallpaperLoadGate {
@@ -157,13 +155,14 @@ package final class DesktopWallpaper {
 	package private(set) var image: NSImage?
 
 	private let logger = Logger(subsystem: AppIdentity.loggerSubsystem, category: "Wallpaper")
+	@ObservationIgnored private let observeSystemEvents: Bool
 	@ObservationIgnored private var loadGate = WallpaperLoadGate()
+	@ObservationIgnored private var resolveTask: Task<Void, Never>?
 	@ObservationIgnored private var loadTask: Task<Void, Never>?
 	@ObservationIgnored private var reportedUnresolvedURL = false
 	@ObservationIgnored private var lastReportedFailedURL: URL?
 	@ObservationIgnored private var storeMonitor: WallpaperStoreMonitor?
-	@ObservationIgnored private var workspaceObserver: NSObjectProtocol?
-	@ObservationIgnored private var appActiveObserver: NSObjectProtocol?
+	@ObservationIgnored private var observers: [(center: NotificationCenter, token: NSObjectProtocol)] = []
 	@ObservationIgnored private var activeTokenIDs: Set<UUID> = []
 	@ObservationIgnored private var fallbackPollTask: Task<Void, Never>?
 	@ObservationIgnored private let pollInterval: Duration
@@ -171,6 +170,10 @@ package final class DesktopWallpaper {
 
 	package var isFallbackPollingActive: Bool {
 		fallbackPollTask != nil && !activeTokenIDs.isEmpty
+	}
+
+	package var isObservingSystemEventsForTesting: Bool {
+		storeMonitor != nil || !observers.isEmpty
 	}
 
 	private convenience init() {
@@ -182,52 +185,27 @@ package final class DesktopWallpaper {
 		pollInterval: Duration = .seconds(2),
 		onRefresh: (@MainActor () -> Void)? = nil
 	) {
+		self.observeSystemEvents = observeSystemEvents
 		self.pollInterval = pollInterval
 		self.onRefresh = onRefresh
-
-		guard observeSystemEvents else { return }
-
-		refresh()
-
-		// The desktop picture changes when the user picks a new one, and — with per-space
-		// wallpapers — when they switch spaces. Neither posts a "wallpaper changed"
-		// notification, so this watches the two things that do happen alongside it.
-		let center = NSWorkspace.shared.notificationCenter
-		workspaceObserver = center.addObserver(
-			forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
-		) { [weak self] _ in
-			MainActor.assumeIsolated { self?.refresh() }
-		}
-		appActiveObserver = NotificationCenter.default.addObserver(
-			forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
-		) { [weak self] _ in
-			MainActor.assumeIsolated { self?.refresh() }
-		}
-
-		// Event-driven invalidation for the wallpaper store. The slow 2s fallback poll
-		// runs only while at least one wallpaper preview view holds a visibility token.
-		startStoreMonitor()
 	}
 
 	isolated deinit {
 		fallbackPollTask?.cancel()
+		resolveTask?.cancel()
 		loadTask?.cancel()
-		storeMonitor = nil
-		if let workspaceObserver {
-			NSWorkspace.shared.notificationCenter.removeObserver(workspaceObserver)
-		}
-		if let appActiveObserver {
-			NotificationCenter.default.removeObserver(appActiveObserver)
-		}
+		stopSystemObservers()
 	}
 
-	/// Acquires an active-observer token that enables the 2 s fallback poll while held.
-	/// Transitions from 0 -> 1 active tokens refresh immediately.
+	/// Acquires an active-observer token that enables wallpaper observation and the 2 s fallback
+	/// poll while held. Transitions from 0 -> 1 active tokens start observers and refresh immediately;
+	/// 1 -> 0 stops observers, cancels in-flight loads, and releases the cached bitmap.
 	package func acquirePollingToken() -> WallpaperVisibilityToken {
 		let id = UUID()
 		let wasInactive = activeTokenIDs.isEmpty
 		activeTokenIDs.insert(id)
 		if wasInactive {
+			startSystemObservers()
 			startFallbackPolling()
 			refresh()
 		}
@@ -241,7 +219,49 @@ package final class DesktopWallpaper {
 		if activeTokenIDs.isEmpty {
 			fallbackPollTask?.cancel()
 			fallbackPollTask = nil
+			stopSystemObservers()
+			resolveTask?.cancel()
+			resolveTask = nil
+			loadTask?.cancel()
+			loadTask = nil
+			loadGate.reset()
+			image = nil
 		}
+	}
+
+	private func startSystemObservers() {
+		guard observeSystemEvents, observers.isEmpty else { return }
+
+		// The desktop picture changes when the user picks a new one, and — with per-space
+		// wallpapers — when they switch spaces. Neither posts a "wallpaper changed"
+		// notification, so this watches the two things that do happen alongside it.
+		let workspaceCenter = NSWorkspace.shared.notificationCenter
+		let spaceObserver = workspaceCenter.addObserver(
+			forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated { self?.refresh() }
+		}
+		let appObserver = NotificationCenter.default.addObserver(
+			forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
+		) { [weak self] _ in
+			MainActor.assumeIsolated { self?.refresh() }
+		}
+		observers = [
+			(workspaceCenter, spaceObserver),
+			(NotificationCenter.default, appObserver),
+		]
+
+		// Event-driven invalidation for the wallpaper store. The slow 2s fallback poll
+		// runs only while at least one wallpaper preview view holds a visibility token.
+		startStoreMonitor()
+	}
+
+	private func stopSystemObservers() {
+		storeMonitor = nil
+		for (center, token) in observers {
+			center.removeObserver(token)
+		}
+		observers.removeAll()
 	}
 
 	private func startFallbackPolling() {
@@ -266,7 +286,20 @@ package final class DesktopWallpaper {
 
 	/// Reload if the desktop picture has actually changed.
 	func load() {
-		guard let url = Self.currentWallpaperURL() else {
+		guard !activeTokenIDs.isEmpty else { return }
+		resolveTask?.cancel()
+		resolveTask = Task(priority: .utility) { [weak self] in
+			let aerial = await Self.aerialThumbnailURL()
+			guard !Task.isCancelled, let self, !self.activeTokenIDs.isEmpty else { return }
+			let url = aerial ?? Self.fallbackDesktopImageURL()
+			self.resolveTask = nil
+			self.applyResolvedWallpaperURL(url)
+		}
+	}
+
+	private func applyResolvedWallpaperURL(_ url: URL?) {
+		guard !activeTokenIDs.isEmpty else { return }
+		guard let url else {
 			loadTask?.cancel()
 			loadTask = nil
 			loadGate.reset()
@@ -288,10 +321,13 @@ package final class DesktopWallpaper {
 
 		loadTask?.cancel()
 		loadTask = Task(priority: .utility) { [weak self] in
-			let data = await Self.blurred(contentsOf: request.url)
+			let cgImage = await Self.blurredCGImage(contentsOf: request.url)
 			guard !Task.isCancelled, let self,
+				!self.activeTokenIDs.isEmpty,
 				self.loadGate.pendingRequest == request else { return }
-			let blurred = data.flatMap { NSImage(data: $0) }
+			let blurred = cgImage.map {
+				NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
+			}
 			guard self.loadGate.complete(request, succeeded: blurred != nil, now: .now)
 			else { return }
 			self.image = blurred
@@ -323,8 +359,11 @@ package final class DesktopWallpaper {
 	}
 
 	private func storeDidChange() {
-		Self.lastIndexMtime = nil
-		Self.lastAerialResult = nil
+		Self.aerialCache.withLock {
+			$0.generation &+= 1
+			$0.lastIndexMtime = nil
+			$0.lastAerialResult = nil
+		}
 		refresh()
 	}
 
@@ -346,8 +385,7 @@ package final class DesktopWallpaper {
 	///
 	/// So the aerial case is resolved first, from the wallpaper store, and the image API is
 	/// only trusted when the store says the wallpaper really is an image.
-	private static func currentWallpaperURL() -> URL? {
-		if let aerial = aerialThumbnailURL() { return aerial }
+	private static func fallbackDesktopImageURL() -> URL? {
 		guard let screen = NSScreen.main ?? NSScreen.screens.first
 		else { return nil }
 		return NSWorkspace.shared.desktopImageURL(for: screen)
@@ -361,10 +399,16 @@ package final class DesktopWallpaper {
 	/// frame are the same picture. The alternative was capturing the wallpaper window, which
 	/// means asking for Screen Recording, and that is an outrageous thing to prompt for in
 	/// order to draw a background.
-	private static var lastIndexMtime: Date?
-	private static var lastAerialResult: URL?
+	private struct AerialCacheState: Sendable {
+		var generation: UInt64 = 0
+		var lastIndexMtime: Date?
+		var lastAerialResult: URL?
+	}
 
-	private static func aerialThumbnailURL() -> URL? {
+	nonisolated private static let aerialCache = OSAllocatedUnfairLock(initialState: AerialCacheState())
+
+	@concurrent private static func aerialThumbnailURL() async -> URL? {
+		guard !Task.isCancelled else { return nil }
 		let support = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask)
 			.first?.appendingPathComponent("Application Support/com.apple.wallpaper")
 		guard let support else { return nil }
@@ -373,15 +417,18 @@ package final class DesktopWallpaper {
 		// The 2s poll re-reads this plist from disk; skip the parse when it is unchanged.
 		let mtime = (try? FileManager.default.attributesOfItem(atPath: store.path))?[
 			.modificationDate] as? Date
-		if let mtime, mtime == lastIndexMtime {
-			if let cached = lastAerialResult,
+		let snapshot = aerialCache.withLock { $0 }
+		if let mtime, mtime == snapshot.lastIndexMtime {
+			if let cached = snapshot.lastAerialResult,
 				FileManager.default.fileExists(atPath: cached.path)
 			{
 				return cached
 			}
-			if lastAerialResult == nil { return nil }
+			if snapshot.lastAerialResult == nil { return nil }
 		}
-		guard let data = try? Data(contentsOf: store),
+		guard !Task.isCancelled,
+			let data = try? Data(contentsOf: store),
+			!Task.isCancelled,
 			let root = try? PropertyListSerialization.propertyList(from: data, format: nil)
 				as? [String: Any]
 		else { return nil }
@@ -407,7 +454,9 @@ package final class DesktopWallpaper {
 			choices += list
 		}
 
+		var resolved: URL?
 		for choice in choices {
+			guard !Task.isCancelled else { return nil }
 			guard choice["Provider"] as? String == "com.apple.wallpaper.choice.aerials",
 				let configuration = choice["Configuration"] as? Data,
 				let config = try? PropertyListSerialization.propertyList(
@@ -419,17 +468,26 @@ package final class DesktopWallpaper {
 				.appendingPathComponent("aerials/thumbnails")
 				.appendingPathComponent("\(assetID).png")
 			if FileManager.default.fileExists(atPath: thumbnail.path) {
-				lastIndexMtime = mtime
-				lastAerialResult = thumbnail
-				return thumbnail
+				resolved = thumbnail
+				break
 			}
 		}
-		lastIndexMtime = mtime
-		lastAerialResult = nil
-		return nil
+		guard !Task.isCancelled else { return nil }
+		let resolvedURL = resolved
+		aerialCache.withLock { state in
+			guard state.generation == snapshot.generation else { return }
+			state.lastIndexMtime = mtime
+			state.lastAerialResult = resolvedURL
+		}
+		return resolvedURL
 	}
 
 	// MARK: - Blur
+
+	nonisolated private static let sharedCIContext = CIContext(options: [
+		.useSoftwareRenderer: false,
+		.cacheIntermediates: false,
+	])
 
 	/// Loads, downsamples and blurs. Returns nil for anything that isn't a readable image.
 	///
@@ -437,21 +495,18 @@ package final class DesktopWallpaper {
 	/// wallpaper is a `.madesktop` bundle, and the aerials are video. `CIImage` simply
 	/// fails on those, which is the right outcome — the caller keeps its flat ground rather
 	/// than showing something wrong.
-	@concurrent private static func blurred(contentsOf url: URL) async -> Data? {
+	@concurrent private static func blurredCGImage(contentsOf url: URL) async -> CGImage? {
 		guard !Task.isCancelled, let source = CIImage(contentsOf: url),
 			!Task.isCancelled, !source.extent.isEmpty, !source.extent.isInfinite
 		else { return nil }
 
-		// Wide enough to stay sharp behind a resized window, small enough that the blur is
-		// cheap. The blur radius is scaled with it so the result looks the same whatever
-		// the original resolution was — a fixed radius on a 6K image is a faint haze and on
-		// a 1080p one is soup.
-		// Scaled *to* a target rather than only down to it: an aerial thumbnail is a couple
-		// of hundred pixels wide and has to come up, a desktop photograph is 6K and has to
-		// go down. Both end at the same width, which is what lets one blur radius suit both.
-		let targetWidth: CGFloat = 1400
-		let scale = targetWidth / source.extent.width
-		let scaled = source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+		// Cap width at 640 so downsampling and Gaussian blur stay cheap while preserving the
+		// visual softness of a heavily blurred backdrop.
+		let extent = source.extent
+		let scale = min(1.0, 640.0 / extent.width)
+		let scaled = scale < 1.0
+			? source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+			: source
 
 		let clamp = CIFilter.affineClamp()
 		clamp.inputImage = scaled
@@ -459,34 +514,14 @@ package final class DesktopWallpaper {
 
 		let blur = CIFilter.gaussianBlur()
 		blur.inputImage = clamp.outputImage
-		blur.radius = 34
+		blur.radius = Float(34.0 * (640.0 / 1400.0))
 
-		// The colour stays.
-		//
-		// This was desaturated to 0.35 to stop Liquid Glass controls refracting the
-		// wallpaper into cyan and yellow fringes — a real effect, and the fix was aimed at
-		// the wrong window. The fringing was in *Settings*, and Settings does not draw this
-		// at all any more: it is `.behindWindow` glass over the actual desktop, so nothing
-		// here could ever have changed it. The only thing the desaturation reached was the
-		// setup flow, where it turned a wallpaper already sitting under an 0.80 scrim into
-		// a featureless grey smear — the exact synthetic-gradient look this backdrop exists
-		// to avoid. A blurred photograph of the user's own desktop is the one thing on that
-		// screen that could not have been generated.
 		guard !Task.isCancelled,
 			let output = blur.outputImage?.cropped(to: scaled.extent) else { return nil }
-		let context = CIContext(options: [.useSoftwareRenderer: false])
 		guard !Task.isCancelled,
-			let cgImage = context.createCGImage(output, from: scaled.extent)
+			let cgImage = sharedCIContext.createCGImage(output, from: scaled.extent)
 		else { return nil }
 
-		guard !Task.isCancelled else { return nil }
-		let data = NSMutableData()
-		guard let destination = CGImageDestinationCreateWithData(
-			data, UTType.png.identifier as CFString, 1, nil
-		) else { return nil }
-		CGImageDestinationAddImage(destination, cgImage, nil)
-		guard !Task.isCancelled, CGImageDestinationFinalize(destination), !Task.isCancelled
-		else { return nil }
-		return Data(referencing: data)
+		return Task.isCancelled ? nil : cgImage
 	}
 }

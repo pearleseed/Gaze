@@ -250,6 +250,28 @@ struct IdleEfficiencyTests {
 		#expect(wallpaper.isFallbackPollingActive == false)
 	}
 
+	@Test func desktopWallpaperTiesSystemObserversAndBitmapLifetimeToPollingTokens() {
+		let wallpaper = DesktopWallpaper(
+			observeSystemEvents: true,
+			pollInterval: .seconds(2),
+			onRefresh: {}
+		)
+
+		// Zero observers/FSEvents active before any Settings -> Notch preview opens.
+		#expect(wallpaper.isObservingSystemEventsForTesting == false)
+		#expect(wallpaper.isFallbackPollingActive == false)
+		#expect(wallpaper.image == nil)
+
+		let token = wallpaper.acquirePollingToken()
+		#expect(wallpaper.isObservingSystemEventsForTesting == true)
+		#expect(wallpaper.isFallbackPollingActive == true)
+
+		token.invalidate()
+		#expect(wallpaper.isObservingSystemEventsForTesting == false)
+		#expect(wallpaper.isFallbackPollingActive == false)
+		#expect(wallpaper.image == nil)
+	}
+
 	// MARK: - AdminPromptApproval Zero Idle Wakeups
 
 	@Test func adminPromptApprovalMonitorsWithoutIdlePollingWhenSecurityAgentIsAbsent() {
