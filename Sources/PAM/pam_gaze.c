@@ -187,7 +187,7 @@ static int write_all(int fd, const char *buf, size_t count) {
  * seconds. Returns the length before '\n', or -1 on timeout, EOF before '\n',
  * overflow beyond capacity, trailing bytes after '\n', or error. */
 static long read_line(int fd, char *resp, size_t capacity, int timeout_sec) {
-	if (resp == NULL || timeout_sec <= 0 || capacity >= (size_t)LONG_MAX) {
+	if (fd < 0 || resp == NULL || timeout_sec <= 0 || capacity >= (size_t)LONG_MAX) {
 		return -1;
 	}
 	resp[0] = '\0';
@@ -203,6 +203,7 @@ static long read_line(int fd, char *resp, size_t capacity, int timeout_sec) {
 	for (;;) {
 		struct timespec now;
 		if (clock_gettime(CLOCK_MONOTONIC, &now) != 0) {
+			resp[0] = '\0';
 			return -1;
 		}
 		long long sec_diff = (long long)deadline.tv_sec - (long long)now.tv_sec;

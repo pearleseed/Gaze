@@ -202,22 +202,69 @@ struct LockWakePolicyTests {
 		#expect(stops == 1)
 	}
 
-	@MainActor @Test func lockWatcherGatesLastFacePixelBufferOnPhotoPolicyAndClearsOnSleep() throws {
+	@MainActor @Test func lockWatcherGatesLastFacePixelBufferOnPhotoPolicyAndClearsOnSleep() async throws {
 		var pixelBuffer: CVPixelBuffer?
 		#expect(CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer) == kCVReturnSuccess)
 		let buffer = try #require(pixelBuffer)
 
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-lockwatcher-sleep-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		let suiteName = "com.pearleseed.gaze.tests.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		defaults.removePersistentDomain(forName: suiteName)
+		defer {
+			try? FileManager.default.removeItem(at: dir)
+			defaults.removePersistentDomain(forName: suiteName)
+		}
+
+		let log = UnlockAttemptLog(
+			directoryURL: dir,
+			defaults: defaults,
+			encodeJPEG: { _ in Data([0xFF, 0xD8, 0xFF, 0xD9]) }
+		)
+		log.photoPolicy = .whenNotGaze
+
 		let enrollment = FaceEnrollmentStore(loadVault: { _ in nil }, storeVault: { _, _ in }, removeVault: { _ in })
 		let lockout = LockoutManager(load: { nil }, save: { _ in })
-		let watcher = LockWatcher(store: enrollment, lockout: lockout)
+		let watcher = LockWatcher(store: enrollment, lockout: lockout, attemptLog: log)
 
 		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .off)
 		#expect(!watcher.hasLastFacePixelBufferForTesting)
 
+		// Sleep with no active attempt clears the buffered frame via defer.
 		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .whenNotGaze)
 		#expect(watcher.hasLastFacePixelBufferForTesting)
-
-		watcher.tearDownForSleepForTesting()
+		watcher.tearDownForSleepForTesting(withActiveAttempt: false)
 		#expect(!watcher.hasLastFacePixelBufferForTesting)
+		#expect(log.attempts.isEmpty)
+
+		// Sleep during an active attempt logs the captured photo before defer clears it.
+		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .whenNotGaze)
+		#expect(watcher.hasLastFacePixelBufferForTesting)
+		watcher.tearDownForSleepForTesting(withActiveAttempt: true)
+		#expect(!watcher.hasLastFacePixelBufferForTesting)
+		#expect(log.attempts.count == 1)
+		#expect(log.attempts.first?.result == .leftLocked)
+		#expect(log.attempts.first?.photoFile != nil)
+
+		// Screen saver start clears the buffered frame even when no attempt is active,
+		// and preserves it for logging when an attempt is active before defer clears it.
+		watcher.updateLastFacePixelBuffer(buffer, photoPolicy: .whenNotGaze)
+		#expect(watcher.hasLastFacePixelBufferForTesting)
+		watcher.screenSaverStartedForTesting(withActiveAttempt: false)
+		#expect(!watcher.hasLastFacePixelBufferForTesting)
+		#expect(log.attempts.count == 1)
+
+		let saverWatcher = LockWatcher(store: enrollment, lockout: lockout, attemptLog: log)
+		saverWatcher.updateLastFacePixelBuffer(buffer, photoPolicy: .whenNotGaze)
+		#expect(saverWatcher.hasLastFacePixelBufferForTesting)
+		saverWatcher.screenSaverStartedForTesting(withActiveAttempt: true)
+		#expect(!saverWatcher.hasLastFacePixelBufferForTesting)
+		#expect(log.attempts.count == 2)
+		#expect(log.attempts.first?.result == .leftLocked)
+		#expect(log.attempts.first?.photoFile != nil)
+
+		await log.flushForTesting()
 	}
 }

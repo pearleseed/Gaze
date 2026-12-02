@@ -299,6 +299,10 @@ struct AppLockTests {
 			group.removePersistentDomain(forName: groupSuite)
 		}
 
+		// Pre-seed conflicting stale values in Finder's sandboxed standard defaults to prove mirrored reads ignore them.
+		defaultsB.set(true, forKey: "appLockEnabled")
+		defaultsB.set([Self.lockedApp], forKey: "appLockLockedApps")
+
 		let mainAppStore = AppLockStore(defaults: defaultsA, groupDefaults: group)
 		let finderStore = AppLockStore(defaults: defaultsB, groupDefaults: group)
 

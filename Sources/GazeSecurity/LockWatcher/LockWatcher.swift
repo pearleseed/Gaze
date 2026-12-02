@@ -27,6 +27,7 @@ package final class LockWatcher {
 
 	internal let store: FaceEnrollmentStore
 	internal let lockout: LockoutManager
+	internal let attemptLog: UnlockAttemptLog
 
 	internal var attempt: Task<Void, Never>?
 	internal var attemptID: UUID?
@@ -130,9 +131,14 @@ package final class LockWatcher {
 		return state
 	}
 
-	package init(store: FaceEnrollmentStore, lockout: LockoutManager) {
+	package init(
+		store: FaceEnrollmentStore,
+		lockout: LockoutManager,
+		attemptLog: UnlockAttemptLog? = nil
+	) {
 		self.store = store
 		self.lockout = lockout
+		self.attemptLog = attemptLog ?? .shared
 		// Main thread only: the monitor's callback runs on the main run loop.
 		spaceMonitor.onSpaceKeyDown = { [weak self] in
 			MainActor.assumeIsolated { self?.handleSpaceKey() }
@@ -327,7 +333,7 @@ package final class LockWatcher {
 
 	private func tearDownForSleep(reason: String, endReason: String) {
 		lastSleepAt = .now
-		lastFacePixelBuffer = nil
+		defer { lastFacePixelBuffer = nil }
 		if Self.isClamshellClosed() {
 			clamshellClosedAtSleep = true
 		}
@@ -358,15 +364,26 @@ package final class LockWatcher {
 		attemptID = nil
 	}
 
-	package func tearDownForSleepForTesting() {
+	package func tearDownForSleepForTesting(withActiveAttempt: Bool = false) {
+		if withActiveAttempt && attempt == nil {
+			attempt = Task {}
+		}
 		tearDownForSleep(reason: "Test sleep", endReason: "test-sleep")
+	}
+
+	package func screenSaverStartedForTesting(withActiveAttempt: Bool = false) {
+		if withActiveAttempt && attempt == nil {
+			attempt = Task {}
+		}
+		screenSaverStarted()
 	}
 
 	package func updateLastFacePixelBuffer(
 		_ buffer: CVPixelBuffer,
-		photoPolicy: UnlockAttemptLog.PhotoPolicy = UnlockAttemptLog.shared.photoPolicy
+		photoPolicy: UnlockAttemptLog.PhotoPolicy? = nil
 	) {
-		lastFacePixelBuffer = photoPolicy == .off ? nil : buffer
+		let effectivePolicy = photoPolicy ?? attemptLog.photoPolicy
+		lastFacePixelBuffer = effectivePolicy == .off ? nil : buffer
 	}
 
 	package var hasLastFacePixelBufferForTesting: Bool {
@@ -382,6 +399,7 @@ package final class LockWatcher {
 		capsule.hide()
 		pointerRetry?.cancel()
 		pointerRetry = nil
+		defer { lastFacePixelBuffer = nil }
 		guard attempt != nil else { return }
 		submissionID = nil
 		didSubmitPassword = false
@@ -621,7 +639,7 @@ package final class LockWatcher {
 		let unlockDuration = attemptStartedAt.map(Self.seconds(since:))
 		let steps = attemptSteps()
 		logAttemptTiming(outcome: "unlocked")
-		UnlockAttemptLog.shared.record(.unlocked, duration: unlockDuration, steps: steps,
+		attemptLog.record(.unlocked, duration: unlockDuration, steps: steps,
 			photo: lastFacePixelBuffer)
 		lastFacePixelBuffer = nil
 		closedAttemptLogged = false

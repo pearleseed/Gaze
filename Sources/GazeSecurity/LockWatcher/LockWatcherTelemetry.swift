@@ -26,7 +26,7 @@ extension LockWatcher {
 	internal func recordEndedWithoutGaze(_ result: UnlockAttempt.Result, endReason: String? = nil) {
 		guard !closedAttemptLogged else { return }
 		closedAttemptLogged = true
-		UnlockAttemptLog.shared.record(result, photo: lastFacePixelBuffer, endReason: endReason)
+		attemptLog.record(result, photo: lastFacePixelBuffer, endReason: endReason)
 	}
 
 	/// One timing line per attempt, when it ends. Measurement only: nothing here
@@ -384,7 +384,7 @@ internal final class LockAttemptTelemetry {
 		if countsTowardLockout {
 			watcher.lockout.recordFailure()
 		}
-		UnlockAttemptLog.shared.record(result,
+		watcher.attemptLog.record(result,
 			steps: steps,
 			photo: photo, reason: reason,
 			bestScore: bestScore, threshold: watcher.store.embedder.matchThreshold,
@@ -454,7 +454,7 @@ internal final class LockAttemptTelemetry {
 				case .invalidMeasurements, nil: reason = nil
 				}
 			}
-			UnlockAttemptLog.shared.record(.notRecognised, photo: watcher.lastFacePixelBuffer, reason: reason,
+			watcher.attemptLog.record(.notRecognised, photo: watcher.lastFacePixelBuffer, reason: reason,
 				bestScore: bestScore, threshold: watcher.store.embedder.matchThreshold,
 				framesWithFace: framesWithFace, qualityRejects: qualityRejects,
 				consecutiveFailures: watcher.lockout.consecutiveFailures,

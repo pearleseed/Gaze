@@ -200,7 +200,6 @@ package final class TamperGuard {
 							Self.logger.notice("App bundle was replaced; re-arming the watcher.")
 							// The old descriptor points at the bundle that was renamed away, so it
 							// will never report on the new one. Watch the new bundle instead.
-							self.stop()
 							self.watchBundle()
 							return
 						}

@@ -322,6 +322,8 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 			player?.removeAllItems()
 			player = nil
 			layer?.player = nil
+			url = nil
+			looping = nil
 		}
 	}
 }

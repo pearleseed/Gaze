@@ -25,10 +25,14 @@ package final class ModelSlot<Model>: IdleUnloadable, Sendable {
 	private let loadMutex = Mutex<Void>(())
 	private let load: @Sendable () -> Model?
 
-	package init(load: @escaping @Sendable () -> Model?, initial: Model? = nil) {
+	package init(
+		load: @escaping @Sendable () -> Model?,
+		initial: Model? = nil,
+		registry: ModelResidencyRegistry? = nil
+	) {
 		self.load = load
 		self.state = Mutex(State(value: initial))
-		ModelResidency.register(self)
+		(registry ?? ModelResidency.sharedRegistry).register(self)
 	}
 
 	private func current(stamp: Bool) -> Model? {
@@ -130,13 +134,8 @@ package final class ModelSlot<Model>: IdleUnloadable, Sendable {
 	}
 }
 
-/// One background sweep unloads every registered slot idle past the limit.
-package enum ModelResidency {
-	/// 30 minutes. Shorter reloaded the models on nearly every lock, and each reload
-	/// can make Core ML rebuild them for the Neural Engine and write to disk; longer
-	/// kept about 80 MB of weights in memory for hours of not locking.
-	package static let idleLimit: TimeInterval = 30 * 60
-
+/// Isolated residency registry backing `ModelResidency` (injectable for deterministic tests).
+package final class ModelResidencyRegistry: Sendable {
 	private struct WeakSlot {
 		weak var value: (any IdleUnloadable)?
 	}
@@ -148,22 +147,36 @@ package enum ModelResidency {
 		var timer: DispatchSourceTimer?
 	}
 
-	private static let state = Mutex(State())
+	private let state = Mutex(State())
+	private let startsTimer: Bool
 
-	package static func register(_ slot: any IdleUnloadable) {
+	package init(startsTimer: Bool = true) {
+		self.startsTimer = startsTimer
+	}
+
+	deinit {
+		let timer = state.withLock { state -> DispatchSourceTimer? in
+			let current = state.timer
+			state.timer = nil
+			return current
+		}
+		timer?.cancel()
+	}
+
+	package func register(_ slot: any IdleUnloadable) {
 		state.withLock { state in
 			state.slots.removeAll { $0.value == nil }
 			state.slots.append(WeakSlot(value: slot))
-			guard state.timer == nil else { return }
+			guard startsTimer, state.timer == nil else { return }
 			let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
 			t.schedule(deadline: .now() + 300, repeating: 300, leeway: .seconds(30))
-			t.setEventHandler { reap() }
+			t.setEventHandler { [weak self] in self?.reap() }
 			t.resume()
 			state.timer = t
 		}
 	}
 
-	private static func reap() {
+	package func reap() {
 		let current = state.withLock { state -> [any IdleUnloadable] in
 			var live: [any IdleUnloadable] = []
 			live.reserveCapacity(state.slots.count)
@@ -174,16 +187,38 @@ package enum ModelResidency {
 			}
 			return live
 		}
-		for slot in current { slot.unloadIfIdle(for: idleLimit) }
+		for slot in current { slot.unloadIfIdle(for: ModelResidency.idleLimit) }
 	}
 
-	package static func reapNowForTesting() {
-		reap()
+	package var storedSlotCountForTesting: Int {
+		state.withLock { $0.slots.count }
 	}
 
-	package static var liveSlotCountForTesting: Int {
+	package var liveSlotCountForTesting: Int {
 		state.withLock { state in
 			state.slots.count { $0.value != nil }
 		}
+	}
+}
+
+/// One background sweep unloads every registered slot idle past the limit.
+package enum ModelResidency {
+	/// 30 minutes. Shorter reloaded the models on nearly every lock, and each reload
+	/// can make Core ML rebuild them for the Neural Engine and write to disk; longer
+	/// kept about 80 MB of weights in memory for hours of not locking.
+	package static let idleLimit: TimeInterval = 30 * 60
+
+	package static let sharedRegistry = ModelResidencyRegistry(startsTimer: true)
+
+	package static func register(_ slot: any IdleUnloadable) {
+		sharedRegistry.register(slot)
+	}
+
+	package static func reapNowForTesting() {
+		sharedRegistry.reap()
+	}
+
+	package static var liveSlotCountForTesting: Int {
+		sharedRegistry.liveSlotCountForTesting
 	}
 }

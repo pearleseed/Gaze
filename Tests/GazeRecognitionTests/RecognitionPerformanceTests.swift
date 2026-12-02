@@ -528,6 +528,15 @@ struct RecognitionPerformanceTests {
 		#expect(CFGetRetainCount(buffer) == retainBefore)
 		#expect(IrisLocator.cachedFrameTokenForTesting == 42)
 
+		// Direct cache hit for a seeded non-zero frameToken returns the cached gaze without re-running Core ML.
+		IrisLocator.seedCachedGazeForTesting(token: 42, gaze: IrisLocator.Gaze(x: 0.42, y: -0.24))
+		let cachedSample = FaceSample(
+			landmarks: landmarks, boundingBox: box, pose: .zero,
+			quality: 0.85, hasQualityMeasurement: true, pixelBuffer: buffer, frameToken: 42
+		)
+		let cachedHit = try #require(IrisLocator.gaze(cachedSample))
+		#expect(cachedHit.x == 0.42 && cachedHit.y == -0.24)
+
 		// Synthetic FaceSample with default frameToken == 0 must not collide with cached results.
 		IrisLocator.seedCachedGazeForTesting(token: 0, gaze: IrisLocator.Gaze(x: 0.99, y: 0.99))
 		let synthetic = FaceSample(
@@ -539,15 +548,20 @@ struct RecognitionPerformanceTests {
 	}
 
 	@Test func modelResidencyDoesNotStronglyRetainRegisteredSlotsAndPrunesOnReap() {
+		let registry = ModelResidencyRegistry(startsTimer: false)
 		weak var weakSlot: ModelSlot<String>?
 		do {
-			let ephemeral = ModelSlot<String> { "ephemeral" }
+			let ephemeral = ModelSlot<String>(load: { "ephemeral" }, registry: registry)
 			weakSlot = ephemeral
 			#expect(ephemeral.withModel { $0 } == "ephemeral")
+			#expect(registry.storedSlotCountForTesting == 1)
+			#expect(registry.liveSlotCountForTesting == 1)
 		}
 		#expect(weakSlot == nil)
-		let beforePrune = ModelResidency.liveSlotCountForTesting
-		ModelResidency.reapNowForTesting()
-		#expect(ModelResidency.liveSlotCountForTesting <= beforePrune)
+		#expect(registry.storedSlotCountForTesting == 1)
+		#expect(registry.liveSlotCountForTesting == 0)
+		registry.reap()
+		#expect(registry.storedSlotCountForTesting == 0)
+		#expect(registry.liveSlotCountForTesting == 0)
 	}
 }

@@ -452,6 +452,34 @@ struct RenderCacheTests {
 
 		let imageB = try #require(BundleImageCache.image(at: urlB))
 		#expect(imageB !== firstA)
+
+		// Verify resource-lookup overload caches both resolved URL and decoded image across disk removal.
+		let bundleDir = dir.appendingPathComponent("TestArt.bundle", isDirectory: true)
+		let artDir = bundleDir.appendingPathComponent("Contents/Resources/Art", isDirectory: true)
+		try FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
+		let plist = """
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0"><dict>
+			<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.bundlecache</string>
+			<key>CFBundleName</key><string>BundleCacheTest</string>
+		</dict></plist>
+		"""
+		try plist.write(to: bundleDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+		let bundledSource = try writeTinyPNG(named: "bundled-src.png", color: .systemRed)
+		let bundledDest = artDir.appendingPathComponent("cached-art.png")
+		try FileManager.default.moveItem(at: bundledSource, to: bundledDest)
+
+		let testBundle = try #require(Bundle(url: bundleDir))
+		let resourceFirst = try #require(
+			BundleImageCache.image(forResource: "cached-art", withExtension: "png", subdirectory: "Art", in: testBundle)
+		)
+		try FileManager.default.removeItem(at: bundledDest)
+		let resourceSecond = try #require(
+			BundleImageCache.image(forResource: "cached-art", withExtension: "png", subdirectory: "Art", in: testBundle)
+		)
+		#expect(resourceFirst === resourceSecond)
+		#expect(BundleImageCache.image(forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art", in: testBundle) == nil)
 		#expect(BundleImageCache.image(forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art") == nil)
 	}
 

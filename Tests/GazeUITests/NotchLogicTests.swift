@@ -44,6 +44,8 @@ struct NotchLogicTests {
 		#expect(coordinator.player == nil)
 		#expect(coordinator.looper == nil)
 		#expect(layer.player == nil)
+		#expect(coordinator.url == nil)
+		#expect(coordinator.looping == nil)
 	}
 
 	@Test func hoverZoneCoversTheNotchAndItsTopEdge() {
