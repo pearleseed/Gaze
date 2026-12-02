@@ -3,6 +3,7 @@ import CoreGraphics
 import GazeCore
 import GazeDesign
 import GazeLockScreen
+import GazeTourKit
 import MetalKit
 import Synchronization
 import Testing
@@ -412,5 +413,78 @@ struct RenderCacheTests {
 		#expect(weakView == nil)
 		#expect(localCenter.activeTokenCount == 0)
 		#expect(workspaceCenter.activeTokenCount == 0)
+	}
+
+	@Test func bundleImageCacheReusesLoadedImageWithoutReReadingDiskAndTracksDistinctURLs() throws {
+		BundleImageCache.clearForTesting()
+		defer { BundleImageCache.clearForTesting() }
+
+		let dir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-img-cache-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		func writeTinyPNG(named filename: String, color: NSColor) throws -> URL {
+			let rep = try #require(NSBitmapImageRep(
+				bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
+				bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+				colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+			))
+			NSGraphicsContext.saveGraphicsState()
+			NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+			color.setFill()
+			NSRect(x: 0, y: 0, width: 4, height: 4).fill()
+			NSGraphicsContext.restoreGraphicsState()
+			let data = try #require(rep.representation(using: .png, properties: [:]))
+			let url = dir.appendingPathComponent(filename)
+			try data.write(to: url)
+			return url
+		}
+
+		let urlA = try writeTinyPNG(named: "a.png", color: .systemBlue)
+		let urlB = try writeTinyPNG(named: "b.png", color: .systemGreen)
+
+		let firstA = try #require(BundleImageCache.image(at: urlA))
+		// Removing the file proves the second call hits memory cache rather than disk.
+		try FileManager.default.removeItem(at: urlA)
+		let secondA = try #require(BundleImageCache.image(at: urlA))
+		#expect(firstA === secondA)
+
+		let imageB = try #require(BundleImageCache.image(at: urlB))
+		#expect(imageB !== firstA)
+		#expect(BundleImageCache.image(forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art") == nil)
+	}
+
+	@Test func tourImageCacheReusesImageAcrossRepeatedResourceLookups() throws {
+		TourImageCache.clearForTesting()
+		defer { TourImageCache.clearForTesting() }
+
+		let bundleDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-tour-\(UUID().uuidString).bundle", isDirectory: true)
+		let artDir = bundleDir.appendingPathComponent("Contents/Resources/Art", isDirectory: true)
+		try FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: bundleDir) }
+
+		let plist = """
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0"><dict>
+			<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.tour</string>
+			<key>CFBundleName</key><string>TourTest</string>
+		</dict></plist>
+		"""
+		try plist.write(to: bundleDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+
+		let project = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		let samplePNG = project.appending(path: "Resources/Art/unlock-native-static-blue.png")
+		let destPNG = artDir.appendingPathComponent("tour-backdrop.png")
+		try FileManager.default.copyItem(at: samplePNG, to: destPNG)
+
+		let bundle = try #require(Bundle(url: bundleDir))
+		let first = try #require(TourImageCache.image(named: "Art/tour-backdrop.png", in: bundle))
+		try FileManager.default.removeItem(at: destPNG)
+		let second = try #require(TourImageCache.image(named: "Art/tour-backdrop.png", in: bundle))
+		#expect(first === second)
 	}
 }

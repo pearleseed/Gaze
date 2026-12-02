@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import Combine
 import GazeCore
+import GazeDesign
 import SwiftUI
 
 /// The native unlock animation: the iOS-style Face ID mark, shipped as clips.
@@ -328,17 +329,9 @@ private final class PlayerHostingView: NSView {
 /// The mark's resting frame, for Reduce Motion and for a clip that will not load.
 private struct NativeUnlockStill: View {
 	let url: URL
-	/// Loaded once, not on every body evaluation — this sits inside a `TimelineView`
-	/// driven panel, and reading a PNG from the bundle per frame would be needless work.
-	@State private var image: NSImage?
-
-	init(url: URL) {
-		self.url = url
-		_image = State(initialValue: NSImage(contentsOf: url))
-	}
 
 	var body: some View {
-		if let image {
+		if let image = BundleImageCache.image(at: url) {
 			Image(nsImage: image)
 				.resizable()
 				.interpolation(.high)

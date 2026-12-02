@@ -1,4 +1,5 @@
 import AppKit
+import GazeDesign
 import SwiftUI
 
 /// The permission page's scene: the real System Settings pane, emptied down to one row,
@@ -51,8 +52,7 @@ struct SetupAccessibilityDemo: View {
 
 	@ViewBuilder
 	private var backdrop: some View {
-		if let url = Bundle.main.url(forResource: "setup-accessibility", withExtension: "png", subdirectory: "Art"),
-			let image = NSImage(contentsOf: url) {
+		if let image = BundleImageCache.image(forResource: "setup-accessibility", withExtension: "png", subdirectory: "Art") {
 			Image(nsImage: image).resizable().interpolation(.high)
 		} else {
 			Color(white: 0.95)

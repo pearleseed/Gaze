@@ -154,11 +154,7 @@ struct SettingsCreditsPane: View {
 	/// without `Resources/Credits` still builds and still reads correctly. That matches how
 	/// the setup card art behaves, and it is why nothing here throws.
 	private func creditPortrait(_ name: String) -> NSImage? {
-		guard
-			let url = Bundle.main.url(
-				forResource: name.lowercased(), withExtension: "png", subdirectory: "Credits")
-		else { return nil }
-		return NSImage(contentsOf: url)
+		BundleImageCache.image(forResource: name.lowercased(), withExtension: "png", subdirectory: "Credits")
 	}
 
 	/// An app one of the credited people made.

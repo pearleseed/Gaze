@@ -475,22 +475,21 @@ public struct TourSlideshowView: View {
 
     #if canImport(AppKit)
     private func loadImageFromResourceFile(named name: String, in bundle: Bundle) -> NSImage? {
-        if let resourceURL = resourceURL(named: name, in: bundle) {
-            return NSImage(contentsOf: resourceURL)
-        }
-        return nil
+        TourImageCache.image(named: name, in: bundle)
     }
     #elseif canImport(UIKit)
     private func loadImageFromResourceFile(named name: String, in bundle: Bundle) -> UIImage? {
-        guard let resourceURL = resourceURL(named: name, in: bundle),
+        guard let resourceURL = TourResourceLookup.url(named: name, in: bundle),
               let data = try? Data(contentsOf: resourceURL) else {
             return nil
         }
         return UIImage(data: data)
     }
     #endif
+}
 
-    private func resourceURL(named name: String, in bundle: Bundle) -> URL? {
+private enum TourResourceLookup {
+    static func url(named name: String, in bundle: Bundle) -> URL? {
         let base = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         if !ext.isEmpty, let url = bundle.url(forResource: base, withExtension: ext) {
@@ -506,6 +505,42 @@ public struct TourSlideshowView: View {
         return nil
     }
 }
+
+#if canImport(AppKit)
+/// Process-wide cache of file-backed `TourKit` images, avoiding repeated disk reads and PNG
+/// decoding on every tour page switch or SwiftUI body evaluation.
+@MainActor
+package enum TourImageCache {
+    private static let cache: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 32
+        return cache
+    }()
+    private static var missingKeys: Set<String> = []
+
+    package static func image(named name: String, in bundle: Bundle) -> NSImage? {
+        let key = "\(bundle.bundleURL.path)|\(name)"
+        if let cached = cache.object(forKey: key as NSString) {
+            return cached
+        }
+        if missingKeys.contains(key) {
+            return nil
+        }
+        guard let url = TourResourceLookup.url(named: name, in: bundle),
+              let image = NSImage(contentsOf: url) else {
+            missingKeys.insert(key)
+            return nil
+        }
+        cache.setObject(image, forKey: key as NSString)
+        return image
+    }
+
+    package static func clearForTesting() {
+        cache.removeAllObjects()
+        missingKeys.removeAll()
+    }
+}
+#endif
 
 #if canImport(AppKit)
 

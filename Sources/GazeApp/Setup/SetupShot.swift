@@ -1,4 +1,5 @@
 import AppKit
+import GazeDesign
 import SwiftUI
 
 /// A screenshot of Gaze or macOS for a setup page.
@@ -23,8 +24,7 @@ struct SetupShot: View {
 
 	@ViewBuilder
 	private var content: some View {
-		if let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Art"),
-			let image = NSImage(contentsOf: url) {
+		if let image = BundleImageCache.image(forResource: name, withExtension: "png", subdirectory: "Art") {
 			Image(nsImage: image).resizable().interpolation(.high)
 				.accessibilityHidden(true)
 		} else {
