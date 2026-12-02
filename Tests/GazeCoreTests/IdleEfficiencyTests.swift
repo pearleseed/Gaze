@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import GazeApp
 import GazeCore
@@ -250,41 +251,68 @@ struct IdleEfficiencyTests {
 
 	// MARK: - AdminPromptApproval Zero Idle Wakeups
 
-	@Test func adminPromptApprovalRunsTimerOnlyWhenEnabledAndUnpaused() {
+	@Test func adminPromptApprovalMonitorsWithoutIdlePollingWhenSecurityAgentIsAbsent() {
+		@MainActor final class ProbeState {
+			var agentPIDs: [pid_t] = []
+		}
 		let preferences = makeIsolatedPreferences()
 		preferences.approveAdminPrompts = false
+		let state = ProbeState()
+		let workspace = NotificationCenter()
+		let distributed = NotificationCenter()
 
 		let service = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { true },
-			executionPolicy: .normal
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { state.agentPIDs },
+			isScreenLockedProvider: { false },
+			workspaceCenter: workspace,
+			distributedCenter: distributed
 		)
 		defer { service.stop() }
 
 		service.start()
+		#expect(service.isMonitoringActive == false)
 		#expect(service.isPollingActive == false)
 
-		// Enabling preference arms polling immediately via notification.
+		// Enabling arms event-driven monitoring with ZERO polling timer while SecurityAgent is absent.
 		preferences.approveAdminPrompts = true
-		#expect(service.isPollingActive == true)
-
-		// Pausing disarms polling immediately (0 wakeups).
-		preferences.pause(for: 3600)
+		#expect(service.isMonitoringActive == true)
 		#expect(service.isPollingActive == false)
 
-		// Resuming re-arms polling immediately.
-		preferences.resume()
+		// When SecurityAgent is running, safety polling timer arms.
+		state.agentPIDs = [4242]
+		service.syncTimerState()
+		#expect(service.isMonitoringActive == true)
 		#expect(service.isPollingActive == true)
 
-		// Enabling while paused keeps polling inactive until resumed.
+		// When SecurityAgent terminates, safety polling timer disarms immediately while monitoring stays active.
+		state.agentPIDs = []
+		service.syncTimerState()
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
+
+		// Pausing disarms monitoring; resuming re-arms monitoring with zero idle polling.
+		preferences.pause(for: 3600)
+		#expect(service.isMonitoringActive == false)
+		#expect(service.isPollingActive == false)
+		preferences.resume()
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
+
+		// Enabling while paused keeps monitoring inactive until resumed.
 		preferences.pause(for: 3600)
 		preferences.approveAdminPrompts = true
+		#expect(service.isMonitoringActive == false)
 		#expect(service.isPollingActive == false)
 		preferences.resume()
-		#expect(service.isPollingActive == true)
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
 
-		// Disabling disarms polling immediately.
+		// Disabling disarms monitoring immediately.
 		preferences.approveAdminPrompts = false
+		#expect(service.isMonitoringActive == false)
 		#expect(service.isPollingActive == false)
 	}
 
@@ -295,71 +323,180 @@ struct IdleEfficiencyTests {
 		let service = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { true },
-			executionPolicy: .normal
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { false },
+			workspaceCenter: NotificationCenter(),
+			distributedCenter: NotificationCenter()
 		)
 		defer { service.stop() }
 
 		service.start()
-		#expect(service.isPollingActive == true)
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
 
 		preferences.pause(for: 0.08)
+		#expect(service.isMonitoringActive == false)
 		#expect(service.isPollingActive == false)
 
 		let deadline = Date().addingTimeInterval(0.6)
-		while !service.isPollingActive && Date() < deadline {
+		while !service.isMonitoringActive && Date() < deadline {
 			RunLoop.main.run(until: Date().addingTimeInterval(0.01))
 		}
-		#expect(service.isPollingActive == true)
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
 	}
 
 	@Test func adminPromptApprovalRespectsStopAndSecurityPolicies() {
 		let preferences = makeIsolatedPreferences()
 		preferences.approveAdminPrompts = true
 
-		// Password replay off -> never polls.
+		// Password replay off -> never monitors or polls.
 		let replayDisabled = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { false },
-			executionPolicy: .normal
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { false },
+			workspaceCenter: NotificationCenter(),
+			distributedCenter: NotificationCenter()
 		)
 		defer { replayDisabled.stop() }
 		replayDisabled.start()
+		#expect(replayDisabled.isMonitoringActive == false)
 		#expect(replayDisabled.isPollingActive == false)
 
-		// UI review policy -> never polls.
+		// UI review policy -> never monitors or polls.
 		let uiReview = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { true },
-			executionPolicy: .uiReview
+			executionPolicy: .uiReview,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { false },
+			workspaceCenter: NotificationCenter(),
+			distributedCenter: NotificationCenter()
 		)
 		defer { uiReview.stop() }
 		uiReview.start()
+		#expect(uiReview.isMonitoringActive == false)
 		#expect(uiReview.isPollingActive == false)
 
 		// Scan-only policy permits admin prompt approval when enabled and unpaused.
 		let scanOnly = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { true },
-			executionPolicy: .scanOnly
+			executionPolicy: .scanOnly,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { false },
+			workspaceCenter: NotificationCenter(),
+			distributedCenter: NotificationCenter()
 		)
 		defer { scanOnly.stop() }
 		scanOnly.start()
-		#expect(scanOnly.isPollingActive == true)
+		#expect(scanOnly.isMonitoringActive == true)
+		#expect(scanOnly.isPollingActive == false)
 
 		// Stopped service stays off even when preference flips.
 		let stoppable = AdminPromptApproval(
 			preferences: preferences,
 			isPasswordReplayEnabled: { true },
-			executionPolicy: .normal
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [] },
+			isScreenLockedProvider: { false },
+			workspaceCenter: NotificationCenter(),
+			distributedCenter: NotificationCenter()
 		)
 		stoppable.start()
-		#expect(stoppable.isPollingActive == true)
+		#expect(stoppable.isMonitoringActive == true)
+		#expect(stoppable.isPollingActive == false)
 		stoppable.stop()
+		#expect(stoppable.isMonitoringActive == false)
 		#expect(stoppable.isPollingActive == false)
 
 		preferences.pause(for: 0.05)
 		RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+		#expect(stoppable.isMonitoringActive == false)
 		#expect(stoppable.isPollingActive == false)
+	}
+
+	@Test func adminPromptApprovalSuspendsOnLockAndSleepAndIgnoresNonAgentWorkspaceEvents() {
+		@MainActor final class ProbeState {
+			var agentPIDs: [pid_t] = [4242]
+			var isLocked = false
+		}
+		let preferences = makeIsolatedPreferences()
+		preferences.approveAdminPrompts = true
+		let state = ProbeState()
+		let workspace = NotificationCenter()
+		let distributed = NotificationCenter()
+
+		let service = AdminPromptApproval(
+			preferences: preferences,
+			isPasswordReplayEnabled: { true },
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { state.agentPIDs },
+			isScreenLockedProvider: { state.isLocked },
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { service.stop() }
+
+		service.start()
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == true)
+
+		// Screen lock notification disarms monitoring and safety polling immediately.
+		state.isLocked = true
+		distributed.post(name: Notification.Name("com.apple.screenIsLocked"), object: nil)
+		#expect(service.isMonitoringActive == false)
+		#expect(service.isPollingActive == false)
+
+		// Unlocking restores monitoring and safety polling if SecurityAgent is running.
+		state.isLocked = false
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == true)
+
+		// System sleep suspends monitoring & polling; wake restores them.
+		workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+		#expect(service.isMonitoringActive == false)
+		#expect(service.isPollingActive == false)
+		workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == true)
+
+		// Non-SecurityAgent launch/termination does not spuriously arm polling when agentPIDs is empty.
+		state.agentPIDs = []
+		service.syncTimerState()
+		#expect(service.isMonitoringActive == true)
+		#expect(service.isPollingActive == false)
+		workspace.post(
+			name: NSWorkspace.didLaunchApplicationNotification,
+			object: nil,
+			userInfo: [NSWorkspace.applicationUserInfoKey: NSRunningApplication.current]
+		)
+		#expect(service.isPollingActive == false)
+
+		// Starting while locked keeps monitoring & polling off until unlocked.
+		state.isLocked = true
+		let lockedAtStart = AdminPromptApproval(
+			preferences: preferences,
+			isPasswordReplayEnabled: { true },
+			executionPolicy: .normal,
+			runningSecurityAgentsProvider: { [5151] },
+			isScreenLockedProvider: { state.isLocked },
+			workspaceCenter: workspace,
+			distributedCenter: distributed
+		)
+		defer { lockedAtStart.stop() }
+		lockedAtStart.start()
+		#expect(lockedAtStart.isMonitoringActive == false)
+		#expect(lockedAtStart.isPollingActive == false)
+
+		state.isLocked = false
+		distributed.post(name: Notification.Name("com.apple.screenIsUnlocked"), object: nil)
+		#expect(lockedAtStart.isMonitoringActive == true)
+		#expect(lockedAtStart.isPollingActive == true)
 	}
 
 	// MARK: - SettingsView External Refresh Coalescing

@@ -1,5 +1,6 @@
 import AppKit
 import ApplicationServices
+import CoreGraphics
 import GazeCore
 import GazeRecognition
 import Security
@@ -28,28 +29,192 @@ import os
 /// Each prompt gets one try; a prompt that stays open afterwards is left to the user.
 @MainActor
 package final class AdminPromptApproval {
+	package enum SignatureResult: Equatable, Sendable {
+		case valid(signer: String)
+		case refused(String)
+	}
+
+	@MainActor
+	private final class AXObserverTarget {
+		private var handler: (@MainActor (String) -> Void)?
+
+		init(handler: @escaping @MainActor (String) -> Void) {
+			self.handler = handler
+		}
+
+		func fire(notification: String) {
+			handler?(notification)
+		}
+
+		func invalidate() {
+			handler = nil
+		}
+	}
+
+	@MainActor
+	private final class ManagedAXObserver {
+		private var observer: AXObserver?
+		private let applicationElement: AXUIElement
+		private let notifications: [String]
+		private let target: AXObserverTarget
+
+		private init(
+			observer: AXObserver,
+			applicationElement: AXUIElement,
+			notifications: [String],
+			target: AXObserverTarget
+		) {
+			self.observer = observer
+			self.applicationElement = applicationElement
+			self.notifications = notifications
+			self.target = target
+		}
+
+		isolated deinit {
+			invalidate()
+		}
+
+		static func create(
+			pid: pid_t,
+			notifications: [String],
+			onEvent: @escaping @MainActor (String) -> Void
+		) -> ManagedAXObserver? {
+			guard AXIsProcessTrusted() else { return nil }
+			var created: AXObserver?
+			let callback: AXObserverCallback = { _, _, notification, refcon in
+				guard let refcon, Thread.isMainThread else { return }
+				let name = notification as String
+				MainActor.assumeIsolated {
+					let target = Unmanaged<AXObserverTarget>.fromOpaque(refcon).takeUnretainedValue()
+					target.fire(notification: name)
+				}
+			}
+			guard AXObserverCreate(pid, callback, &created) == .success, let observer = created else {
+				return nil
+			}
+			let element = AXUIElementCreateApplication(pid)
+			let target = AXObserverTarget(handler: onEvent)
+			let refcon = Unmanaged.passUnretained(target).toOpaque()
+			var registered: [String] = []
+			for name in notifications {
+				if AXObserverAddNotification(observer, element, name as CFString, refcon) == .success {
+					registered.append(name)
+				}
+			}
+			guard !registered.isEmpty else {
+				target.invalidate()
+				return nil
+			}
+			CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .commonModes)
+			return ManagedAXObserver(
+				observer: observer,
+				applicationElement: element,
+				notifications: registered,
+				target: target
+			)
+		}
+
+		func invalidate() {
+			target.invalidate()
+			guard let observer else { return }
+			self.observer = nil
+			for name in notifications {
+				AXObserverRemoveNotification(observer, applicationElement, name as CFString)
+			}
+			let source = AXObserverGetRunLoopSource(observer)
+			CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+			CFRunLoopSourceInvalidate(source)
+		}
+	}
+
 	private let preferences: Preferences
 	private let isPasswordReplayEnabled: @MainActor () -> Bool
 	private let observesSharedPasswordReplaySafety: Bool
 	private let executionPolicy: UnlockExecutionPolicy
+	private let runningSecurityAgentsProvider: @MainActor () -> [pid_t]
+	private let isScreenLockedProvider: @MainActor () -> Bool
+	private let workspaceCenter: NotificationCenter
+	private let distributedCenter: NotificationCenter
 	private var isStarted = false
+	private var isSleeping = false
+	private var isLockedByNotification = false
+	private var wasMonitoringActive = false
 	private var timer: Timer?
 	private var resumeTimer: Timer?
 	private var busy = false
+	private var approveTask: Task<Void, Never>?
+	private var approveGeneration: UInt64 = 0
 	private let check: FaceApprovalCheck?
 	/// Prompts already tried, so a refused or cancelled one is never retried.
 	private var handled: [AXUIElement] = []
+	private var axObservers: [pid_t: ManagedAXObserver] = [:]
 	private static let logger = Logger(subsystem: AppIdentity.loggerSubsystem, category: "AdminPrompt")
 	private nonisolated static let agentIdentifier = "com.apple.SecurityAgent"
+	/// `SecRequirement` is an immutable compiled Security framework expression;
+	/// instances are created once in static initializers and read concurrently without mutation.
+	private struct CompiledRequirement: @unchecked Sendable {
+		let value: SecRequirement?
+
+		nonisolated init(_ expression: String) {
+			var requirement: SecRequirement?
+			if SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess {
+				self.value = requirement
+			} else {
+				self.value = nil
+			}
+		}
+	}
+
+	private nonisolated static let appleRequirement = CompiledRequirement("anchor apple")
+	private nonisolated static let appleOrNotarizedRequirement = CompiledRequirement(
+		"(anchor apple) or (anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and notarized)"
+	)
+	private nonisolated static let securityAgentRequirement = CompiledRequirement(
+		"anchor apple and identifier \"\(agentIdentifier)\""
+	)
 	/// Most recent frontmost app that is not SecurityAgent, for the requester check.
 	private static var frontmostBundleID: String?
 	private static var frontmostPID: pid_t?
 	private var activationObserver: NSObjectProtocol?
+	private var launchObserver: NSObjectProtocol?
+	private var terminateObserver: NSObjectProtocol?
+	private var powerObservers: [NSObjectProtocol] = []
+	private var lockObservers: [NSObjectProtocol] = []
 	private var preferenceObserver: NSObjectProtocol?
 	private var passwordReplayObserver: NSObjectProtocol?
 	private static let appleRequesterNames: Set<String> = ["installer", "system settings",
 		"system preferences", "software update", "disk utility", "finder",
 		"migration assistant", "directory utility", "keychain access"]
+	private static let riskyRequesterNames: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh",
+		"osascript", "python", "python3", "perl", "ruby", "node", "swift",
+		"sudo", "security", "curl", "launchctl",
+		// Signed, but they run whatever code they're handed, so a signature says
+		// nothing about what is asking.
+		"terminal", "iterm2", "iterm", "warp", "ghostty", "script editor", "automator",
+		"shortcuts", "shortcuts events"]
+
+	package static func defaultRunningSecurityAgents() -> [pid_t] {
+		NSRunningApplication.runningApplications(withBundleIdentifier: agentIdentifier).map(\.processIdentifier)
+	}
+
+	package static func defaultIsScreenLocked() -> Bool {
+		guard
+			let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+			let locked = session["CGSSessionScreenIsLocked"] as? Bool
+		else {
+			return false
+		}
+		return locked
+	}
+
+	package var isMonitoringActive: Bool {
+		isStarted
+			&& basePolicyEnabled
+			&& !isPausedNow
+			&& !isSleeping
+			&& !isLockedByNotification
+			&& !isScreenLockedProvider()
+	}
 
 	package var isPollingActive: Bool { timer != nil }
 
@@ -59,13 +224,21 @@ package final class AdminPromptApproval {
 		check: FaceApprovalCheck,
 		preferences: Preferences = .shared,
 		isPasswordReplayEnabled: (@MainActor () -> Bool)? = nil,
-		executionPolicy: UnlockExecutionPolicy = .current
+		executionPolicy: UnlockExecutionPolicy = .current,
+		runningSecurityAgentsProvider: @escaping @MainActor () -> [pid_t] = AdminPromptApproval.defaultRunningSecurityAgents,
+		isScreenLockedProvider: @escaping @MainActor () -> Bool = AdminPromptApproval.defaultIsScreenLocked,
+		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
 	) {
 		self.init(
 			check: check,
 			preferences: preferences,
 			isPasswordReplayEnabled: isPasswordReplayEnabled,
-			executionPolicy: executionPolicy
+			executionPolicy: executionPolicy,
+			runningSecurityAgentsProvider: runningSecurityAgentsProvider,
+			isScreenLockedProvider: isScreenLockedProvider,
+			workspaceCenter: workspaceCenter,
+			distributedCenter: distributedCenter
 		)
 	}
 
@@ -73,30 +246,25 @@ package final class AdminPromptApproval {
 		check: FaceApprovalCheck? = nil,
 		preferences: Preferences = .shared,
 		isPasswordReplayEnabled: (@MainActor () -> Bool)? = nil,
-		executionPolicy: UnlockExecutionPolicy = .current
+		executionPolicy: UnlockExecutionPolicy = .current,
+		runningSecurityAgentsProvider: @escaping @MainActor () -> [pid_t] = AdminPromptApproval.defaultRunningSecurityAgents,
+		isScreenLockedProvider: @escaping @MainActor () -> Bool = AdminPromptApproval.defaultIsScreenLocked,
+		workspaceCenter: NotificationCenter = NSWorkspace.shared.notificationCenter,
+		distributedCenter: NotificationCenter = DistributedNotificationCenter.default()
 	) {
 		self.check = check
 		self.preferences = preferences
 		self.observesSharedPasswordReplaySafety = (isPasswordReplayEnabled == nil)
 		self.isPasswordReplayEnabled = isPasswordReplayEnabled ?? { PasswordReplaySafety.isEnabled }
 		self.executionPolicy = executionPolicy
+		self.runningSecurityAgentsProvider = runningSecurityAgentsProvider
+		self.isScreenLockedProvider = isScreenLockedProvider
+		self.workspaceCenter = workspaceCenter
+		self.distributedCenter = distributedCenter
 	}
 
 	package func start() {
 		isStarted = true
-		if activationObserver == nil {
-			activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
-				forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { note in
-				let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
-				let bundleID = app?.bundleIdentifier
-				let pid = app?.processIdentifier
-				guard let pid, bundleID != Self.agentIdentifier else { return }
-				MainActor.assumeIsolated {
-					Self.frontmostBundleID = bundleID
-					Self.frontmostPID = pid
-				}
-			}
-		}
 		if preferenceObserver == nil {
 			preferenceObserver = observeSyncNotification(name: .gazeAdminPromptPolicyChanged, object: preferences)
 		}
@@ -125,15 +293,161 @@ package final class AdminPromptApproval {
 		}
 	}
 
-	private func tearDownTimersAndObservers() {
+	private func attachPowerAndLockObserversIfNeeded() {
+		if powerObservers.isEmpty {
+			for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification] {
+				powerObservers.append(
+					workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+						MainActor.assumeIsolated {
+							guard let self else { return }
+							self.isSleeping = true
+							self.syncTimerState()
+						}
+					}
+				)
+			}
+			for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification] {
+				powerObservers.append(
+					workspaceCenter.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+						MainActor.assumeIsolated {
+							guard let self else { return }
+							self.isSleeping = false
+							self.syncTimerState()
+						}
+					}
+				)
+			}
+		}
+		if lockObservers.isEmpty {
+			lockObservers.append(
+				distributedCenter.addObserver(
+					forName: Notification.Name("com.apple.screenIsLocked"),
+					object: nil,
+					queue: .main
+				) { [weak self] _ in
+					MainActor.assumeIsolated {
+						guard let self else { return }
+						self.isLockedByNotification = true
+						self.syncTimerState()
+					}
+				}
+			)
+			lockObservers.append(
+				distributedCenter.addObserver(
+					forName: Notification.Name("com.apple.screenIsUnlocked"),
+					object: nil,
+					queue: .main
+				) { [weak self] _ in
+					MainActor.assumeIsolated {
+						guard let self else { return }
+						self.isLockedByNotification = false
+						self.syncTimerState()
+					}
+				}
+			)
+		}
+	}
+
+	private func attachMonitoringObserversIfNeeded() {
+		if activationObserver == nil {
+			activationObserver = workspaceCenter.addObserver(
+				forName: NSWorkspace.didActivateApplicationNotification,
+				object: nil,
+				queue: .main
+			) { [weak self] note in
+				let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+				let bundleID = app?.bundleIdentifier
+				let pid = app?.processIdentifier
+				MainActor.assumeIsolated {
+					guard let self, self.isMonitoringActive else { return }
+					if let pid, bundleID != Self.agentIdentifier {
+						Self.frontmostBundleID = bundleID
+						Self.frontmostPID = pid
+					} else if bundleID == Self.agentIdentifier {
+						self.syncTimerState()
+					}
+				}
+			}
+		}
+		if launchObserver == nil {
+			launchObserver = workspaceCenter.addObserver(
+				forName: NSWorkspace.didLaunchApplicationNotification,
+				object: nil,
+				queue: .main
+			) { [weak self] note in
+				let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+				guard app?.bundleIdentifier == Self.agentIdentifier else { return }
+				MainActor.assumeIsolated {
+					self?.syncTimerState()
+				}
+			}
+		}
+		if terminateObserver == nil {
+			terminateObserver = workspaceCenter.addObserver(
+				forName: NSWorkspace.didTerminateApplicationNotification,
+				object: nil,
+				queue: .main
+			) { [weak self] note in
+				let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
+				guard app?.bundleIdentifier == Self.agentIdentifier else { return }
+				let pid = app?.processIdentifier
+				MainActor.assumeIsolated {
+					guard let self else { return }
+					if let pid, let observer = self.axObservers.removeValue(forKey: pid) {
+						observer.invalidate()
+					}
+					self.handled.removeAll { !Self.isOpen($0) }
+					self.syncTimerState()
+				}
+			}
+		}
+	}
+
+	private func tearDownActiveMonitoring() {
+		wasMonitoringActive = false
 		timer?.invalidate()
 		timer = nil
-		resumeTimer?.invalidate()
-		resumeTimer = nil
+		approveGeneration &+= 1
+		approveTask?.cancel()
+		approveTask = nil
+		busy = false
+		for observer in axObservers.values {
+			observer.invalidate()
+		}
+		axObservers.removeAll()
+		handled.removeAll()
 		if let activationObserver {
-			NSWorkspace.shared.notificationCenter.removeObserver(activationObserver)
+			workspaceCenter.removeObserver(activationObserver)
 			self.activationObserver = nil
 		}
+		if let launchObserver {
+			workspaceCenter.removeObserver(launchObserver)
+			self.launchObserver = nil
+		}
+		if let terminateObserver {
+			workspaceCenter.removeObserver(terminateObserver)
+			self.terminateObserver = nil
+		}
+	}
+
+	private func tearDownPowerAndLockObservers() {
+		isSleeping = false
+		isLockedByNotification = false
+		for observer in powerObservers {
+			workspaceCenter.removeObserver(observer)
+		}
+		powerObservers.removeAll()
+		for observer in lockObservers {
+			distributedCenter.removeObserver(observer)
+		}
+		lockObservers.removeAll()
+	}
+
+	private func tearDownTimersAndObservers() {
+		resumeTimer?.invalidate()
+		resumeTimer = nil
+		tearDownActiveMonitoring()
+		tearDownPowerAndLockObservers()
 		if let preferenceObserver {
 			NotificationCenter.default.removeObserver(preferenceObserver)
 			self.preferenceObserver = nil
@@ -153,8 +467,8 @@ package final class AdminPromptApproval {
 		}
 
 		guard isStarted, basePolicyEnabled else {
-			timer?.invalidate()
-			timer = nil
+			tearDownPowerAndLockObservers()
+			tearDownActiveMonitoring()
 			return
 		}
 
@@ -175,8 +489,8 @@ package final class AdminPromptApproval {
 		}
 
 		if let resumeDelay {
-			timer?.invalidate()
-			timer = nil
+			tearDownPowerAndLockObservers()
+			tearDownActiveMonitoring()
 			// Fire slightly past the deadline so `preferences.isPaused` (`pausedUntil > Date()`) reads false.
 			let oneShot = Timer(timeInterval: resumeDelay + 0.005, repeats: false) { [weak self] _ in
 				MainActor.assumeIsolated { self?.syncTimerState() }
@@ -187,12 +501,87 @@ package final class AdminPromptApproval {
 			return
 		}
 
-		guard timer == nil else { return }
-		let pollingTimer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
-			MainActor.assumeIsolated { self?.poll() }
+		attachPowerAndLockObserversIfNeeded()
+
+		guard isMonitoringActive else {
+			tearDownActiveMonitoring()
+			return
 		}
-		RunLoop.main.add(pollingTimer, forMode: .common)
-		self.timer = pollingTimer
+
+		let becomingActive = !wasMonitoringActive
+		wasMonitoringActive = true
+
+		if becomingActive {
+			if let front = NSWorkspace.shared.frontmostApplication,
+				front.bundleIdentifier != Self.agentIdentifier {
+				Self.frontmostBundleID = front.bundleIdentifier
+				Self.frontmostPID = front.processIdentifier
+			}
+		}
+
+		attachMonitoringObserversIfNeeded()
+
+		let agentPIDs = runningSecurityAgentsProvider()
+		syncAXObservers(for: agentPIDs)
+		syncSafetyTimer(hasAgents: !agentPIDs.isEmpty)
+
+		if becomingActive || !agentPIDs.isEmpty {
+			poll()
+		}
+	}
+
+	private func syncAXObservers(for agentPIDs: [pid_t]) {
+		let activeSet = Set(agentPIDs)
+		for (pid, observer) in axObservers where !activeSet.contains(pid) {
+			observer.invalidate()
+			axObservers.removeValue(forKey: pid)
+		}
+		guard AXIsProcessTrusted() else { return }
+		for pid in agentPIDs where axObservers[pid] == nil {
+			if let observer = ManagedAXObserver.create(
+				pid: pid,
+				notifications: [
+					kAXWindowCreatedNotification,
+					kAXFocusedWindowChangedNotification,
+					kAXUIElementDestroyedNotification,
+				],
+				onEvent: { [weak self] notification in
+					guard let self else { return }
+					if notification == kAXUIElementDestroyedNotification {
+						self.handled.removeAll { !Self.isOpen($0) }
+					}
+					self.poll()
+				}
+			) {
+				axObservers[pid] = observer
+			}
+		}
+	}
+
+	private func syncSafetyTimer(hasAgents: Bool) {
+		if hasAgents {
+			guard timer == nil else { return }
+			let safetyTimer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+				MainActor.assumeIsolated { self?.safetyPollTick() }
+			}
+			safetyTimer.tolerance = 0.25
+			RunLoop.main.add(safetyTimer, forMode: .common)
+			self.timer = safetyTimer
+		} else {
+			timer?.invalidate()
+			timer = nil
+			handled.removeAll()
+		}
+	}
+
+	private func safetyPollTick() {
+		let agentPIDs = runningSecurityAgentsProvider()
+		guard isMonitoringActive, !agentPIDs.isEmpty else {
+			syncTimerState()
+			return
+		}
+		syncAXObservers(for: agentPIDs)
+		poll()
 	}
 
 	private var basePolicyEnabled: Bool {
@@ -202,8 +591,10 @@ package final class AdminPromptApproval {
 			&& executionPolicy.permitsAdminPromptApproval(passwordReplayEnabled: replayEnabled)
 	}
 
-	private var enabled: Bool {
-		basePolicyEnabled && !preferences.isPaused
+	private var isPausedNow: Bool {
+		if preferences.isPaused { return true }
+		if let pausedUntil, ContinuousClock.now < pausedUntil { return true }
+		return false
 	}
 
 	/// Declined checks in a row; two of them pause handling so a flood of prompts
@@ -231,22 +622,35 @@ package final class AdminPromptApproval {
 		let signer: String
 	}
 
+	private struct PrecheckedPrompt {
+		let title: AdminPromptRules.Title
+		let matchPID: pid_t
+		let matchBundleID: String?
+		let bundleURL: URL
+		let requiresAppleOnly: Bool
+	}
+
+	private enum PrecheckResult {
+		case matched(PrecheckedPrompt)
+		case refused(String)
+	}
+
 	private func poll() {
 		if let pausedUntil {
 			guard ContinuousClock.now >= pausedUntil else { return }
 			self.pausedUntil = nil
 		}
-		guard enabled, !busy, check != nil, AXIsProcessTrusted(), AutofillConsoleSession.current() != nil else {
+		guard isMonitoringActive, !busy, check != nil, AXIsProcessTrusted(), AutofillConsoleSession.current() != nil else {
 			if !busy { handled.removeAll() }
 			return
 		}
-		let agents = NSRunningApplication.runningApplications(withBundleIdentifier: Self.agentIdentifier)
-		guard !agents.isEmpty else {
+		let agentPIDs = runningSecurityAgentsProvider()
+		guard !agentPIDs.isEmpty else {
 			handled.removeAll()
 			return
 		}
-		for agent in agents {
-			guard let prompt = Self.prompts(in: agent.processIdentifier).first(where: { candidate in
+		for pid in agentPIDs {
+			guard let prompt = Self.prompts(in: pid).first(where: { candidate in
 				!handled.contains(where: { CFEqual($0, candidate.window) })
 			}) else { continue }
 			handled.append(prompt.window)
@@ -259,18 +663,33 @@ package final class AdminPromptApproval {
 				Self.logger.notice("Not handling the admin prompt: the setting is not confirmed in the keychain.")
 				continue
 			}
-			let requester: Requester
-			switch Self.evaluate(prompt) {
+			let candidate: PrecheckedPrompt
+			switch Self.precheck(prompt) {
 			case .refused(let reason):
 				Self.logger.notice("Not handling the admin prompt: \(reason, privacy: .public)")
 				continue
-			case .allowed(let checked):
-				requester = checked
+			case .matched(let matched):
+				candidate = matched
 			}
 			busy = true
-			Task { [weak self] in
-				await self?.approve(prompt, requester: requester)
-				self?.busy = false
+			approveGeneration &+= 1
+			let generation = approveGeneration
+			approveTask = Task { [weak self] in
+				guard let self else { return }
+				defer {
+					if self.approveGeneration == generation {
+						self.busy = false
+						self.approveTask = nil
+					}
+				}
+				switch await Self.finishEvaluation(candidate) {
+				case .refused(let reason):
+					guard !Task.isCancelled else { return }
+					Self.logger.notice("Not handling the admin prompt: \(reason, privacy: .public)")
+				case .allowed(let requester):
+					guard !Task.isCancelled, self.isMonitoringActive, self.approveGeneration == generation else { return }
+					await self.approve(prompt, requester: requester)
+				}
 			}
 			return
 		}
@@ -328,16 +747,80 @@ package final class AdminPromptApproval {
 	private static func isAppleSecurityAgent(pid: pid_t) -> Bool {
 		var code: SecCode?
 		let attributes = [kSecGuestAttributePid: pid] as CFDictionary
-		guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess, let code else { return false }
-		var requirement: SecRequirement?
-		guard SecRequirementCreateWithString("anchor apple and identifier \"\(agentIdentifier)\"" as CFString, [], &requirement) == errSecSuccess,
-			let requirement else { return false }
+		guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &code) == errSecSuccess,
+			let code,
+			let requirement = securityAgentRequirement.value else { return false }
 		return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
 	}
 
 	private enum Evaluation {
 		case allowed(Requester)
 		case refused(String)
+	}
+
+	/// Fast synchronous checks on MainActor before off-main signature verification.
+	private static func precheck(_ prompt: Prompt) -> PrecheckResult {
+		let title: AdminPromptRules.Title
+		switch AdminPromptRules.evaluate(staticTexts: prompt.texts, otherStrings: prompt.otherStrings) {
+		case .refused(let reason): return .refused(reason)
+		case .allowed(let parsed): title = parsed
+		}
+		let name = title.name
+		if riskyRequesterNames.contains(name.lowercased()) {
+			return .refused("scripting tools are never approved")
+		}
+		let matches = NSWorkspace.shared.runningApplications.filter { $0.localizedName == name }
+		guard !matches.isEmpty else { return .refused("no running app matches the requester") }
+		guard matches.count == 1, let match = matches.first else {
+			return .refused("more than one running app matches the requester")
+		}
+		guard let bundleURL = match.bundleURL else { return .refused("the requesting app has no bundle") }
+		let url = bundleURL.resolvingSymlinksInPath().standardizedFileURL
+		let requiresAppleOnly = appleRequesterNames.contains(name.lowercased())
+		return .matched(PrecheckedPrompt(
+			title: title,
+			matchPID: match.processIdentifier,
+			matchBundleID: match.bundleIdentifier,
+			bundleURL: url,
+			requiresAppleOnly: requiresAppleOnly
+		))
+	}
+
+	/// Completes prompt evaluation with off-MainActor code-sign verification, path rules,
+	/// volume check, and frontmost requester validation.
+	private static func finishEvaluation(_ candidate: PrecheckedPrompt) async -> Evaluation {
+		let url = candidate.bundleURL
+		let requiresAppleOnly = candidate.requiresAppleOnly
+		let signature = await Task.detached(priority: .userInitiated) {
+			Self.verifyBundleSignature(url: url, requiresAppleOnly: requiresAppleOnly)
+		}.value
+		guard !Task.isCancelled else {
+			return .refused("the admin prompt check was cancelled")
+		}
+		let signer: String
+		switch signature {
+		case .refused(let reason):
+			return .refused(reason)
+		case .valid(let verifiedSigner):
+			signer = verifiedSigner
+		}
+		let path = url.path
+		if requiresAppleOnly {
+			guard path.hasPrefix("/System/") || path.hasPrefix("/Applications/") else {
+				return .refused("the requesting app is outside the system and applications folders")
+			}
+		} else {
+			if let reason = AdminPromptRules.pathRefusal(path, home: realHome) { return .refused(reason) }
+			guard isOnApplicationsVolume(url) else {
+				return .refused("the requesting app is on a different volume from its Applications folder")
+			}
+		}
+		guard let frontPID = frontmostPID,
+			candidate.matchPID == frontPID,
+			candidate.matchBundleID == frontmostBundleID else {
+			return .refused("requester was not the app in front")
+		}
+		return .allowed(Requester(title: candidate.title, path: path, signer: signer))
 	}
 
 	/// Whether Gaze may handle this prompt. Never filled: prompts whose title is
@@ -347,50 +830,13 @@ package final class AdminPromptApproval {
 	/// duplicated names, Apple names claimed from outside /System/ or /Applications/
 	/// or without an Apple signature, other apps outside an Applications folder, and
 	/// requesters that were not the app in front.
-	private static func evaluate(_ prompt: Prompt) -> Evaluation {
-		let title: AdminPromptRules.Title
-		switch AdminPromptRules.evaluate(staticTexts: prompt.texts, otherStrings: prompt.otherStrings) {
-		case .refused(let reason): return .refused(reason)
-		case .allowed(let parsed): title = parsed
+	private static func evaluate(_ prompt: Prompt) async -> Evaluation {
+		switch precheck(prompt) {
+		case .refused(let reason):
+			return .refused(reason)
+		case .matched(let candidate):
+			return await finishEvaluation(candidate)
 		}
-		let name = title.name
-		let risky: Set<String> = ["sh", "bash", "zsh", "fish", "dash", "ksh", "tcsh", "csh",
-			"osascript", "python", "python3", "perl", "ruby", "node", "swift",
-			"sudo", "security", "curl", "launchctl",
-			// Signed, but they run whatever code they're handed, so a signature says
-			// nothing about what is asking.
-			"terminal", "iterm2", "iterm", "warp", "ghostty", "script editor", "automator",
-			"shortcuts", "shortcuts events"]
-		if risky.contains(name.lowercased()) { return .refused("scripting tools are never approved") }
-		let matches = NSWorkspace.shared.runningApplications.filter { $0.localizedName == name }
-		guard !matches.isEmpty else { return .refused("no running app matches the requester") }
-		guard matches.count == 1, let match = matches.first else {
-			return .refused("more than one running app matches the requester")
-		}
-		guard let bundleURL = match.bundleURL else { return .refused("the requesting app has no bundle") }
-		let url = bundleURL.resolvingSymlinksInPath().standardizedFileURL
-		let path = url.path
-		let signer: String
-		if appleRequesterNames.contains(name.lowercased()) {
-			guard isAppleSigned(bundleURL: url) else { return .refused("the requesting app is not Apple-signed") }
-			guard path.hasPrefix("/System/") || path.hasPrefix("/Applications/") else {
-				return .refused("the requesting app is outside the system and applications folders")
-			}
-			signer = "Apple"
-		} else {
-			guard isSignedByAppleOrNotarized(bundleURL: url) else { return .refused("the requesting app is not signed and notarized") }
-			if let reason = AdminPromptRules.pathRefusal(path, home: realHome) { return .refused(reason) }
-			guard isOnApplicationsVolume(url) else {
-				return .refused("the requesting app is on a different volume from its Applications folder")
-			}
-			signer = isAppleSigned(bundleURL: url) ? "Apple" : (signerName(bundleURL: url) ?? "Unknown developer")
-		}
-		guard let frontPID = frontmostPID,
-			match.processIdentifier == frontPID,
-			match.bundleIdentifier == frontmostBundleID else {
-			return .refused("requester was not the app in front")
-		}
-		return .allowed(Requester(title: title, path: path, signer: signer))
 	}
 
 	private static var realHome: String {
@@ -409,32 +855,33 @@ package final class AdminPromptApproval {
 		return appVolume.isEqual(folderVolume)
 	}
 
-	/// Apple-signed only: no notarized third-party passes for Apple-used names.
-	private static func isAppleSigned(bundleURL: URL) -> Bool {
+	/// Verifies the requesting bundle's signature once off-MainActor using cached requirements.
+	package nonisolated static func verifyBundleSignature(url: URL, requiresAppleOnly: Bool) -> SignatureResult {
+		let flags = SecCSFlags(rawValue: kSecCSCheckAllArchitectures)
 		var code: SecStaticCode?
-		guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else { return false }
-		var requirement: SecRequirement?
-		guard SecRequirementCreateWithString("anchor apple" as CFString, [], &requirement) == errSecSuccess,
-			requirement != nil else { return false }
-		return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
-	}
-
-	/// Apple-signed or Developer ID notarized; ad-hoc, unsigned, un-notarized or
-	/// tampered fails. No fallback: if the requirement cannot be built, nothing passes.
-	private static func isSignedByAppleOrNotarized(bundleURL: URL) -> Bool {
-		var code: SecStaticCode?
-		guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else { return false }
-		let strict = "(anchor apple) or (anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] and certificate leaf[field.1.2.840.113635.100.6.1.13] and notarized)"
-		var requirement: SecRequirement?
-		guard SecRequirementCreateWithString(strict as CFString, [], &requirement) == errSecSuccess,
-			let requirement else { return false }
-		return SecStaticCodeCheckValidity(code, SecCSFlags(rawValue: kSecCSCheckAllArchitectures), requirement) == errSecSuccess
+		guard SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess, let code else {
+			return .refused(requiresAppleOnly ? "the requesting app is not Apple-signed" : "the requesting app is not signed and notarized")
+		}
+		if requiresAppleOnly {
+			guard let requirement = appleRequirement.value,
+				SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
+				return .refused("the requesting app is not Apple-signed")
+			}
+			return .valid(signer: "Apple")
+		}
+		guard let requirement = appleOrNotarizedRequirement.value,
+			SecStaticCodeCheckValidity(code, flags, requirement) == errSecSuccess else {
+			return .refused("the requesting app is not signed and notarized")
+		}
+		if let appleOnly = appleRequirement.value,
+			SecStaticCodeCheckValidity(code, flags, appleOnly) == errSecSuccess {
+			return .valid(signer: "Apple")
+		}
+		return .valid(signer: signerName(from: code) ?? "Unknown developer")
 	}
 
 	/// The developer as the signature names it, e.g. "Example Inc (ABCDE12345)".
-	private static func signerName(bundleURL: URL) -> String? {
-		var code: SecStaticCode?
-		guard SecStaticCodeCreateWithPath(bundleURL as CFURL, [], &code) == errSecSuccess, let code else { return nil }
+	private nonisolated static func signerName(from code: SecStaticCode) -> String? {
 		var info: CFDictionary?
 		guard SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
 			let dict = info as? [String: Any] else { return nil }
@@ -461,11 +908,12 @@ package final class AdminPromptApproval {
 			(label: "Signed by", value: requester.signer),
 		])
 		let outcome = await check.run(subject: subject, details: details,
-			isStillWanted: { [weak self] in self?.enabled == true && Self.isOpen(prompt.window) },
+			isStillWanted: { [weak self] in self?.isMonitoringActive == true && Self.isOpen(prompt.window) },
 			onApproved: { [weak self] in
 				guard let self else { return false }
 				return await self.confirmAndFill(prompt, requester: requester)
 			})
+		guard !Task.isCancelled else { return }
 		Self.logger.notice("Admin prompt check ended: \(String(describing: outcome), privacy: .public)")
 		switch outcome {
 		case .approved:
@@ -490,26 +938,17 @@ package final class AdminPromptApproval {
 		var current = Self.prompts(in: prompt.pid).first { CFEqual($0.window, prompt.window) }
 		if current?.field == nil {
 			guard let button = current?.usePasswordButton ?? prompt.usePasswordButton else { return false }
-			AXUIElementPerformAction(button, kAXPressAction as CFString)
-			current = nil
-			for _ in 0..<20 {
-				try? await Task.sleep(for: .milliseconds(100))
-				if let next = Self.prompts(in: prompt.pid).first(where: { CFEqual($0.window, prompt.window) }),
-					next.field != nil {
-					current = next
-					break
-				}
-			}
+			current = await waitForPasswordField(in: prompt, pressing: button)
 		}
 		guard let current, current.field != nil, CFEqual(current.window, prompt.window) else {
 			Self.logger.notice("The checked prompt did not show its password field; not filling.")
 			return false
 		}
 		if !handled.contains(where: { CFEqual($0, current.window) }) { handled.append(current.window) }
-		guard enabled, Preferences.adminPromptApprovalIsStored(), Self.isAppleSecurityAgent(pid: current.pid) else {
+		guard isMonitoringActive, Preferences.adminPromptApprovalIsStored(), Self.isAppleSecurityAgent(pid: current.pid) else {
 			return false
 		}
-		switch Self.evaluate(current) {
+		switch await Self.evaluate(current) {
 		case .refused(let reason):
 			Self.logger.notice("The prompt changed after the face check (\(reason, privacy: .public)); not filling.")
 			return false
@@ -520,6 +959,64 @@ package final class AdminPromptApproval {
 			}
 		}
 		return fill(current)
+	}
+
+	private static func passwordFieldPrompt(matching prompt: Prompt) -> Prompt? {
+		prompts(in: prompt.pid).first {
+			CFEqual($0.window, prompt.window) && $0.field != nil
+		}
+	}
+
+	private func waitForPasswordField(in prompt: Prompt, pressing button: AXUIElement) async -> Prompt? {
+		let (events, continuation) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
+		let axObserver = ManagedAXObserver.create(
+			pid: prompt.pid,
+			notifications: [
+				kAXFocusedUIElementChangedNotification,
+				kAXLayoutChangedNotification,
+				kAXWindowCreatedNotification,
+			],
+			onEvent: { _ in
+				_ = continuation.yield(())
+			}
+		)
+		var fallbackTicker: Task<Void, Never>?
+		defer {
+			fallbackTicker?.cancel()
+			axObserver?.invalidate()
+			continuation.finish()
+		}
+
+		AXUIElementPerformAction(button, kAXPressAction as CFString)
+
+		if let ready = Self.passwordFieldPrompt(matching: prompt) {
+			return ready
+		}
+
+		let deadline = ContinuousClock.now.advanced(by: .seconds(2))
+		fallbackTicker = Task { @MainActor in
+			while !Task.isCancelled {
+				let remaining = ContinuousClock.now.duration(to: deadline)
+				if remaining <= .zero {
+					continuation.finish()
+					return
+				}
+				try? await Task.sleep(for: min(.milliseconds(250), remaining))
+				if Task.isCancelled { return }
+				_ = continuation.yield(())
+			}
+		}
+
+		for await _ in events {
+			guard !Task.isCancelled, isMonitoringActive else { return nil }
+			if let ready = Self.passwordFieldPrompt(matching: prompt) {
+				return ready
+			}
+			if ContinuousClock.now >= deadline {
+				return nil
+			}
+		}
+		return nil
 	}
 
 	/// Sets the password via the accessibility value and presses the prompt's

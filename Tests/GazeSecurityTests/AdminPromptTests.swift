@@ -59,4 +59,71 @@ struct AdminPromptTests {
 		#expect(AdminPromptRules.abbreviated("/Users/owen/Applications/Foo.app", home: home) == "~/Applications/Foo.app")
 		#expect(AdminPromptRules.abbreviated("/Applications/Foo.app", home: home) == "/Applications/Foo.app")
 	}
+
+	@Test func bundleSignatureVerificationValidatesAppleAndRejectsUnsignedOrAdHocOffMain() async throws {
+		let appleAppURL = URL(fileURLWithPath: "/System/Applications/Calculator.app")
+		#expect(FileManager.default.fileExists(atPath: appleAppURL.path))
+
+		let appleResult = await Task.detached(priority: .userInitiated) {
+			AdminPromptApproval.verifyBundleSignature(url: appleAppURL, requiresAppleOnly: true)
+		}.value
+		#expect(appleResult == .valid(signer: "Apple"))
+
+		let appleAsGeneralResult = await Task.detached(priority: .userInitiated) {
+			AdminPromptApproval.verifyBundleSignature(url: appleAppURL, requiresAppleOnly: false)
+		}.value
+		#expect(appleAsGeneralResult == .valid(signer: "Apple"))
+
+		let missingURL = FileManager.default.temporaryDirectory
+			.appendingPathComponent("Missing-\(UUID().uuidString).app")
+		#expect(
+			AdminPromptApproval.verifyBundleSignature(url: missingURL, requiresAppleOnly: true)
+				== .refused("the requesting app is not Apple-signed")
+		)
+		#expect(
+			AdminPromptApproval.verifyBundleSignature(url: missingURL, requiresAppleOnly: false)
+				== .refused("the requesting app is not signed and notarized")
+		)
+
+		// Ad-hoc signed temporary bundle must be rejected for both Apple-only and notarized paths.
+		let tempRoot = FileManager.default.temporaryDirectory
+			.appendingPathComponent("AdHocTest-\(UUID().uuidString)", isDirectory: true)
+		let appURL = tempRoot.appendingPathComponent("Dummy.app", isDirectory: true)
+		let macOSDir = appURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+		try FileManager.default.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+		let plist = """
+		<?xml version="1.0" encoding="UTF-8"?>
+		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+		<plist version="1.0"><dict>
+			<key>CFBundleExecutable</key><string>Dummy</string>
+			<key>CFBundleIdentifier</key><string>com.example.dummy</string>
+			<key>CFBundlePackageType</key><string>APPL</string>
+		</dict></plist>
+		"""
+		try plist.write(
+			to: appURL.appendingPathComponent("Contents/Info.plist"),
+			atomically: true,
+			encoding: .utf8
+		)
+		let execURL = macOSDir.appendingPathComponent("Dummy")
+		try FileManager.default.copyItem(at: URL(fileURLWithPath: "/usr/bin/true"), to: execURL)
+
+		let sign = Process()
+		sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+		sign.arguments = ["--force", "--sign", "-", appURL.path]
+		try sign.run()
+		sign.waitUntilExit()
+		#expect(sign.terminationStatus == 0)
+
+		#expect(
+			AdminPromptApproval.verifyBundleSignature(url: appURL, requiresAppleOnly: true)
+				== .refused("the requesting app is not Apple-signed")
+		)
+		#expect(
+			AdminPromptApproval.verifyBundleSignature(url: appURL, requiresAppleOnly: false)
+				== .refused("the requesting app is not signed and notarized")
+		)
+	}
 }
