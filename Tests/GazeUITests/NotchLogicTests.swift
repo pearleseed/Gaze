@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import GazeDesign
 @testable import GazeLockScreen
 import SwiftUI
@@ -23,6 +24,26 @@ struct NotchLogicTests {
 			try await Task.sleep(for: .milliseconds(25))
 		}
 		#expect(didFinish)
+	}
+
+	@Test func nativeUnlockPlayerRespectsInactiveLoadAndTearsDownOnDismantle() {
+		let project = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		let url = project.appending(path: "Resources/Art/unlock-native-idle-blue.mp4")
+
+		let coordinator = NativeUnlockPlayer.Coordinator()
+		let layer = AVPlayerLayer()
+		coordinator.layer = layer
+		coordinator.load(url: url, looping: true, active: false, onCompletion: nil)
+
+		#expect(coordinator.player != nil)
+		#expect(coordinator.player?.rate == 0)
+		#expect(coordinator.looper != nil)
+
+		NativeUnlockPlayer.dismantleNSView(NSView(), coordinator: coordinator)
+		#expect(coordinator.player == nil)
+		#expect(coordinator.looper == nil)
+		#expect(layer.player == nil)
 	}
 
 	@Test func hoverZoneCoversTheNotchAndItsTopEdge() {

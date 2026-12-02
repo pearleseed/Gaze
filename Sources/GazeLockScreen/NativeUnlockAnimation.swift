@@ -237,24 +237,29 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 		view.layer?.addSublayer(layer)
 
 		context.coordinator.layer = layer
-		context.coordinator.load(url: url, looping: looping, onCompletion: onCompletion)
+		context.coordinator.load(url: url, looping: looping, active: active, onCompletion: onCompletion)
 		return view
 	}
 
 	func updateNSView(_ nsView: NSView, context: Context) {
 		let coordinator = context.coordinator
 		if coordinator.url != url || coordinator.looping != looping {
-			coordinator.load(url: url, looping: looping, onCompletion: onCompletion)
+			coordinator.load(url: url, looping: looping, active: active, onCompletion: onCompletion)
 		}
 		// Paused, never torn down. The panel goes compact between phases, and a rebuild
 		// on every one of those would restart the clip from frame zero each time.
 		if active { coordinator.player?.play() } else { coordinator.player?.pause() }
 	}
 
+	static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+		coordinator.teardown()
+	}
+
 	/// Holds the player, its looper, and the layer they draw into.
 	///
 	/// Without a strong reference to the looper it is collected as soon as `makeNSView`
 	/// returns and the clip plays exactly once.
+	@MainActor
 	final class Coordinator {
 		var player: AVQueuePlayer?
 		var looper: AVPlayerLooper?
@@ -263,7 +268,11 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 		var looping: Bool?
 		private var completionObserver: AnyCancellable?
 
-		func load(url: URL, looping: Bool, onCompletion: (@MainActor @Sendable () -> Void)?) {
+		isolated deinit {
+			teardown()
+		}
+
+		func load(url: URL, looping: Bool, active: Bool = true, onCompletion: (@MainActor @Sendable () -> Void)?) {
 			teardown()
 			self.url = url
 			self.looping = looping
@@ -298,10 +307,14 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 
 			self.player = player
 			layer?.player = player
-			player.play()
+			if active {
+				player.play()
+			} else {
+				player.pause()
+			}
 		}
 
-		private func teardown() {
+		func teardown() {
 			completionObserver = nil
 			looper?.disableLooping()
 			looper = nil
