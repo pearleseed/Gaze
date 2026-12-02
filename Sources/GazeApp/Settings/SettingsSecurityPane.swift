@@ -291,6 +291,7 @@ struct SettingsSecurityPane: View {
 								sudoError = SudoSetupFailure(enabling: on, error: error)
 							}
 							sudoInstalled = SudoApproval.isInstalled
+							AppServices.shared.syncSudoApproval()
 						}
 					}))
 			if let sudoError {

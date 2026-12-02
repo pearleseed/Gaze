@@ -162,9 +162,30 @@ final class AppServices {
 	@discardableResult
 	func syncVaultPasswordFill() -> Bool {
 		guard Self.executionPolicy == .normal, let faceApprovals else { return false }
+		let enabled = UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey)
+		if !enabled && vaultFill == nil {
+			return false
+		}
 		let service = vaultFill ?? VaultPasswordFill(check: faceApprovals)
 		vaultFill = service
-		return service.synchronize(enabled: UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey))
+		return service.synchronize(enabled: enabled)
+	}
+
+	/// Starts or stops the sudo PAM socket listener to match launch policy and installation state.
+	func syncSudoApproval() {
+		let shouldRun = Self.executionPolicy == .normal && SudoApproval.isInstalled
+		if shouldRun {
+			guard sudoApprovals == nil else { return }
+			let check = faceApprovals ?? FaceApprovalCheck(store: store, lockout: lockout)
+			faceApprovals = check
+			FaceApprovalCenter.check = check
+			let service = SudoApproval(check: check)
+			service.start()
+			sudoApprovals = service
+		} else {
+			sudoApprovals?.stop()
+			sudoApprovals = nil
+		}
 	}
 
 	/// Starts whichever trigger the selected backend needs, stopping the other.
@@ -189,18 +210,18 @@ final class AppServices {
 			service.start()
 			adminPrompts = service
 		}
-		// Always listening, so the Settings switch works without a restart. Only
-		// /usr/bin/sudo running as root can connect, and it only does once installed.
-		if sudoApprovals == nil {
-			let service = SudoApproval(check: check)
-			service.start()
-			sudoApprovals = service
-		}
+		syncSudoApproval()
 		// Tear down whatever was running before switching.
 		lockWatcher?.stop()
 		lockWatcher = nil
 		if Self.executionPolicy == .scanOnly {
-			_ = LockScreenSpace.shared
+			if LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+				executionPolicy: Self.executionPolicy,
+				passwordReplayEnabled: PasswordReplaySafety.isEnabled,
+				unlockBackend: Preferences.shared.unlockBackend
+			) {
+				_ = LockScreenSpace.shared
+			}
 			let watcher = LockWatcher(store: store, lockout: lockout)
 			lockWatcher = watcher
 			watcher.start()
@@ -208,17 +229,15 @@ final class AppServices {
 		}
 		guard !Self.isUIReview else { return }
 
-		// The lock screen space, built now rather than when the screen first locks.
-		//
-		// `LockScreenSpace.shared` is a lazy static, and the only thing that touched it was
-		// `adopt(window)` inside the capsule's `show()`. So on the first lock after launch
-		// the space was created, levelled and shown *after* the window had already been
-		// ordered in — all in one runloop turn, racing the window server. Measured at 407ms
-		// after "Screen locked", which is the wrong side of the moment it is needed.
-		//
-		// Touching it at startup costs one space that sits empty until something is put in
-		// it, and removes the race entirely.
-		_ = LockScreenSpace.shared
+		// The lock screen space, built now rather than when the screen first locks
+		// when keystroke unlock can actually run.
+		if LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+			executionPolicy: Self.executionPolicy,
+			passwordReplayEnabled: PasswordReplaySafety.isEnabled,
+			unlockBackend: Preferences.shared.unlockBackend
+		) {
+			_ = LockScreenSpace.shared
+		}
 
 		switch Preferences.shared.unlockBackend {
 		case .keystroke:

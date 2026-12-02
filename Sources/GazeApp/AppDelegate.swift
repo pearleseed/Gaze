@@ -6,10 +6,49 @@ import GazeSecurity
 import GazeUpdates
 import os
 
+package struct LaunchWarmUpPolicy: Sendable {
+	package static func shouldWarmModelsOnLaunch(
+		isEnrolled: Bool,
+		isPaused: Bool,
+		executionPolicy: UnlockExecutionPolicy,
+		unlockBackend: UnlockBackendKind,
+		walkAwayLock: Bool,
+		appLockEnabled: Bool,
+		approveAdminPrompts: Bool,
+		sudoInstalled: Bool,
+		hasConnectedBrowser: Bool,
+		vaultPasswordFillEnabled: Bool
+	) -> Bool {
+		guard isEnrolled, !isPaused, executionPolicy != .uiReview else { return false }
+		if executionPolicy == .scanOnly {
+			return true
+		}
+		return unlockBackend != .none
+			|| walkAwayLock
+			|| appLockEnabled
+			|| approveAdminPrompts
+			|| sudoInstalled
+			|| hasConnectedBrowser
+			|| vaultPasswordFillEnabled
+	}
+
+	package static func shouldPrecreateLockScreenSpace(
+		executionPolicy: UnlockExecutionPolicy,
+		passwordReplayEnabled: Bool,
+		unlockBackend: UnlockBackendKind
+	) -> Bool {
+		executionPolicy.permitsScanning(
+			passwordReplayEnabled: passwordReplayEnabled,
+			keystrokeSelected: unlockBackend == .keystroke
+		)
+	}
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
 
 	private var invisibleWindowSweep: Timer?
+	private var menuDidEndTrackingObserver: NSObjectProtocol?
 	private var websiteLockDistributedObserver: NSObjectProtocol?
 	private var websiteLockWorkspaceObserver: NSObjectProtocol?
 
@@ -79,13 +118,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 		// Created now rather than at the first dark scan, so a brightness boost left
 		// behind by a quit mid-scan is put back as soon as Gaze opens again.
 		_ = LockScreenLight.shared
-		// Load the face and anti-spoof models once, in the background, so the first
-		// scan after launch (lock screen or App Lock) doesn't stop to load them.
-		let embedder = AppServices.shared.store.embedder
-		Task.detached(priority: .utility) {
-			embedder.warmUp()
-			SpoofDetector.shared?.warmUp()
-			IrisLocator.warmUp()
+		// Load the face and anti-spoof models once, in the background, only when
+		// at least one biometric feature can run so idle/unenrolled/paused launches stay quiet.
+		if LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+			isEnrolled: AppServices.shared.store.isEnrolled,
+			isPaused: Preferences.shared.isPaused,
+			executionPolicy: AppServices.executionPolicy,
+			unlockBackend: Preferences.shared.unlockBackend,
+			walkAwayLock: Preferences.shared.walkAwayLock,
+			appLockEnabled: AppServices.shared.appLockStore.isEnabled,
+			approveAdminPrompts: Preferences.shared.approveAdminPrompts,
+			sudoInstalled: SudoApproval.isInstalled,
+			hasConnectedBrowser: AppFillTargets.Browser.allCases.contains(where: BrowserPasswordConnection.isRegistered),
+			vaultPasswordFillEnabled: UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey)
+		) {
+			let embedder = AppServices.shared.store.embedder
+			Task.detached(priority: .utility) {
+				await withTaskGroup(of: Void.self) { group in
+					group.addTask { embedder.warmUp() }
+					group.addTask { SpoofDetector.shared?.warmUp() }
+					group.addTask { IrisLocator.warmUp() }
+				}
+			}
 		}
 		StartupTiming.measure(label: "tamper-guard") { TamperGuard.shared.start() }
 		StartupTiming.measure(label: "unlock-triggers") { AppServices.shared.startUnlockTrigger() }
@@ -128,36 +182,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	/// is not reliably in that list, then matched back to an `NSWindow` by number.
 	/// Fast sweep while the stray window might be around, backing off when it isn't.
 	private static let invisibleSweepFastInterval: TimeInterval = 2.0
-	private static let invisibleSweepSlowInterval: TimeInterval = 60.0
 	private static let invisibleSweepCleanThreshold = 10
+	private static let debugWindowsEnabled = CommandLine.arguments.contains("--debug-windows")
 
 	private var invisibleCleanSweeps = 0
-	private var invisibleSweepIsSlow = false
 
 	@MainActor
 	private func startInvisibleWindowSweep() {
+		stopInvisibleWindowSweep()
 		Self.clearInvisibleWindows()
 		invisibleCleanSweeps = 0
-		scheduleInvisibleSweep(interval: Self.invisibleSweepFastInterval, slow: false)
+		scheduleInvisibleSweep(interval: Self.invisibleSweepFastInterval)
 		// The window arrives when the menu is used, so menu tracking re-arms the fast
-		// sweep. Only a hint, not the cleanup itself: if the notification does not
-		// arrive, the slow sweep still catches it.
-		NotificationCenter.default.addObserver(
+		// sweep once it has stopped after clean ticks.
+		menuDidEndTrackingObserver = NotificationCenter.default.addObserver(
 			forName: NSMenu.didEndTrackingNotification, object: nil, queue: .main
-		) { [weak self] _ in
-			MainActor.assumeIsolated { self?.rearmInvisibleSweep() }
+		) { [weak self] notification in
+			nonisolated(unsafe) let notification = notification
+			MainActor.assumeIsolated {
+				self?.rearmInvisibleSweep(for: notification.object as? NSMenu)
+			}
 		}
 	}
 
 	@MainActor
-	private func scheduleInvisibleSweep(interval: TimeInterval, slow: Bool) {
+	private func stopInvisibleWindowSweep() {
 		invisibleWindowSweep?.invalidate()
-		invisibleSweepIsSlow = slow
+		invisibleWindowSweep = nil
+		if let observer = menuDidEndTrackingObserver {
+			NotificationCenter.default.removeObserver(observer)
+			menuDidEndTrackingObserver = nil
+		}
+	}
+
+	@MainActor
+	private func scheduleInvisibleSweep(interval: TimeInterval) {
+		invisibleWindowSweep?.invalidate()
 		let timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
 			MainActor.assumeIsolated {
 				self?.invisibleSweepTick()
 			}
 		}
+		timer.tolerance = interval >= 10 ? 15.0 : 0.3
 		// Common modes, or it stops firing while a menu is open — which is exactly when the
 		// window in question appears.
 		RunLoop.main.add(timer, forMode: .common)
@@ -167,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	@MainActor
 	private func invisibleSweepTick() {
 		let fixed = Self.clearInvisibleWindows()
-		if CommandLine.arguments.contains("--debug-windows") {
+		if Self.debugWindowsEnabled {
 			Self.logAppWindows("tick")
 		}
 		guard fixed == 0 else {
@@ -175,18 +241,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			return
 		}
 		invisibleCleanSweeps += 1
-		if invisibleCleanSweeps >= Self.invisibleSweepCleanThreshold && !invisibleSweepIsSlow {
-			scheduleInvisibleSweep(interval: Self.invisibleSweepSlowInterval, slow: true)
+		if invisibleCleanSweeps >= Self.invisibleSweepCleanThreshold {
+			invisibleWindowSweep?.invalidate()
+			invisibleWindowSweep = nil
 		}
 	}
 
 	/// Back to the fast sweep: the stray window arrives when the menu is used.
 	@MainActor
-	private func rearmInvisibleSweep() {
+	private func rearmInvisibleSweep(for menu: NSMenu?) {
+		guard invisibleWindowSweep == nil else { return }
+		guard MenuBarVisibility.shared.isVisible else { return }
+		guard let menu, menu.supermenu == nil, menu !== NSApp?.mainMenu else { return }
 		invisibleCleanSweeps = 0
-		if invisibleSweepIsSlow {
-			scheduleInvisibleSweep(interval: Self.invisibleSweepFastInterval, slow: false)
-		}
+		scheduleInvisibleSweep(interval: Self.invisibleSweepFastInterval)
 	}
 
 	/// Dumps what `NSApp.windows` actually contains, for diagnosing windows we cannot reach.
@@ -261,10 +329,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 	}
 
 	func applicationWillTerminate(_ notification: Notification) {
+		stopInvisibleWindowSweep()
 		stopWebsiteLockEpochObservers()
 	}
 
 	isolated deinit {
+		stopInvisibleWindowSweep()
 		stopWebsiteLockEpochObservers()
 	}
 
