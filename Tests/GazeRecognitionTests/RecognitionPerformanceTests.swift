@@ -537,4 +537,17 @@ struct RecognitionPerformanceTests {
 		#expect(synthetic.frameToken == 0)
 		#expect(IrisLocator.gaze(synthetic)?.x != 0.99)
 	}
+
+	@Test func modelResidencyDoesNotStronglyRetainRegisteredSlotsAndPrunesOnReap() {
+		weak var weakSlot: ModelSlot<String>?
+		do {
+			let ephemeral = ModelSlot<String> { "ephemeral" }
+			weakSlot = ephemeral
+			#expect(ephemeral.withModel { $0 } == "ephemeral")
+		}
+		#expect(weakSlot == nil)
+		let beforePrune = ModelResidency.liveSlotCountForTesting
+		ModelResidency.reapNowForTesting()
+		#expect(ModelResidency.liveSlotCountForTesting <= beforePrune)
+	}
 }

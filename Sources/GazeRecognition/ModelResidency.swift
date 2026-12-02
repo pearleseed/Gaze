@@ -137,10 +137,14 @@ package enum ModelResidency {
 	/// kept about 80 MB of weights in memory for hours of not locking.
 	package static let idleLimit: TimeInterval = 30 * 60
 
-	/// `@unchecked Sendable` for the `DispatchSourceTimer` handle; all mutations are
-	/// serialized by `state`.
+	private struct WeakSlot {
+		weak var value: (any IdleUnloadable)?
+	}
+
+	/// `@unchecked Sendable` for the `DispatchSourceTimer` handle and `WeakSlot` array;
+	/// all mutations are serialized by `state`.
 	private struct State: @unchecked Sendable {
-		var slots: [any IdleUnloadable] = []
+		var slots: [WeakSlot] = []
 		var timer: DispatchSourceTimer?
 	}
 
@@ -148,10 +152,11 @@ package enum ModelResidency {
 
 	package static func register(_ slot: any IdleUnloadable) {
 		state.withLock { state in
-			state.slots.append(slot)
+			state.slots.removeAll { $0.value == nil }
+			state.slots.append(WeakSlot(value: slot))
 			guard state.timer == nil else { return }
 			let t = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
-			t.schedule(deadline: .now() + 300, repeating: 300)
+			t.schedule(deadline: .now() + 300, repeating: 300, leeway: .seconds(30))
 			t.setEventHandler { reap() }
 			t.resume()
 			state.timer = t
@@ -159,7 +164,26 @@ package enum ModelResidency {
 	}
 
 	private static func reap() {
-		let current = state.withLock { $0.slots }
+		let current = state.withLock { state -> [any IdleUnloadable] in
+			var live: [any IdleUnloadable] = []
+			live.reserveCapacity(state.slots.count)
+			state.slots.removeAll { entry in
+				guard let slot = entry.value else { return true }
+				live.append(slot)
+				return false
+			}
+			return live
+		}
 		for slot in current { slot.unloadIfIdle(for: idleLimit) }
+	}
+
+	package static func reapNowForTesting() {
+		reap()
+	}
+
+	package static var liveSlotCountForTesting: Int {
+		state.withLock { state in
+			state.slots.count { $0.value != nil }
+		}
 	}
 }
