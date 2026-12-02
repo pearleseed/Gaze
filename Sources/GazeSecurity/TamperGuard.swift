@@ -21,10 +21,33 @@ package final class TamperGuard {
 	private static let logger = Logger(subsystem: AppIdentity.loggerSubsystem, category: "TamperGuard")
 
 	private var bundleWatcher: DispatchSourceFileSystemObject?
+	private var pendingCheck: DispatchWorkItem?
+	private var openWatcherCount = 0
+	private let bundlePath: String
+	private let debounceDelay: TimeInterval
+	private let onTamperAlert: (@MainActor () -> Void)?
 	package private(set) var bundleWasModified = false
 	private var allowingUpdateRelaunch = false
 
-	private init() {}
+	private init() {
+		self.bundlePath = Bundle.main.bundlePath
+		self.debounceDelay = 1.0
+		self.onTamperAlert = nil
+	}
+
+	package init(
+		bundlePath: String,
+		debounceDelay: TimeInterval = 1.0,
+		onTamperAlert: (@MainActor () -> Void)? = nil
+	) {
+		self.bundlePath = bundlePath
+		self.debounceDelay = debounceDelay
+		self.onTamperAlert = onTamperAlert
+	}
+
+	isolated deinit {
+		stop()
+	}
 
 	package func start() {
 		guard Preferences.shared.tamperProtection else { return }
@@ -33,8 +56,29 @@ package final class TamperGuard {
 	}
 
 	package func stop() {
+		pendingCheck?.cancel()
+		pendingCheck = nil
+		if bundleWatcher != nil {
+			openWatcherCount = max(0, openWatcherCount - 1)
+		}
 		bundleWatcher?.cancel()
 		bundleWatcher = nil
+	}
+
+	package func startWatchingForTesting() {
+		watchBundle()
+	}
+
+	package var isWatchingForTesting: Bool {
+		bundleWatcher != nil
+	}
+
+	package var hasPendingCheckForTesting: Bool {
+		pendingCheck != nil
+	}
+
+	package var openWatcherCountForTesting: Int {
+		openWatcherCount
 	}
 
 	/// Permits Sparkle to terminate and replace the bundle after an EdDSA-verified update
@@ -99,7 +143,9 @@ package final class TamperGuard {
 	/// This cannot prevent any of those — it observes them, so the next launch can warn
 	/// that the app is not the one that was enrolled against.
 	private func watchBundle() {
-		let path = Bundle.main.bundlePath
+		stop()
+
+		let path = bundlePath
 		let descriptor = open(path, O_EVTONLY)
 		guard descriptor >= 0 else {
 			Self.logger.error("Could not watch the app bundle at \(path).")
@@ -120,11 +166,15 @@ package final class TamperGuard {
 
 		source.setEventHandler { [weak self] in
 			MainActor.assumeIsolated {
-				guard let self else { return }
-
 				// Once only. This is tamper *evidence*, and the evidence does not improve by
 				// being reported repeatedly.
-				guard !self.bundleWasModified else { return }
+				guard let self,
+					!self.bundleWasModified,
+					!self.allowingUpdateRelaunch,
+					self.bundleWatcher != nil
+				else { return }
+
+				self.pendingCheck?.cancel()
 
 				// Wait, then look again, because a *replacement* is not a removal.
 				//
@@ -136,9 +186,15 @@ package final class TamperGuard {
 				//
 				// A genuine removal leaves nothing at the path a moment later; a swap leaves a
 				// valid bundle. Only the first is worth an alert.
-				DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+				let workItem = DispatchWorkItem { [weak self] in
 					MainActor.assumeIsolated {
-						guard let self, !self.bundleWasModified else { return }
+						guard let self,
+							!self.bundleWasModified,
+							!self.allowingUpdateRelaunch,
+							self.bundleWatcher != nil
+						else { return }
+
+						self.pendingCheck = nil
 
 						if FileManager.default.fileExists(atPath: path) {
 							Self.logger.notice("App bundle was replaced; re-arming the watcher.")
@@ -151,15 +207,18 @@ package final class TamperGuard {
 
 						self.bundleWasModified = true
 						Self.logger.fault("The Gaze app bundle was moved or removed.")
-						self.warnAboutTampering()
+						(self.onTamperAlert ?? { self.warnAboutTampering() })()
 					}
 				}
+				self.pendingCheck = workItem
+				DispatchQueue.main.asyncAfter(deadline: .now() + self.debounceDelay, execute: workItem)
 			}
 		}
 		source.setCancelHandler { close(descriptor) }
 		source.resume()
 
 		bundleWatcher = source
+		openWatcherCount += 1
 	}
 
 	private func warnAboutTampering() {

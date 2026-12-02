@@ -453,4 +453,97 @@ struct HardeningTests {
 		let cancelledResult = await cancelled.value
 		#expect(cancelledResult == .stale && writes == 1)
 	}
+
+	@Test func tamperGuardCancelsPriorWatcherAndSuppressesPendingCheckOnAuthorizedUpdate() async throws {
+		let tempDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-tamper-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: tempDir) }
+
+		var alerts = 0
+		let guardInstance = TamperGuard(
+			bundlePath: tempDir.path,
+			debounceDelay: 0.08,
+			onTamperAlert: { alerts += 1 }
+		)
+		defer { guardInstance.stop() }
+
+		guardInstance.startWatchingForTesting()
+		#expect(guardInstance.isWatchingForTesting)
+		// Calling twice must cancel prior watcher instead of leaking a second descriptor.
+		guardInstance.startWatchingForTesting()
+		#expect(guardInstance.isWatchingForTesting)
+		#expect(guardInstance.openWatcherCountForTesting == 1)
+
+		// Deleting the watched folder triggers the debounced check; authorizing update relaunch
+		// before debounce fires must cancel the pending work item and never flag tampering.
+		try FileManager.default.removeItem(at: tempDir)
+		let waitStart = ContinuousClock.now
+		while !guardInstance.hasPendingCheckForTesting && waitStart.duration(to: .now) < .seconds(1) {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(guardInstance.hasPendingCheckForTesting)
+
+		guardInstance.prepareForAuthorizedUpdateRelaunch()
+		#expect(!guardInstance.isWatchingForTesting)
+		#expect(!guardInstance.hasPendingCheckForTesting)
+
+		try await Task.sleep(for: .milliseconds(140))
+		#expect(!guardInstance.bundleWasModified)
+		#expect(alerts == 0)
+	}
+
+	@Test func tamperGuardFlagsGenuineDeletionAndCancelsPendingCheckOnStop() async throws {
+		let stopDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-tamper-stop-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: stopDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: stopDir) }
+
+		var stopAlerts = 0
+		let stoppedGuard = TamperGuard(
+			bundlePath: stopDir.path,
+			debounceDelay: 0.08,
+			onTamperAlert: { stopAlerts += 1 }
+		)
+		defer { stoppedGuard.stop() }
+		stoppedGuard.startWatchingForTesting()
+
+		try FileManager.default.removeItem(at: stopDir)
+		let stopWaitStart = ContinuousClock.now
+		while !stoppedGuard.hasPendingCheckForTesting && stopWaitStart.duration(to: .now) < .seconds(1) {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(stoppedGuard.hasPendingCheckForTesting)
+
+		stoppedGuard.stop()
+		#expect(!stoppedGuard.isWatchingForTesting)
+		#expect(!stoppedGuard.hasPendingCheckForTesting)
+		#expect(stoppedGuard.openWatcherCountForTesting == 0)
+
+		try await Task.sleep(for: .milliseconds(140))
+		#expect(!stoppedGuard.bundleWasModified)
+		#expect(stopAlerts == 0)
+
+		let tamperDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-tamper-delete-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: tamperDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: tamperDir) }
+
+		var alerts = 0
+		let activeGuard = TamperGuard(
+			bundlePath: tamperDir.path,
+			debounceDelay: 0.05,
+			onTamperAlert: { alerts += 1 }
+		)
+		defer { activeGuard.stop() }
+		activeGuard.startWatchingForTesting()
+
+		try FileManager.default.removeItem(at: tamperDir)
+		let tamperWaitStart = ContinuousClock.now
+		while !activeGuard.bundleWasModified && tamperWaitStart.duration(to: .now) < .seconds(2) {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(activeGuard.bundleWasModified)
+		#expect(alerts == 1)
+	}
 }
