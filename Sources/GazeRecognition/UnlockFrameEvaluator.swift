@@ -124,18 +124,22 @@ package actor UnlockFrameEvaluator {
 		guard !Task.isCancelled else { return .rejected(.cancelled) }
 		guard !faces.isEmpty else { return .rejected(.noEnrollment) }
 		guard FrameQuality.isUsable(sample) else { return .rejected(.unusableFrame) }
-		guard embedder.matchThreshold.isFinite,
-			(0...1).contains(embedder.matchThreshold), embedder.matchThreshold > 0 else {
+		let threshold = embedder.matchThreshold
+		guard threshold.isFinite, (0...1).contains(threshold), threshold > 0 else {
 			return .rejected(.invalidConfiguration)
 		}
-		guard let candidate = embedder.embed(sample) else { return .rejected(.embeddingUnavailable) }
-		let best: FaceTemplateMatcher.Match?
-		do { best = try matcher.bestMatch(to: candidate) }
-		catch { return .rejected(.invalidSimilarity) }
+		var fullMatch: Swift.Result<FaceTemplateMatcher.Match?, any Error> = .success(nil)
+		let (full, upper) = embedder.embed(sample, alsoUpperIf: { candidate in
+			fullMatch = Swift.Result { try matcher.bestMatch(to: candidate) }
+			guard allowsMaskUnlock, upperMatcher != nil, !Task.isCancelled,
+				case .success(let best?) = fullMatch else { return false }
+			return best.score < threshold
+		})
+		guard let candidate = full else { return .rejected(.embeddingUnavailable) }
+		guard case .success(let best) = fullMatch else { return .rejected(.invalidSimilarity) }
 		guard !Task.isCancelled else { return .rejected(.cancelled) }
 		guard let best else { return .rejected(.noEnrollment) }
-		let matched = best.score >= embedder.matchThreshold
-		if matched {
+		if best.score >= threshold {
 			let deny = denyChecked(sample, settlingExposure: settlingExposure)
 			guard !Task.isCancelled else { return .rejected(.cancelled) }
 			return Result(matched: true, score: best.score, face: faces[best.index],
@@ -146,10 +150,10 @@ package actor UnlockFrameEvaluator {
 		// a little harder to pass than the full-face threshold. Only for faces
 		// enrolled with upper prints, and never as the sole proof — the caller
 		// keeps the movement challenge on for it.
-		if allowsMaskUnlock, let upperMatcher, let upper = embedder.embedUpperFace(sample),
+		if allowsMaskUnlock, let upperMatcher, let upper,
 			let upperBest = try? upperMatcher.bestMatch(to: upper),
 			upperBest.index < upperFaceIndices.count,
-			upperBest.score >= embedder.matchThreshold + 0.05 {
+			upperBest.score >= threshold + 0.05 {
 			let deny = denyChecked(sample, settlingExposure: settlingExposure)
 			guard !Task.isCancelled else { return .rejected(.cancelled) }
 			return Result(matched: true, score: upperBest.score, face: faces[upperFaceIndices[upperBest.index]],

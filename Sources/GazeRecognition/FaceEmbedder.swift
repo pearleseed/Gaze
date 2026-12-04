@@ -18,14 +18,22 @@ package struct Faceprint: Codable, Sendable, Equatable {
 	}
 
 	package static func normalized(_ values: [Float], source: String) -> Faceprint? {
+		var values = values
+		return normalizedInPlace(&values, source: source)
+	}
+
+	package static func normalizedInPlace(_ values: inout [Float], source: String) -> Faceprint? {
 		guard !source.isEmpty, !values.isEmpty, values.allSatisfy(\.isFinite) else { return nil }
+		let count = vDSP_Length(values.count)
 		var energy: Float = 0
-		vDSP_svesq(values, 1, &energy, vDSP_Length(values.count))
+		vDSP_svesq(values, 1, &energy, count)
 		guard energy.isFinite, energy > 0 else { return nil }
 		var norm = sqrt(energy)
-		var normalized = [Float](repeating: 0, count: values.count)
-		vDSP_vsdiv(values, 1, &norm, &normalized, 1, vDSP_Length(values.count))
-		return Faceprint(values: normalized, source: source)
+		values.withUnsafeMutableBufferPointer { buffer in
+			let base = buffer.baseAddress!
+			vDSP_vsdiv(base, 1, &norm, base, 1, count)
+		}
+		return Faceprint(values: values, source: source)
 	}
 
 	/// Cosine similarity, 0...1 for learned embeddings (all produce non-negative prints
@@ -63,6 +71,10 @@ package protocol FaceEmbedder: Sendable {
 	func embed(_ sample: FaceSample) -> Faceprint?
 	/// The same face described by its upper half alone, for matching under a mask.
 	func embedUpperFace(_ sample: FaceSample) -> Faceprint?
+	/// Calls the predicate with a successful full print before embedding the upper face.
+	/// The predicate runs synchronously and should only inspect the full print.
+	func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
+		-> (full: Faceprint?, upper: Faceprint?)
 	/// How alike two prints are, 0...1.
 	///
 	/// Part of the embedder rather than of `Faceprint` because the right metric depends
@@ -79,6 +91,16 @@ extension FaceEmbedder {
 	/// Nil where the embedder cannot describe the upper face alone (the geometry
 	/// fallback): the mask path then never matches, rather than failing.
 	package func embedUpperFace(_ sample: FaceSample) -> Faceprint? { nil }
+
+	package func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
+		-> (full: Faceprint?, upper: Faceprint?) {
+		guard let full = embed(sample) else { return (nil, nil) }
+		return (full, shouldComputeUpper(full) ? embedUpperFace(sample) : nil)
+	}
+
+	package func embedBoth(_ sample: FaceSample) -> (full: Faceprint?, upper: Faceprint?) {
+		embed(sample, alsoUpperIf: { _ in true })
+	}
 }
 
 extension FaceEmbedder {
@@ -289,59 +311,70 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	}
 
 	package func embed(_ sample: FaceSample) -> Faceprint? {
-		guard let crop = FaceAligner.alignedCrop(sample, side: side) else { return nil }
-		return predict(crop)
+		embed(sample, alsoUpperIf: { _ in false }).full
 	}
 
 	/// The upper face with the lower 45% masked to neutral grey, run through the
 	/// same model — the half a mask leaves visible, in the same feature space so
 	/// it compares against prints captured the same way at enrolment.
 	package func embedUpperFace(_ sample: FaceSample) -> Faceprint? {
-		guard let crop = FaceAligner.alignedCrop(sample, side: side) else { return nil }
-		guard CVPixelBufferLockBaseAddress(crop, []) == kCVReturnSuccess else { return nil }
-		defer { CVPixelBufferUnlockBaseAddress(crop, []) }
-		guard let base = CVPixelBufferGetBaseAddress(crop) else { return nil }
-		let rowBytes = CVPixelBufferGetBytesPerRow(crop)
-		let pixels = base.assumingMemoryBound(to: UInt8.self)
-		let maskedFrom = Int(Double(side) * 0.55)
-		// Neutral grey, not black: the model reads it as no information rather
-		// than as a shadowed face.
-		for y in maskedFrom..<side {
-			let row = pixels + y * rowBytes
-			for x in 0..<side {
-				let px = row + x * 4
-				px[0] = 128
-				px[1] = 128
-				px[2] = 128
-				px[3] = 255
-			}
+		withPreparedTensor(for: sample) { tensor, loaded, input in
+			Self.maskLowerTensorRowsForUpperFace(tensor, side: side)
+			return predict(loaded, from: input)
 		}
-		return predict(crop)
 	}
 
-	/// One prediction on an aligned crop: tensor in, L2-normalised print out.
-	///
-	/// Fill and prediction share `predictionBox.mutex` because the scratch tensor is reused
-	/// across frames: filling outside the lock would race the next frame's fill.
-	private func predict(_ crop: CVPixelBuffer) -> Faceprint? {
+	package func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
+		-> (full: Faceprint?, upper: Faceprint?) {
+		withPreparedTensor(for: sample) { tensor, loaded, input -> (full: Faceprint?, upper: Faceprint?)? in
+			guard let full = predict(loaded, from: input) else { return nil }
+			guard shouldComputeUpper(full) else { return (full, nil) }
+			Self.maskLowerTensorRowsForUpperFace(tensor, side: side)
+			return (full, predict(loaded, from: input))
+		} ?? (nil, nil)
+	}
+
+	private func withPreparedTensor<Output: Sendable>(
+		for sample: FaceSample,
+		_ body: (MLMultiArray, ValidatedModel, MLDictionaryFeatureProvider) -> Output?
+	) -> Output? {
+		guard let crop = FaceAligner.alignedCrop(sample, side: side) else { return nil }
 		// Local reference: the slot lock is released before predicting, so an
 		// unload sweep never waits on a frame (and vice versa beyond a load).
 		guard let loaded = slot.withModel({ $0 }) else { return nil }
-		let values: [Float]? = predictionBox.mutex.withLock { scratch in
-			guard let tensor = self.fillTensor(from: crop, into: scratch),
-				let input = try? MLDictionaryFeatureProvider(
-					dictionary: [loaded.inputName: MLFeatureValue(multiArray: tensor)]),
-				let output = try? loaded.model.prediction(from: input),
-				let array = output.featureValue(for: loaded.outputName)?.multiArrayValue,
-				(1...4096).contains(array.count)
+		// Every fill, mask and prediction shares ownership of the scratch tensor.
+		return predictionBox.mutex.withLock { scratch in
+			guard let tensor = Self.fillTensor(from: crop, into: scratch),
+				let input = scratch.featureProvider(inputName: loaded.inputName)
 			else { return nil }
-			return Self.extractFloats(from: array)
+			return body(tensor, loaded, input)
 		}
-		guard let values else { return nil }
+	}
+
+	private func predict(_ loaded: ValidatedModel, from input: MLDictionaryFeatureProvider) -> Faceprint? {
+		guard let output = try? loaded.model.prediction(from: input),
+			let array = output.featureValue(for: loaded.outputName)?.multiArrayValue,
+			(1...4096).contains(array.count)
+		else { return nil }
+		var values = Self.extractFloats(from: array)
 		// L2-normalise. These embeddings are trained so identity lives in direction, not
 		// magnitude, so normalising makes cosine similarity a plain dot product and keeps
 		// scores comparable across lighting.
-		return Faceprint.normalized(values, source: identifier)
+		return Faceprint.normalizedInPlace(&values, source: identifier)
+	}
+
+	/// Masks the lower rows of each plane in a contiguous Float32 RGB input tensor.
+	package static func maskLowerTensorRowsForUpperFace(_ tensor: MLMultiArray, side: Int) {
+		let maskedFrom = Int(Double(side) * 0.55)
+		let plane = side * side
+		let maskedCount = vDSP_Length((side - maskedFrom) * side)
+		var neutral: Float = 0x1p-8 // (128 - 127.5) / 128
+		tensor.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
+			let firstMaskedRow = buffer.baseAddress! + maskedFrom * side
+			for channel in 0..<3 {
+				vDSP_vfill(&neutral, firstMaskedRow + channel * plane, 1, maskedCount)
+			}
+		}
 	}
 
 	/// Extracts `MLMultiArray` elements into `[Float]` via contiguous `.float32`/`.float16`
@@ -428,7 +461,8 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	/// and 127.5/128 are exactly representable in binary32, the byte-to-float conversion
 	/// is exact, and scaling by a power of two is exact, so this performs the same single
 	/// rounding of the same real value as `(c - 127.5) / 128.0` — bit-identical output.
-	private func fillTensor(from buffer: CVPixelBuffer, into scratch: TensorScratch) -> MLMultiArray? {
+	static func fillTensor(from buffer: CVPixelBuffer, into scratch: TensorScratch) -> MLMultiArray? {
+		let side = scratch.side
 		guard
 			CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA,
 			CVPixelBufferGetWidth(buffer) == side, CVPixelBufferGetHeight(buffer) == side,
@@ -444,29 +478,23 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 		// Split the interleaved bytes into planar R, G, B. vImage channel indices are
 		// positional: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A.
 		let plane = scratch.plane
-		var ok = true
-		for (planeIndex, channel) in [(0, 2), (1, 1), (2, 0)] {
+		for (planeIndex, channel) in [2, 1, 0].enumerated() {
 			var dest = vImage_Buffer(
 				data: scratch.planar + planeIndex * plane,
 				height: vImagePixelCount(side), width: vImagePixelCount(side),
 				rowBytes: side)
-			if vImageExtractChannel_ARGB8888(&src, &dest, channel, vImage_Flags(kvImageNoFlags))
-				!= kvImageNoError
-			{
-				ok = false
-			}
+			guard vImageExtractChannel_ARGB8888(&src, &dest, channel, vImage_Flags(kvImageNoFlags))
+				== kvImageNoError else { return nil }
 		}
-		guard ok else { return nil }
 
-		// Bytes to [-1, 1] floats, one plane at a time, straight into the tensor.
-		let out = scratch.tensor.dataPointer.assumingMemoryBound(to: Float.self)
+		// All three planes are contiguous in both buffers.
+		let count = vDSP_Length(3 * plane)
 		var scale = Float(1.0 / 128.0)
 		var shift = Float(-127.5 / 128.0)
-		for planeIndex in 0..<3 {
-			let bytes = scratch.planar + planeIndex * plane
-			let floats = out + planeIndex * plane
-			vDSP_vfltu8(bytes, 1, floats, 1, vDSP_Length(plane))
-			vDSP_vsmsa(floats, 1, &scale, &shift, floats, 1, vDSP_Length(plane))
+		scratch.tensor.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
+			let floats = buffer.baseAddress!
+			vDSP_vfltu8(scratch.planar, 1, floats, 1, count)
+			vDSP_vsmsa(floats, 1, &scale, &shift, floats, 1, count)
 		}
 
 		return scratch.tensor
@@ -482,13 +510,14 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 		}
 	}
 
-	/// Per-instance reuse buffers: one output tensor plus three planar byte planes,
-	/// all sized by `side` at init. `@unchecked Sendable` for `MLMultiArray` and the raw
-	/// planar `UnsafeMutablePointer<UInt8>`; every access occurs strictly inside `PredictionBox.mutex`.
-	private final class TensorScratch: @unchecked Sendable {
+	/// The input tensor, its feature provider and a byte buffer for the three RGB planes.
+	/// `@unchecked Sendable` because all shared access occurs inside `PredictionBox.mutex`.
+	final class TensorScratch: @unchecked Sendable {
 		let tensor: MLMultiArray
-		let planar: UnsafeMutablePointer<UInt8>
-		let plane: Int
+		fileprivate let planar: UnsafeMutablePointer<UInt8>
+		fileprivate let plane: Int
+		fileprivate let side: Int
+		private var inputFeature: (name: String, provider: MLDictionaryFeatureProvider)?
 
 		init?(side: Int) {
 			let plane = side * side
@@ -499,6 +528,16 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 			self.tensor = tensor
 			self.planar = UnsafeMutablePointer<UInt8>.allocate(capacity: 3 * plane)
 			self.plane = plane
+			self.side = side
+		}
+
+		fileprivate func featureProvider(inputName: String) -> MLDictionaryFeatureProvider? {
+			if let inputFeature, inputFeature.name == inputName { return inputFeature.provider }
+			guard let provider = try? MLDictionaryFeatureProvider(
+				dictionary: [inputName: MLFeatureValue(multiArray: tensor)]
+			) else { return nil }
+			inputFeature = (inputName, provider)
+			return provider
 		}
 
 		deinit { planar.deallocate() }

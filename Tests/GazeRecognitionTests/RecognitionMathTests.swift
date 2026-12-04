@@ -4,6 +4,14 @@ import Testing
 
 @Suite("Recognition Math & Vector Normalization")
 struct RecognitionMathTests {
+	@Test func faceprintNormalizedInPlaceMatchesNormalized() throws {
+		var raw: [Float] = [3, 4, 0, -5]
+		let expected = try #require(Faceprint.normalized(raw, source: "test"))
+		let actual = try #require(Faceprint.normalizedInPlace(&raw, source: "test"))
+		#expect(actual == expected)
+		#expect(raw == expected.values)
+	}
+
 	@Test func normalizationCosineAndInvalidVectorHandling() throws {
 		let source = "generated-math-fixture"
 		let unit = try #require(Faceprint.normalized([3, 4], source: source))

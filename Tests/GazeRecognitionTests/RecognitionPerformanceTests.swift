@@ -22,6 +22,46 @@ private struct StubEmbedder: FaceEmbedder {
 	}
 }
 
+private final class ConditionalStubEmbedder: FaceEmbedder {
+	enum Call: Equatable {
+		case full, upper, combinedFull, combinedUpper, similarity
+	}
+
+	let identifier = "coreml:test"
+	let matchThreshold: Float = 0.45
+	let full: Faceprint
+	let upper: Faceprint
+	let calls = Mutex<[Call]>([])
+
+	init(full: Faceprint, upper: Faceprint) {
+		self.full = full
+		self.upper = upper
+	}
+
+	func embed(_ sample: FaceSample) -> Faceprint? {
+		calls.withLock { $0.append(.full) }
+		return full
+	}
+
+	func embedUpperFace(_ sample: FaceSample) -> Faceprint? {
+		calls.withLock { $0.append(.upper) }
+		return upper
+	}
+
+	func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
+		-> (full: Faceprint?, upper: Faceprint?) {
+		calls.withLock { $0.append(.combinedFull) }
+		guard shouldComputeUpper(full) else { return (full, nil) }
+		calls.withLock { $0.append(.combinedUpper) }
+		return (full, upper)
+	}
+
+	func similarity(_ a: Faceprint, _ b: Faceprint) -> Float {
+		calls.withLock { $0.append(.similarity) }
+		return a.similarity(to: b)
+	}
+}
+
 private func makePixelBuffer(
 	width: Int, height: Int, fillByte: UInt8 = 128, ioSurfaceBacked: Bool = false
 ) throws -> CVPixelBuffer {
@@ -74,6 +114,31 @@ private func cropPixels(_ buffer: CVPixelBuffer) throws -> [UInt8] {
 	return (0..<CVPixelBufferGetHeight(buffer)).flatMap { row in
 		UnsafeBufferPointer(start: base + row * stride, count: rowLength)
 	}
+}
+
+private func makeGradientBGRACrop(side: Int, neutralRows: Range<Int> = 0..<0) throws -> CVPixelBuffer {
+	let crop = try makePixelBuffer(width: side, height: side)
+	try #require(CVPixelBufferLockBaseAddress(crop, []) == kCVReturnSuccess)
+	defer { CVPixelBufferUnlockBaseAddress(crop, []) }
+	let base = try #require(CVPixelBufferGetBaseAddress(crop)).assumingMemoryBound(to: UInt8.self)
+	let stride = CVPixelBufferGetBytesPerRow(crop)
+	for row in 0..<side {
+		for column in 0..<side {
+			let pixel = base + row * stride + column * 4
+			if neutralRows.contains(row) {
+				pixel[0] = 128
+				pixel[1] = 128
+				pixel[2] = 128
+				pixel[3] = 255
+			} else {
+				pixel[0] = UInt8(truncatingIfNeeded: row + 7 * column)
+				pixel[1] = UInt8(truncatingIfNeeded: 13 * row + 3 * column)
+				pixel[2] = UInt8(truncatingIfNeeded: 23 * row + 11 * column)
+				pixel[3] = UInt8(truncatingIfNeeded: 31 * row + 5 * column)
+			}
+		}
+	}
+	return crop
 }
 
 private func dirtyCropSurface(side: Int, bounds: CGRect) throws -> IOSurfaceID {
@@ -385,6 +450,57 @@ struct RecognitionPerformanceTests {
 		let f64 = try MLMultiArray(shape: [2, 2], dataType: .double)
 		for i in 0..<f64.count { f64[i] = NSNumber(value: Double(i) * 1.5 - 2.0) }
 		#expect(CoreMLEmbedder.extractFloats(from: f64) == [-2.0, -0.5, 1.0, 2.5])
+	}
+
+	@Test func coreMLEmbedderLowerTensorMaskMatchesNeutralGreyBGRABytesBitForBit() throws {
+		let side = CoreMLEmbedder.expectedSide
+		let crop = try makeGradientBGRACrop(side: side)
+		let legacyCrop = try makeGradientBGRACrop(side: side, neutralRows: 61..<side)
+		let scratch = try #require(CoreMLEmbedder.TensorScratch(side: side))
+		let legacyScratch = try #require(CoreMLEmbedder.TensorScratch(side: side))
+		let tensor = try #require(CoreMLEmbedder.fillTensor(from: crop, into: scratch))
+		CoreMLEmbedder.maskLowerTensorRowsForUpperFace(tensor, side: side)
+		let legacyTensor = try #require(CoreMLEmbedder.fillTensor(from: legacyCrop, into: legacyScratch))
+		let actual = CoreMLEmbedder.extractFloats(from: tensor)
+		let legacy = CoreMLEmbedder.extractFloats(from: legacyTensor)
+		let bytes = try cropPixels(legacyCrop)
+		let scalar = [2, 1, 0].flatMap { channel in
+			stride(from: channel, to: bytes.count, by: 4).map { (Float(bytes[$0]) - 127.5) / 128 }
+		}
+		try #require(actual.count == 3 * side * side)
+		try #require(actual.count == legacy.count)
+		#expect(zip(actual, legacy).allSatisfy { $0.bitPattern == $1.bitPattern })
+		#expect(zip(actual, scalar).allSatisfy { $0.bitPattern == $1.bitPattern })
+	}
+
+	@Test(arguments: [true, false])
+	func unlockFrameEvaluatorTriesUpperOnlyForBelowThresholdFullScores(fullMatches: Bool) async throws {
+		let box = CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.6)
+		let buffer = try makePixelBuffer(width: 256, height: 256, fillByte: 120)
+		let sample = FaceSample(
+			landmarks: try makeStubLandmarks(pixelBuffer: buffer, boundingBox: box),
+			boundingBox: box, pose: .zero, quality: 0.85, hasQualityMeasurement: true,
+			pixelBuffer: buffer)
+		let owner = Faceprint(values: [1, 0], source: "coreml:test")
+		let upper = Faceprint(values: [0, 1], source: owner.source)
+		let full = fullMatches ? owner : Faceprint(values: [0.5, sqrt(0.75)], source: owner.source)
+		let base = ConditionalStubEmbedder(full: full, upper: upper)
+		// The 0.5 full score misses the adjusted threshold of 0.55.
+		let embedder = AdjustedThresholdEmbedder(base: base, offset: 0.1)
+		let face = FaceEnrollment(name: "Owner", prints: [owner], upperPrints: [upper],
+			embedder: owner.source, cameraID: "cam")
+		let evaluator = UnlockFrameEvaluator(embedder: embedder, faces: [face], antiSpoof: nil,
+			allowsMaskUnlock: true)
+
+		let result = await evaluator.evaluate(sample)
+		#expect(result.face?.id == face.id)
+		#expect(result.matched)
+		#expect(result.viaUpperFace == !fullMatches)
+		#expect(result.matchedPrint == (fullMatches ? full : upper))
+		let expectedCalls: [ConditionalStubEmbedder.Call] = fullMatches
+			? [.combinedFull, .similarity]
+			: [.combinedFull, .similarity, .combinedUpper, .similarity]
+		#expect(base.calls.withLock { $0 } == expectedCalls)
 	}
 
 	@Test func unlockFrameEvaluatorSharesSingleContextCropAndRecordsSpoofResult() async throws {
