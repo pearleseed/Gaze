@@ -615,7 +615,9 @@ private actor RecognitionTestWorker {
 	private let spoof: SpoofDetector?
 
 	init(embedder: any FaceEmbedder, faces: [FaceEnrollment], spoof: SpoofDetector?) {
-		evaluator = UnlockFrameEvaluator(embedder: embedder, faces: faces, antiSpoof: AntiSpoofGate(spoof: spoof))
+		// The diagnostic view can stay open between scans. Let the model unload when idle.
+		evaluator = UnlockFrameEvaluator(embedder: embedder, faces: faces,
+			antiSpoof: AntiSpoofGate(spoof: spoof), cachesSpoofRequest: false)
 		self.spoof = spoof
 	}
 

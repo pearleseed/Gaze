@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import GazeCamera
+import Vision
 
 /// The anti-spoof decision for the unlock path.
 ///
@@ -26,8 +27,14 @@ package struct AntiSpoofGate: Sendable {
 		case suspect(score: Float)
 	}
 
+	enum ContextCropMode {
+		case shared, separate, unavailable
+	}
+
+	static let passiveCropSide = 224
+	private let spoof: SpoofDetector?
 	private let evaluateConfidence: (@Sendable (FaceSample, CVPixelBuffer?) -> Float?)?
-	package let usesSharedContextCrop224: Bool
+	private let injectedUsesSharedCrop: Bool
 
 	/// How sure the classifier must be it sees a spoof before it rejects.
 	///
@@ -53,18 +60,9 @@ package struct AntiSpoofGate: Sendable {
 
 	package init(spoof: SpoofDetector?, spoofRejectThreshold: Float = Self.defaultSpoofRejectThreshold) {
 		self.spoofRejectThreshold = spoofRejectThreshold
-		if let spoof {
-			self.usesSharedContextCrop224 = spoof.side == 224
-			self.evaluateConfidence = { sample, contextCrop in
-				if let contextCrop {
-					return spoof.spoofConfidence(preRenderedCrop: contextCrop)
-				}
-				return spoof.spoofConfidence(sample)
-			}
-		} else {
-			self.usesSharedContextCrop224 = false
-			self.evaluateConfidence = nil
-		}
+		self.spoof = spoof
+		self.injectedUsesSharedCrop = false
+		self.evaluateConfidence = nil
 	}
 
 	/// Testable initializer allowing synthetic confidence scorers without bundled weights.
@@ -74,21 +72,49 @@ package struct AntiSpoofGate: Sendable {
 		confidence: @escaping @Sendable (FaceSample, CVPixelBuffer?) -> Float?
 	) {
 		self.spoofRejectThreshold = spoofRejectThreshold
-		self.usesSharedContextCrop224 = usesSharedContextCrop224
+		self.spoof = nil
+		self.injectedUsesSharedCrop = usesSharedContextCrop224
 		self.evaluateConfidence = confidence
 	}
 
-	/// Whether the detector is available to run. When false the caller skips the gate.
-	package var isActive: Bool { evaluateConfidence != nil }
+	/// Whether a classifier is configured. A deferred load can still fail closed.
+	package var isActive: Bool { spoof != nil || evaluateConfidence != nil }
+	var usesVisionClassifier: Bool { spoof != nil }
+
+	var contextCropMode: ContextCropMode {
+		if let spoof {
+			guard let side = spoof.inputSide else { return .unavailable }
+			return side == Self.passiveCropSide ? .shared : .separate
+		}
+		return injectedUsesSharedCrop ? .shared : .separate
+	}
 
 	package func evaluate(_ sample: FaceSample) -> Decision {
 		evaluate(sample, contextCrop: nil).decision
 	}
 
 	package func evaluate(_ sample: FaceSample, contextCrop: CVPixelBuffer?) -> (decision: Decision, confidence: Float?) {
-		guard let evaluateConfidence,
-			let confidence = evaluateConfidence(sample, contextCrop),
-			confidence.isFinite, (0...1).contains(confidence)
+		var request: VNCoreMLRequest?
+		return evaluate(sample, contextCrop: contextCrop, handler: nil, reusableRequest: &request)
+	}
+
+	func evaluate(
+		_ sample: FaceSample,
+		contextCrop: CVPixelBuffer?,
+		handler: VNImageRequestHandler?,
+		reusableRequest: inout VNCoreMLRequest?
+	) -> (decision: Decision, confidence: Float?) {
+		let score: Float?
+		if let spoof {
+			if let handler = handler ?? contextCrop.map({ VNImageRequestHandler(cvPixelBuffer: $0, orientation: .up) }) {
+				score = spoof.spoofConfidence(on: handler, reusableRequest: &reusableRequest)
+			} else {
+				score = spoof.spoofConfidence(sample, reusableRequest: &reusableRequest)
+			}
+		} else {
+			score = evaluateConfidence?(sample, contextCrop)
+		}
+		guard let confidence = score, confidence.isFinite, (0...1).contains(confidence)
 		else { return (.unavailable, nil) }
 		if confidence >= spoofRejectThreshold {
 			return (.spoof(reason: "the face looked like a photo or screen", score: confidence), confidence)

@@ -53,6 +53,18 @@ private func makeStubLandmarks(pixelBuffer: CVPixelBuffer, boundingBox: CGRect) 
 	return try #require(request.results?.first?.landmarks)
 }
 
+private func makeDeviceBezelTestCrop(side: Int) throws -> CVPixelBuffer {
+	let crop = try makePixelBuffer(width: side, height: side, fillByte: 0)
+	try #require(CVPixelBufferLockBaseAddress(crop, []) == kCVReturnSuccess)
+	defer { CVPixelBufferUnlockBaseAddress(crop, []) }
+	let base = try #require(CVPixelBufferGetBaseAddress(crop))
+	let stride = CVPixelBufferGetBytesPerRow(crop)
+	for row in 20..<(side - 20) {
+		memset(base + row * stride + 30 * 4, 255, (side - 60) * 4)
+	}
+	return crop
+}
+
 private func cropPixels(_ buffer: CVPixelBuffer) throws -> [UInt8] {
 	try #require(CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess)
 	defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
@@ -486,6 +498,98 @@ struct RecognitionPerformanceTests {
 		#expect(embedder.embed(sample) == nil)
 	}
 
+	@Test func spoofDetectorInitDoesNotSynchronouslyLoadModel() throws {
+		let invalidModel = FileManager.default.temporaryDirectory
+			.appendingPathComponent("invalid-spoof-\(UUID().uuidString).mlmodelc")
+		#expect(SpoofDetector(modelURL: invalidModel) == nil)
+		try FileManager.default.createDirectory(at: invalidModel, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: invalidModel) }
+
+		let detector = try #require(SpoofDetector(modelURL: invalidModel))
+		#expect(!detector.isLoadedForTesting)
+		let crop = try makePixelBuffer(width: 360, height: 360)
+		#expect(detector.spoofConfidence(preRenderedCrop: crop) == nil)
+		#expect(!detector.isLoadedForTesting)
+	}
+
+	@Test func spoofDetectorKeepsBundledModelInputAndReusesVisionRequest() async throws {
+		let modelSource = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+			.appendingPathComponent("Resources/Spoof.mlmodel")
+		let modelURL = try await MLModel.compileModel(at: modelSource)
+		defer { try? FileManager.default.removeItem(at: modelURL) }
+		let detector = try #require(SpoofDetector(modelURL: modelURL))
+		#expect(!detector.isLoadedForTesting)
+		#expect(detector.inputSide == 360)
+		#expect(detector.isLoadedForTesting)
+
+		var reused: VNCoreMLRequest?
+		var reuseID: ObjectIdentifier?
+		for fill: UInt8 in [64, 192, 64] {
+			let crop = try makePixelBuffer(width: 360, height: 360, fillByte: fill)
+			let handler = VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up)
+			let score = try #require(detector.spoofConfidence(on: handler, reusableRequest: &reused))
+			let requestID = ObjectIdentifier(try #require(reused))
+			#expect((0...1).contains(score))
+			#expect(score == detector.spoofConfidence(preRenderedCrop: crop))
+			if let reuseID { #expect(requestID == reuseID) }
+			reuseID = requestID
+		}
+
+		let frame = try makeDeviceBezelTestCrop(side: 480)
+		let box = CGRect(x: 0.25, y: 0.25, width: 0.50, height: 0.50)
+		let landmarks = try makeStubLandmarks(pixelBuffer: frame, boundingBox: box)
+		let sample = FaceSample(landmarks: landmarks, boundingBox: box, pose: .zero,
+			quality: 0.85, hasQualityMeasurement: true, pixelBuffer: frame)
+		let nativeCrop = try #require(FaceAligner.contextCrop(sample, side: 360))
+		let nativeScore = try #require(detector.spoofConfidence(preRenderedCrop: nativeCrop))
+		let owner = Faceprint(values: [1, 0], source: "coreml:test")
+		let passiveCropSides = Mutex<[Int]>([])
+		let evaluator = UnlockFrameEvaluator(
+			embedder: StubEmbedder(printToReturn: owner),
+			faces: [FaceEnrollment(name: "Owner", prints: [owner], embedder: "coreml:test", cameraID: "cam")],
+			antiSpoof: AntiSpoofGate(spoof: detector, spoofRejectThreshold: nativeScore.nextUp),
+			makeContextCrop: { _, side in
+				passiveCropSides.withLock { $0.append(side) }
+				return try? makePixelBuffer(width: side, height: side)
+			}
+		)
+		let result = await evaluator.evaluate(sample)
+		#expect(result.spoofConfidence == nativeScore)
+		#expect(result.spoofDecision == .live)
+		#expect(passiveCropSides.withLock { $0 } == [224])
+	}
+
+	@Test func deviceBezelGateSkipsVisionAfterFiring() throws {
+		var gate = DeviceBezelGate()
+		let crop = try makeDeviceBezelTestCrop(side: 224)
+		let faceRect = CGRect(x: 80, y: 80, width: 64, height: 64)
+		let cropSize = CGSize(width: 224, height: 224)
+		let request = DeviceBezelGate.makeRequest()
+		for _ in 1...3 {
+			let handler = VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up)
+			_ = gate.record(on: handler, request: request, cropSize: cropSize, faceRect: faceRect)
+		}
+		try #require(gate.fired)
+		let firingLevel = gate.level
+		let firingObservation = try #require(request.results?.first?.uuid)
+		#expect(firingLevel >= 0.6)
+		let blank = try makePixelBuffer(width: 224, height: 224, fillByte: 0)
+		let blankHandler = VNImageRequestHandler(cvPixelBuffer: blank, orientation: .up)
+		let handlerLatched = gate.record(on: blankHandler, request: request, cropSize: cropSize, faceRect: faceRect)
+		let cropLatched = gate.record(frame: blank, faceRect: faceRect)
+		#expect(handlerLatched && cropLatched)
+		#expect(request.results?.first?.uuid == firingObservation)
+		#expect(gate.level == firingLevel)
+		#expect(gate.framesCounted == 3)
+
+		gate.reset()
+		let fresh = gate.record(on: blankHandler, request: request, cropSize: cropSize, faceRect: faceRect)
+		#expect(!fresh)
+		#expect(gate.level == 0)
+		#expect(gate.framesCounted == 0)
+	}
+
 	@Test func unlockFrameEvaluatorRoutesSharedCropToDenyCuesAndHandlesNilAntiSpoof() async throws {
 		let box = CGRect(x: 0.4, y: 0.38, width: 0.2, height: 0.25)
 		let frameBuffer = try makePixelBuffer(width: 640, height: 480, fillByte: 120)
@@ -529,24 +633,7 @@ struct RecognitionPerformanceTests {
 			antiSpoof: bezelGate,
 			makeContextCrop: { _, side in
 				cropCalls.withLock { $0 += 1 }
-				guard let crop = try? makePixelBuffer(width: side, height: side, fillByte: 0) else { return nil }
-				if CVPixelBufferLockBaseAddress(crop, []) == kCVReturnSuccess {
-					defer { CVPixelBufferUnlockBaseAddress(crop, []) }
-					if let base = CVPixelBufferGetBaseAddress(crop) {
-						let stride = CVPixelBufferGetBytesPerRow(crop)
-						let bytes = base.assumingMemoryBound(to: UInt8.self)
-						for y in 20..<204 {
-							for x in 30..<194 {
-								let px = bytes + y * stride + x * 4
-								px[0] = 255
-								px[1] = 255
-								px[2] = 255
-								px[3] = 255
-							}
-						}
-					}
-				}
-				return crop
+				return try? makeDeviceBezelTestCrop(side: side)
 			}
 		)
 

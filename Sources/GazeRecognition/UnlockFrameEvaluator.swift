@@ -1,6 +1,7 @@
 import CoreVideo
 import Foundation
 import GazeCamera
+import Vision
 
 package actor UnlockFrameEvaluator {
 	package enum Failure: String, Sendable {
@@ -72,6 +73,9 @@ package actor UnlockFrameEvaluator {
 	/// reset per unlock attempt (fresh evaluator) or on an explicit `resetSpoofCues`.
 	private var bezelCue = DeviceBezelGate()
 	private var glareCue = GlareCue()
+	private let bezelRequest = DeviceBezelGate.makeRequest()
+	private let cachesSpoofRequest: Bool
+	private var spoofRequest: VNCoreMLRequest?
 	/// Frames in this scan the classifier called a spoof. Its score swings from frame to
 	/// frame on a real face (Owen's rejected lock-screen photos scored 0.00 to 0.65 while
 	/// a single spiking frame rejected the attempt), so like the cues it needs several
@@ -79,19 +83,22 @@ package actor UnlockFrameEvaluator {
 	private var classifierSpoofFrames = 0
 	package static let classifierFireFrames = 3
 	private let matcher: FaceTemplateMatcher
-	private let makeContextCrop: @Sendable (FaceSample, Int) -> CVPixelBuffer?
+	private typealias PassiveCrop = (crop: CVPixelBuffer, faceRect: CGRect?)
+	private let makeContextCrop: (@Sendable (FaceSample, Int) -> CVPixelBuffer?)?
 
 	package init(
 		embedder: any FaceEmbedder,
 		faces: [FaceEnrollment],
 		antiSpoof: AntiSpoofGate?,
 		allowsMaskUnlock: Bool = false,
-		makeContextCrop: @escaping @Sendable (FaceSample, Int) -> CVPixelBuffer? = { FaceAligner.contextCrop($0, side: $1) }
+		cachesSpoofRequest: Bool = true,
+		makeContextCrop: (@Sendable (FaceSample, Int) -> CVPixelBuffer?)? = nil
 	) {
 		self.embedder = embedder
 		self.faces = faces
 		self.antiSpoof = antiSpoof
 		self.allowsMaskUnlock = allowsMaskUnlock
+		self.cachesSpoofRequest = cachesSpoofRequest
 		self.makeContextCrop = makeContextCrop
 		// Learned prints match alongside the originals, so the face the Mac sees
 		// improves with use — but the originals alone anchor the drift guard.
@@ -110,6 +117,7 @@ package actor UnlockFrameEvaluator {
 		bezelCue.reset()
 		glareCue.reset()
 		classifierSpoofFrames = 0
+		spoofRequest = nil
 	}
 
 	package func evaluate(_ sample: FaceSample, settlingExposure: Bool = false) -> Result {
@@ -164,43 +172,66 @@ package actor UnlockFrameEvaluator {
 		settlingExposure: Bool
 	) -> (decision: AntiSpoofGate.Decision?, confidence: Float?, didRunClassifier: Bool) {
 		guard let antiSpoof else { return (nil, nil, false) }
-		// Same 2.7x context crop the learned detector sees (224 px, the Spoof
-		// model's input side); render once and share across classifier, bezel, and glare.
-		let side = 224
-		let sharedCrop: CVPixelBuffer?
-		if antiSpoof.isActive && antiSpoof.usesSharedContextCrop224 {
-			sharedCrop = makeContextCrop(sample, side)
-			guard sharedCrop != nil else { return (.unavailable, nil, false) }
-		} else {
+		guard antiSpoof.isActive else { return (.unavailable, nil, false) }
+		// Passive cues keep their 224-pixel crop. Share the crop and Vision handler
+		// when the classifier's native input uses that same resolution.
+		let sharedCrop: PassiveCrop?
+		let sharedHandler: VNImageRequestHandler?
+		switch antiSpoof.contextCropMode {
+		case .shared:
+			guard let context = makePassiveCrop(sample) else { return (.unavailable, nil, false) }
+			sharedCrop = context
+			sharedHandler = antiSpoof.usesVisionClassifier
+				? VNImageRequestHandler(cvPixelBuffer: context.crop, orientation: .up)
+				: nil
+		case .separate:
 			sharedCrop = nil
+			sharedHandler = nil
+		case .unavailable:
+			spoofRequest = nil
+			return (.unavailable, nil, true)
 		}
-		let (rawDecision, confidence) = antiSpoof.evaluate(sample, contextCrop: sharedCrop)
-		let didRun = antiSpoof.isActive
+		let (rawDecision, confidence) = antiSpoof.evaluate(
+			sample, contextCrop: sharedCrop?.crop, handler: sharedHandler, reusableRequest: &spoofRequest)
+		if !cachesSpoofRequest { spoofRequest = nil }
 		if case .spoof(_, let score) = rawDecision {
 			if settlingExposure {
-				return (.suspect(score: score), confidence, didRun)
+				return (.suspect(score: score), confidence, true)
 			}
 			classifierSpoofFrames += 1
 			let decision: AntiSpoofGate.Decision = classifierSpoofFrames >= Self.classifierFireFrames ? rawDecision : .suspect(score: score)
-			return (decision, confidence, didRun)
+			return (decision, confidence, true)
 		}
-		guard case .live = rawDecision else { return (rawDecision, confidence, didRun) }
+		guard case .live = rawDecision else { return (rawDecision, confidence, true) }
 		// An isolated suspect between live frames decays, so only a cluster of
 		// suspect frames reaches `classifierFireFrames` and rejects.
 		classifierSpoofFrames = max(0, classifierSpoofFrames - 1)
-		guard let crop = sharedCrop ?? makeContextCrop(sample, side),
-			let faceRect = FaceAligner.contextFaceRect(sample, side: side)
-		else { return (rawDecision, confidence, didRun) }
-		if bezelCue.record(frame: crop, faceRect: faceRect) {
+		guard let (crop, rect) = sharedCrop ?? makePassiveCrop(sample), let faceRect = rect
+		else { return (rawDecision, confidence, true) }
+		let cropSize = CGSize(width: CVPixelBufferGetWidth(crop), height: CVPixelBufferGetHeight(crop))
+		if bezelCue.fired || bezelCue.record(
+			on: sharedHandler ?? VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up),
+			request: bezelRequest, cropSize: cropSize, faceRect: faceRect
+		) {
 			return (.spoof(
 				reason: "device-bezel cue fired (face coverage \(bezelCue.level))",
-				score: bezelCue.level), confidence, didRun)
+				score: bezelCue.level), confidence, true)
 		}
 		if glareCue.record(frame: crop, faceRect: faceRect) {
 			return (.spoof(
 				reason: "glare cue fired (level \(glareCue.level))",
-				score: glareCue.level), confidence, didRun)
+				score: glareCue.level), confidence, true)
 		}
-		return (rawDecision, confidence, didRun)
+		return (rawDecision, confidence, true)
+	}
+
+	private func makePassiveCrop(_ sample: FaceSample) -> PassiveCrop? {
+		let side = AntiSpoofGate.passiveCropSide
+		if let makeContextCrop {
+			guard let crop = makeContextCrop(sample, side) else { return nil }
+			return (crop, FaceAligner.contextFaceRect(sample, side: side))
+		}
+		guard let (crop, faceRect) = FaceAligner.contextCropWithFaceRect(sample, side: side) else { return nil }
+		return (crop, faceRect)
 	}
 }

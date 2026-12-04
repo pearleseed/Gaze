@@ -8,8 +8,8 @@ import Vision
 
 /// Passive device-bezel deny cue.
 ///
-/// Runs `VNDetectRectanglesRequest` over the same context crop the learned spoof
-/// detector sees and measures how much of the face box the largest overlapping
+/// Runs `VNDetectRectanglesRequest` over the 224-pixel context crop and measures
+/// how much of the face box the largest overlapping
 /// rectangle covers. Deny-only: a fired cue rejects the frame, and the cue can never
 /// contribute to a pass — absence of a rectangle is not evidence of liveness.
 ///
@@ -46,7 +46,16 @@ package struct DeviceBezelGate: Sendable {
 	/// crop; `faceRect` is the face box in crop pixels, lower-left origin to match
 	/// Vision's normalized coordinates. Returns whether the cue has fired (latched).
 	package mutating func record(frame crop: CVPixelBuffer, faceRect: CGRect) -> Bool {
-		level = Self.measure(crop: crop, faceRect: faceRect)
+		if fired { return true }
+		let handler = VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up)
+		return record(on: handler, request: Self.makeRequest(), cropSize: Self.size(of: crop), faceRect: faceRect)
+	}
+
+	package mutating func record(
+		on handler: VNImageRequestHandler, request: VNDetectRectanglesRequest, cropSize: CGSize, faceRect: CGRect
+	) -> Bool {
+		if fired { return true }
+		level = Self.measure(on: handler, request: request, cropSize: cropSize, faceRect: faceRect)
 		if level >= Self.fireLevel {
 			framesCounted += 1
 			if framesCounted >= Self.fireFrames { fired = true }
@@ -54,8 +63,7 @@ package struct DeviceBezelGate: Sendable {
 		return fired
 	}
 
-	/// Coverage fraction for one crop, without touching per-scan state.
-	package static func measure(crop: CVPixelBuffer, faceRect: CGRect) -> Float {
+	package static func makeRequest() -> VNDetectRectanglesRequest {
 		let request = VNDetectRectanglesRequest()
 		request.minimumConfidence = 0.6
 		// Fraction of image area, not width/height.
@@ -66,12 +74,27 @@ package struct DeviceBezelGate: Sendable {
 		// Generous so a phone held at a slight angle still registers.
 		request.quadratureTolerance = 30
 		request.maximumObservations = 4
-		let handler = VNImageRequestHandler(cvPixelBuffer: crop, options: [:])
+		return request
+	}
+
+	/// Coverage fraction for one crop, without touching per-scan state.
+	package static func measure(crop: CVPixelBuffer, faceRect: CGRect) -> Float {
+		let handler = VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up)
+		return measure(on: handler, request: makeRequest(), cropSize: size(of: crop), faceRect: faceRect)
+	}
+
+	private static func size(of crop: CVPixelBuffer) -> CGSize {
+		CGSize(width: CVPixelBufferGetWidth(crop), height: CVPixelBufferGetHeight(crop))
+	}
+
+	private static func measure(
+		on handler: VNImageRequestHandler, request: VNDetectRectanglesRequest, cropSize: CGSize, faceRect: CGRect
+	) -> Float {
 		guard (try? handler.perform([request])) != nil,
 			let observations = request.results, !observations.isEmpty
 		else { return 0 }
-		let width = CGFloat(CVPixelBufferGetWidth(crop))
-		let height = CGFloat(CVPixelBufferGetHeight(crop))
+		let width = cropSize.width
+		let height = cropSize.height
 		let faceArea = faceRect.width * faceRect.height
 		guard width > 0, height > 0, faceArea > 0 else { return 0 }
 		// Only a rectangle around the face can be a screen showing it: it must contain
