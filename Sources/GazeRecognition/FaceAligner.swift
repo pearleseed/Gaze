@@ -106,10 +106,22 @@ package enum FaceAligner {
 			.rotated(by: rotation)
 			.scaledBy(x: scale, y: scale)
 		transform = transform.translatedBy(x: -srcLeft.x, y: -srcLeft.y)
+		return renderAlignedCrop(image, transform: transform, side: side)
+	}
 
-		let warped = image.transformed(by: transform)
-			.cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+	static func renderAlignedCrop(_ image: CIImage, transform: CGAffineTransform, side: Int) -> CVPixelBuffer? {
+		let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+		let warped = image.transformed(by: transform).cropped(to: bounds)
 		guard !warped.extent.isEmpty, let buffer = checkoutCropBuffer(side: side) else { return nil }
+
+		// A partial warp can leave bytes from the buffer's previous crop. Test coverage
+		// in source space because the bounding box of a rotated image includes empty corners.
+		if !image.extent.contains(bounds.applying(transform.inverted())) {
+			guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
+			defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+			guard let base = CVPixelBufferGetBaseAddress(buffer) else { return nil }
+			memset(base, 0, CVPixelBufferGetBytesPerRow(buffer) * side)
+		}
 
 		sharedCIContext.render(warped, to: buffer)
 		return buffer

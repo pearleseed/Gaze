@@ -1,10 +1,12 @@
 import CoreGraphics
+import CoreImage
 import CoreML
 import CoreVideo
 import Foundation
 import GazeCamera
 import GazeCore
-import GazeRecognition
+@testable import GazeRecognition
+import IOSurface
 import Synchronization
 import Testing
 import Vision
@@ -20,14 +22,17 @@ private struct StubEmbedder: FaceEmbedder {
 	}
 }
 
-private func makePixelBuffer(width: Int, height: Int, fillByte: UInt8 = 128) throws -> CVPixelBuffer {
+private func makePixelBuffer(
+	width: Int, height: Int, fillByte: UInt8 = 128, ioSurfaceBacked: Bool = false
+) throws -> CVPixelBuffer {
 	var pixelBuffer: CVPixelBuffer?
+	let attributes = ioSurfaceBacked ? [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary : nil
 	let status = CVPixelBufferCreate(
 		kCFAllocatorDefault,
 		width,
 		height,
 		kCVPixelFormatType_32BGRA,
-		nil,
+		attributes,
 		&pixelBuffer
 	)
 	#expect(status == kCVReturnSuccess)
@@ -46,6 +51,24 @@ private func makeStubLandmarks(pixelBuffer: CVPixelBuffer, boundingBox: CGRect) 
 	request.inputFaceObservations = [face]
 	try VNImageRequestHandler(cvPixelBuffer: pixelBuffer, options: [:]).perform([request])
 	return try #require(request.results?.first?.landmarks)
+}
+
+private func cropPixels(_ buffer: CVPixelBuffer) throws -> [UInt8] {
+	try #require(CVPixelBufferLockBaseAddress(buffer, .readOnly) == kCVReturnSuccess)
+	defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+	let base = try #require(CVPixelBufferGetBaseAddress(buffer)).assumingMemoryBound(to: UInt8.self)
+	let stride = CVPixelBufferGetBytesPerRow(buffer)
+	let rowLength = CVPixelBufferGetWidth(buffer) * 4
+	return (0..<CVPixelBufferGetHeight(buffer)).flatMap { row in
+		UnsafeBufferPointer(start: base + row * stride, count: rowLength)
+	}
+}
+
+private func dirtyCropSurface(side: Int, bounds: CGRect) throws -> IOSurfaceID {
+	let green = CIImage(color: .green).cropped(to: bounds)
+	let buffer = try #require(FaceAligner.renderAlignedCrop(green, transform: .identity, side: side))
+	let surface = try #require(CVPixelBufferGetIOSurface(buffer)).takeUnretainedValue()
+	return IOSurfaceGetID(surface)
 }
 
 private func naiveScalarCosine(_ a: [Float], _ b: [Float]) -> Float {
@@ -84,8 +107,8 @@ private func withStridedMultiArray<T>(
 	}
 }
 
-@Suite("Recognition & Core ML Performance")
-struct RecognitionPerformanceTests {
+@Suite("Face Aligner Rendering", .serialized)
+struct FaceAlignerRenderingTests {
 
 	@Test func faceAlignerReturnsIOSurfacePooledBuffersAndMatchingCombinedFaceRect() throws {
 		FaceAligner.flushPoolsForTesting()
@@ -113,6 +136,51 @@ struct RecognitionPerformanceTests {
 		let aligned = try #require(FaceAligner.alignedCrop(sample, side: 112))
 		#expect(CVPixelBufferGetIOSurface(aligned) != nil)
 	}
+
+	@Test func alignedCropClearsUncoveredPixelsWhenReusingACropSurface() throws {
+		let frameBuffer = try makePixelBuffer(width: 112, height: 112, ioSurfaceBacked: true)
+		do {
+			try #require(CVPixelBufferLockBaseAddress(frameBuffer, []) == kCVReturnSuccess)
+			defer { CVPixelBufferUnlockBaseAddress(frameBuffer, []) }
+			let base = try #require(CVPixelBufferGetBaseAddress(frameBuffer)).assumingMemoryBound(to: UInt8.self)
+			let stride = CVPixelBufferGetBytesPerRow(frameBuffer)
+			for y in 0..<112 {
+				for x in 0..<112 {
+					let offset = y * stride + x * 4
+					base[offset] = UInt8(truncatingIfNeeded: x * 17 + y * 13)
+					base[offset + 1] = UInt8(truncatingIfNeeded: x * 3 + y * 23)
+					base[offset + 2] = UInt8(truncatingIfNeeded: x * 31 + y * 47)
+					base[offset + 3] = 255
+				}
+			}
+		}
+		let side = 113
+		let bounds = CGRect(x: 0, y: 0, width: side, height: side)
+		let image = CIImage(cvPixelBuffer: frameBuffer)
+		let transform = CGAffineTransform(translationX: 38.29, y: 60.31)
+			.rotated(by: 0.4)
+			.scaledBy(x: 0.7, y: 0.7)
+			.translatedBy(x: -11, y: -31)
+		let reference = try makePixelBuffer(width: side, height: side, fillByte: 0)
+		CIContext(options: [.useSoftwareRenderer: false])
+			.render(image.transformed(by: transform).cropped(to: bounds), to: reference)
+		let fresh = try cropPixels(reference)
+		let alpha = stride(from: 3, to: fresh.count, by: 4).map { fresh[$0] }
+		#expect(alpha.contains(0))
+		#expect(alpha.contains(255))
+		let dirtySurfaceID = try dirtyCropSurface(side: side, bounds: bounds)
+
+		let reused = try #require(FaceAligner.renderAlignedCrop(image, transform: transform, side: side))
+		let reusedSurface = try #require(CVPixelBufferGetIOSurface(reused)).takeUnretainedValue()
+		#expect(IOSurfaceGetID(reusedSurface) == dirtySurfaceID)
+		let reusedPixels = try cropPixels(reused)
+		let differingBytes = zip(fresh, reusedPixels).count(where: { $0 != $1 })
+		#expect(differingBytes == 0)
+	}
+}
+
+@Suite("Recognition & Core ML Performance")
+struct RecognitionPerformanceTests {
 
 	@Test func warmUpOnceCoalescesTenConcurrentCallersAndRewarmsAfterIdleUnload() async {
 		let loadCount = Mutex(0)
