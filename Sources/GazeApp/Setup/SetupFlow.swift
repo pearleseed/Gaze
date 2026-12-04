@@ -219,14 +219,14 @@ struct SetupFlow: View {
 		// Driven by the frame counter rather than the pose: two identical
 		// consecutive poses are normal and must still advance the state machine.
 		.onChange(of: camera.frameID) { _, _ in
-			guard step == .capture else { return }
+			guard isPresented, step == .capture else { return }
 			// A second face pauses capture without counting as no face: progress is
 			// held and the message names whose face to move.
 			let crowded = switch camera.absence {
 			case .multipleFaces: true
 			default: false
 			}
-			model?.consume(camera.faceMissing ? nil : camera.sample, multipleFaces: crowded)
+			model?.consumeAsync(camera.faceMissing ? nil : camera.sample, multipleFaces: crowded)
 		}
 		.onChange(of: model?.phase) { _, phase in
 			switch phase {
@@ -473,6 +473,7 @@ struct SetupFlow: View {
 
 	private func cancelCaptureWork() {
 		work.cancel()
+		model?.cancelPendingEmbedding()
 		camera.stop()
 	}
 }

@@ -42,6 +42,21 @@ private final class EnrollmentFixtureEmbedder: FaceEmbedder {
 	}
 }
 
+private struct AsyncEnrollmentFixtureEmbedder: FaceEmbedder {
+	let identifier = "async-fixture-embedder"
+	let usesCosineSimilarity = true
+	let matchThreshold: Float = 0.5
+	let onEmbed: @Sendable (FaceSample) -> [Float]
+
+	func embed(_ sample: FaceSample) -> Faceprint? {
+		Faceprint(values: onEmbed(sample), source: identifier)
+	}
+
+	func embedUpperFace(_ sample: FaceSample) -> Faceprint? {
+		Faceprint(values: [0.6, 0.8], source: identifier)
+	}
+}
+
 @MainActor
 private final class AsyncTestGate {
 	var continuation: CheckedContinuation<Void, Never>?
@@ -72,7 +87,8 @@ struct EnrollmentModelTests {
 		landmarks: VNFaceLandmarks2D,
 		boundingBox: CGRect = CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
 		quality: Float = 0.8,
-		pose: FacePose = .zero
+		pose: FacePose = .zero,
+		frameToken: UInt64 = 0
 	) -> FaceSample {
 		FaceSample(
 			landmarks: landmarks,
@@ -80,8 +96,102 @@ struct EnrollmentModelTests {
 			pose: pose,
 			quality: quality,
 			hasQualityMeasurement: true,
-			pixelBuffer: buffer
+			pixelBuffer: buffer,
+			frameToken: frameToken
 		)
+	}
+
+	@Test @MainActor func enrollmentConsumeAsyncOffloadsEmbeddingOffMainThreadAndPreservesFrontalAnchor() async throws {
+		let (buffer, landmarks) = try Self.makeBaseFixture()
+		let inferenceOnMain = Atomic(false)
+		let embedder = AsyncEnrollmentFixtureEmbedder { sample in
+			if Thread.isMainThread { inferenceOnMain.store(true, ordering: .relaxed) }
+			return sample.frameToken == 7 ? [0, 1] : [1, 0]
+		}
+		let model = EnrollmentModel(embedder: embedder)
+		let turn = FacePose(yaw: 0.3, pitch: 0, roll: 0)
+
+		for frameToken in UInt64(1)...6 {
+			model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: frameToken))
+			await model.flushPendingEmbeddingForTesting()
+			if frameToken < 6 { #expect(model.prints.isEmpty && model.phase == .positioning) }
+		}
+		#expect(model.phase == .capturing(pass: 1) && model.progress == 0)
+		#expect(model.prints.map(\.values) == [[1, 0]])
+		#expect(model.upperPrints.count == 1)
+
+		model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, pose: turn, frameToken: 7))
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.captureStatus == .inconsistentFace && model.progress == 0)
+		#expect(model.prints.count == 1 && model.upperPrints.count == 1)
+
+		model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, pose: turn, frameToken: 8))
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.progress > 0 && model.prints.count == 2 && model.upperPrints.count == 2)
+		let ranOnMainThread = inferenceOnMain.load(ordering: .relaxed)
+		#expect(!ranOnMainThread)
+	}
+
+	@Test @MainActor func enrollmentResetDiscardsInFlightEmbeddingAndCoalescesNewFrames() async throws {
+		let (buffer, landmarks) = try Self.makeBaseFixture()
+		let inferenceStarted = Atomic(false)
+		let releaseInference = DispatchSemaphore(value: 0)
+		let embedder = AsyncEnrollmentFixtureEmbedder { sample in
+			if sample.frameToken == 6 {
+				inferenceStarted.store(true, ordering: .releasing)
+				_ = releaseInference.wait(timeout: .now() + .seconds(5))
+				return [0, 1]
+			}
+			return [1, 0]
+		}
+		let model = EnrollmentModel(embedder: embedder)
+
+		for frameToken in UInt64(1)...6 {
+			model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: frameToken))
+		}
+		await waitUntil { inferenceStarted.load(ordering: .acquiring) }
+		model.reset()
+		for frameToken in UInt64(7)...12 {
+			model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: frameToken))
+		}
+		#expect(model.phase == .positioning && model.prints.isEmpty && model.upperPrints.isEmpty)
+
+		releaseInference.signal()
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.phase == .positioning && model.prints.isEmpty && model.upperPrints.isEmpty)
+
+		model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: 13))
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.phase == .capturing(pass: 1) && model.prints.map(\.values) == [[1, 0]])
+		#expect(model.upperPrints.count == 1)
+	}
+
+	@Test @MainActor func enrollmentAnotherFaceDiscardsPendingTurn() async throws {
+		let (buffer, landmarks) = try Self.makeBaseFixture()
+		let inferenceStarted = Atomic(false)
+		let releaseInference = DispatchSemaphore(value: 0)
+		let embedder = AsyncEnrollmentFixtureEmbedder { sample in
+			if sample.frameToken == 7 {
+				inferenceStarted.store(true, ordering: .releasing)
+				_ = releaseInference.wait(timeout: .now() + .seconds(5))
+			}
+			return [1, 0]
+		}
+		let model = EnrollmentModel(embedder: embedder)
+		let turn = FacePose(yaw: 0.3, pitch: 0, roll: 0)
+
+		for _ in 0..<6 { model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks)) }
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.prints.count == 1)
+		model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, pose: turn, frameToken: 7))
+		await waitUntil { inferenceStarted.load(ordering: .acquiring) }
+		model.consumeAsync(nil, multipleFaces: true)
+
+		releaseInference.signal()
+		await model.flushPendingEmbeddingForTesting()
+		#expect(model.captureStatus == .multipleFaces && model.phase == .capturing(pass: 1))
+		#expect(!model.isEngaged && model.progress == 0)
+		#expect(model.prints.count == 1 && model.upperPrints.count == 1)
 	}
 
 	@Test @MainActor func twoPassCaptureValidationAndReset() throws {

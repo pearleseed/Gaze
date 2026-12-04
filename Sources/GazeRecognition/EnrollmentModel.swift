@@ -156,13 +156,38 @@ package final class EnrollmentModel {
 	private let embedder: any FaceEmbedder
 	private var pass = 1
 	private var framesWithFace = 0
+	@ObservationIgnored private var embeddingTask: Task<Void, Never>?
+	@ObservationIgnored private var embeddingGeneration: UInt64 = 0
+
+	private enum Capture: Sendable {
+		case frontal
+		case direction([Int])
+	}
 
 	package init(embedder: any FaceEmbedder) {
 		self.embedder = embedder
 	}
 
+	isolated deinit {
+		embeddingTask?.cancel()
+	}
+
 	/// Feed every camera frame here. Nil means no single usable face was found.
 	package func consume(_ sample: FaceSample?, multipleFaces: Bool = false) {
+		consume(sample, multipleFaces: multipleFaces) { sample, capture in
+			guard embeddingTask == nil else { return }
+			applyCapture(capture, yaw: sample.pose.yaw, full: embedder.embed(sample), upper: embedder.embedUpperFace(sample))
+		}
+	}
+
+	/// Updates live guidance immediately and infers one eligible frame at a time.
+	package func consumeAsync(_ sample: FaceSample?, multipleFaces: Bool = false) {
+		consume(sample, multipleFaces: multipleFaces, requestPrint: startEmbedding)
+	}
+
+	private func consume(
+		_ sample: FaceSample?, multipleFaces: Bool, requestPrint: (FaceSample, Capture) -> Void
+	) {
 		switch phase {
 		case .complete, .failed: return
 		default: break
@@ -174,6 +199,7 @@ package final class EnrollmentModel {
 			now().timeIntervalSince(lastCoverageAdvance) >= Self.stallCompletionAfter,
 			pass == 2, progress >= Self.stallCompletionCoverage, hasAngleDiversity,
 			prints.count >= Self.minimumPrints {
+			cancelPendingEmbedding()
 			phase = .complete
 			// A finished scan reads as a full ring, even when the stall rule filled the last gap.
 			covered = Array(repeating: true, count: Self.segmentCount)
@@ -183,6 +209,7 @@ package final class EnrollmentModel {
 		// A second face pauses capture without enrolling either one and without
 		// discarding progress, like a dropped frame with its own message.
 		if multipleFaces {
+			cancelPendingEmbedding()
 			captureStatus = .multipleFaces
 			framesWithFace = 0
 			isEngaged = false
@@ -204,6 +231,7 @@ package final class EnrollmentModel {
 			}
 		}()
 		guard let sample, rejection == nil else {
+			cancelPendingEmbedding()
 			captureStatus = rejection ?? .noFace
 			framesWithFace = 0
 			isEngaged = false
@@ -222,6 +250,7 @@ package final class EnrollmentModel {
 			let yaw = sample.pose.yaw.isFinite ? sample.pose.yaw : 0
 			let pitch = sample.pose.pitch.isFinite ? sample.pose.pitch : 0
 			guard hypot(yaw, pitch) < Self.centredTolerance else {
+				cancelPendingEmbedding()
 				framesWithFace = max(0, framesWithFace - 3)
 				return
 			}
@@ -235,19 +264,19 @@ package final class EnrollmentModel {
 			// This lands the most-used direction in the set on the first pass. Only pass 1, so
 			// it isn't duplicated.
 			if pass == 1 {
-				guard let frontal = validatedPrint(sample) else { return }
-				prints.append(frontal)
-				captureUpperPrint(sample)
-				hasFrontalPrint = true
+				requestPrint(sample, .frontal)
+				guard phase == .capturing(pass: pass) else { return }
+			} else {
+				lastCoverageAdvance = now()
+				phase = .capturing(pass: pass)
 			}
-			lastCoverageAdvance = now()
-			phase = .capturing(pass: pass)
 		}
 
 		// An unavailable pose axis is NaN, and `min(1, NaN)` in `offCentre` reads as fully
 		// turned, so without this a frame with no angle counted as a turn and then crashed
 		// converting its NaN ring angle to a segment. No angle, no ring progress.
 		guard sample.pose.yaw.isFinite, sample.pose.pitch.isFinite, sample.pose.roll.isFinite else {
+			cancelPendingEmbedding()
 			isEngaged = false
 			return
 		}
@@ -257,12 +286,69 @@ package final class EnrollmentModel {
 		// while yaw-led ones fill. Halve the bar there; a moderate tilt counts.
 		isEngaged = sample.pose.offCentre >= Self.engagementThreshold(for: currentAngle)
 
-		guard isEngaged else { return }
+		guard isEngaged else {
+			cancelPendingEmbedding()
+			return
+		}
 		captureStatus = .turning
-		capture(sample)
+		capture(sample, requestPrint: requestPrint)
 	}
 
-	private func capture(_ sample: FaceSample) {
+	private func startEmbedding(_ sample: FaceSample, capture: Capture) {
+		guard embeddingTask == nil else { return }
+		let generation = embeddingGeneration
+		let expectedPhase = phase
+		embeddingTask = Task.detached(priority: .userInitiated) { [weak self, embedder] in
+			let result: (full: Faceprint?, upper: Faceprint?) = Task.isCancelled
+				? (nil, nil)
+				: embedder.embedBoth(sample)
+			await self?.finishEmbedding(result, capture: capture, yaw: sample.pose.yaw, phase: expectedPhase, generation: generation)
+		}
+	}
+
+	private func finishEmbedding(
+		_ result: (full: Faceprint?, upper: Faceprint?), capture: Capture, yaw: Double,
+		phase expectedPhase: Phase, generation: UInt64
+	) {
+		embeddingTask = nil
+		guard !Task.isCancelled, generation == embeddingGeneration, phase == expectedPhase else { return }
+		switch capture {
+		case .frontal: guard framesWithFace > 5 else { return }
+		case .direction: guard isEngaged else { return }
+		}
+		applyCapture(capture, yaw: yaw, full: result.full, upper: result.upper)
+	}
+
+	package func cancelPendingEmbedding() {
+		guard let embeddingTask, !embeddingTask.isCancelled else { return }
+		embeddingGeneration &+= 1
+		// A synchronous predictor can finish after cancellation. Its task keeps the
+		// slot until it returns so the next eligible frame cannot overlap inference.
+		embeddingTask.cancel()
+	}
+
+	package func flushPendingEmbeddingForTesting() async {
+		await embeddingTask?.value
+	}
+
+	private func applyCapture(_ capture: Capture, yaw: Double, full: Faceprint?, upper: @autoclosure () -> Faceprint?) {
+		guard let print = validatedPrint(full) else { return }
+		prints.append(print)
+		// Best effort: the embedder may only be able to describe the full face.
+		if let upper = upper() { upperPrints.append(upper) }
+		switch capture {
+		case .frontal:
+			hasFrontalPrint = true
+			lastCoverageAdvance = now()
+			phase = .capturing(pass: pass)
+		case .direction(let neighbours):
+			if yaw >= Self.clearTurnYaw { hasLeftPrint = true }
+			if yaw <= -Self.clearTurnYaw { hasRightPrint = true }
+			updateCoverage(neighbours)
+		}
+	}
+
+	private func capture(_ sample: FaceSample, requestPrint: (FaceSample, Capture) -> Void) {
 		let index = segmentIndex(for: currentAngle)
 
 		// Widen slightly either side. Head movement is continuous but frames are not, so
@@ -270,18 +356,17 @@ package final class EnrollmentModel {
 		let neighbours = [index, (index + 1) % Self.segmentCount,
 			(index + Self.segmentCount - 1) % Self.segmentCount]
 
-		let isNewDirection = neighbours.contains { !covered[$0] }
-
 		// One print per newly covered direction, rather than per frame, or the enrolment
 		// set fills with near-identical frontal prints and matching gets slower for
 		// nothing.
-		if isNewDirection {
-			guard let faceprint = validatedPrint(sample) else { return }
-			prints.append(faceprint)
-			captureUpperPrint(sample)
-			if sample.pose.yaw >= Self.clearTurnYaw { hasLeftPrint = true }
-			if sample.pose.yaw <= -Self.clearTurnYaw { hasRightPrint = true }
+		if neighbours.contains(where: { !covered[$0] }) {
+			requestPrint(sample, .direction(neighbours))
+		} else {
+			updateCoverage(neighbours)
 		}
+	}
+
+	private func updateCoverage(_ neighbours: [Int]) {
 		let filledBefore = covered.filter { $0 }.count
 		for index in neighbours { covered[index] = true }
 		if covered.filter({ $0 }).count > filledBefore { lastCoverageAdvance = now() }
@@ -315,8 +400,8 @@ package final class EnrollmentModel {
 	/// The ring is full but a clear turn to one side is still missing.
 	private var needsWiderTurn: Bool { pass == 2 && progress >= 1 && !hasAngleDiversity }
 
-	private func validatedPrint(_ sample: FaceSample) -> Faceprint? {
-		guard let candidate = embedder.embed(sample), candidate.source == embedder.identifier,
+	private func validatedPrint(_ candidate: Faceprint?) -> Faceprint? {
+		guard let candidate, candidate.source == embedder.identifier,
 			(1...4096).contains(candidate.values.count),
 			prints.first.map({ $0.values.count == candidate.values.count }) ?? true,
 			Faceprint.normalized(candidate.values, source: candidate.source) != nil else {
@@ -333,15 +418,6 @@ package final class EnrollmentModel {
 			}
 		}
 		return candidate
-	}
-
-	/// The upper-face twin of a captured print, where the embedder can produce one.
-	/// Best-effort by design: a scan that never lands one simply enrols a face
-	/// without mask support, which the Settings gate says plainly.
-	private func captureUpperPrint(_ sample: FaceSample) {
-		if let upper = embedder.embedUpperFace(sample) {
-			upperPrints.append(upper)
-		}
 	}
 
 	/// Frontal print plus a clear turn each way. Positive yaw faces screen left in
@@ -382,6 +458,7 @@ package final class EnrollmentModel {
 	}
 
 	package func reset() {
+		cancelPendingEmbedding()
 		phase = .positioning
 		covered = [Bool](repeating: false, count: Self.segmentCount)
 		prints = []
