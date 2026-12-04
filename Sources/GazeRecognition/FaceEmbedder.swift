@@ -169,11 +169,10 @@ package struct LandmarkEmbedder: FaceEmbedder {
 	}
 
 	package func embed(_ sample: FaceSample) -> Faceprint? {
-		let lm = sample.landmarks
-
 		// Anchor on the pupils. Everything is expressed relative to them, which cancels
 		// out distance from the camera, head tilt and where the face sits in frame.
 		guard
+			let lm = sample.landmarks,
 			let leftPupil = lm.leftPupil?.normalizedPoints.first,
 			let rightPupil = lm.rightPupil?.normalizedPoints.first
 		else { return nil }

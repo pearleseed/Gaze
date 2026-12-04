@@ -220,15 +220,16 @@ package final class EnrollmentModel {
 
 		let rejection: CaptureStatus? = {
 			guard let sample else { return .noFace }
-			guard sample.pose.yaw.isFinite, sample.pose.pitch.isFinite,
+			let qualityRejection = FrameQuality.rejection(sample)
+			if qualityRejection == .tooSmall { return .tooSmall }
+			guard qualityRejection != .invalidMeasurements,
+				sample.pose.yaw.isFinite, sample.pose.pitch.isFinite,
 				sample.pose.yawSource != .unavailable, sample.pose.pitchSource != .unavailable
 			else { return .invalidMeasurements }
-			switch FrameQuality.rejection(sample) {
-			case .invalidMeasurements: return .invalidMeasurements
-			case .tooSmall: return .tooSmall
-			case .tooBlurred: return .lowQuality
-			case nil: return sample.hasQualityMeasurement && sample.quality < Self.minimumQuality ? .lowQuality : nil
+			if qualityRejection == .tooBlurred || (sample.hasQualityMeasurement && sample.quality < Self.minimumQuality) {
+				return .lowQuality
 			}
+			return nil
 		}()
 		guard let sample, rejection == nil else {
 			cancelPendingEmbedding()

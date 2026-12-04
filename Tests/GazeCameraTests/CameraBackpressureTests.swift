@@ -13,7 +13,7 @@ private enum StubVisionError: Error {
 private final class CountingVisionRunner: FaceVisionRunning, @unchecked Sendable {
 	struct Counts: Sendable, Equatable {
 		var rectangles = 0
-		var landmarksAndQuality = 0
+		var batchedFaceBoxes: [[CGRect]] = []
 	}
 
 	private let counts = Mutex(Counts())
@@ -37,14 +37,14 @@ private final class CountingVisionRunner: FaceVisionRunning, @unchecked Sendable
 		return faces
 	}
 
-	func analyseFace(
-		_ face: VNFaceObservation,
+	func analyseFaces(
+		_ faces: [VNFaceObservation],
 		using landmarksRequest: VNDetectFaceLandmarksRequest,
 		qualityRequest: VNDetectFaceCaptureQualityRequest,
 		buffer: CVPixelBuffer
-	) -> FaceSample? {
-		counts.withLock { $0.landmarksAndQuality += 1 }
-		return nil
+	) -> [FaceSample] {
+		counts.withLock { $0.batchedFaceBoxes.append(faces.map(\.boundingBox)) }
+		return []
 	}
 }
 
@@ -82,6 +82,101 @@ private func makeStubFaceSample() throws -> FaceSample {
 
 @Suite("Camera Backpressure & Presence-Only Pipeline")
 struct CameraBackpressureTests {
+	@Test(arguments: [0.1, Double.nan])
+	func facePoseResolvedDoesNotEvaluateEstimateWhenVisionSuppliesAllAxes(visionYaw: Double) {
+		var estimateCalls = 0
+		let pose = FacePose.resolved(
+			visionYaw: visionYaw, visionPitch: -0.05, visionRoll: 0.02,
+			estimate: {
+				estimateCalls += 1
+				return .zero
+			}()
+		)
+
+		#expect(estimateCalls == 0)
+		#expect(pose.yawSource == .vision && pose.pitchSource == .vision && pose.rollSource == .vision)
+		#expect(visionYaw.isNaN ? pose.yaw.isNaN : pose.yaw == visionYaw)
+	}
+
+	@Test func facePoseResolvedEvaluatesEstimateOnceAndPreservesNonfiniteVisionAxis() {
+		var estimateCalls = 0
+		let pose = FacePose.resolved(
+			visionYaw: .nan, visionPitch: nil, visionRoll: nil,
+			estimate: {
+				estimateCalls += 1
+				return FacePose(yaw: 0.2, pitch: 0.3, roll: .nan,
+					yawSource: .landmarkEstimate, pitchSource: .landmarkEstimate, rollSource: .unavailable)
+			}()
+		)
+
+		#expect(estimateCalls == 1)
+		#expect(pose.yaw.isNaN && pose.yawSource == .vision)
+		#expect(pose.pitch == 0.3 && pose.pitchSource == .landmarkEstimate)
+		#expect(pose.roll.isNaN && pose.rollSource == .unavailable)
+	}
+
+	@Test func sampleProxySkipsLandmarksAndQualityForOneTinyFaceAndEmitsDistanceDiagnostic() throws {
+		let tinyBox = CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05)
+		let runner = CountingVisionRunner(faces: [VNFaceObservation(boundingBox: tinyBox)])
+		let emitted = Mutex<SampleProxy.Output?>(nil)
+		let proxy = SampleProxy(analysisMode: .full, makeVisionRunner: { _ in runner },
+			onOutput: { output in emitted.withLock { $0 = output } })
+
+		let capturedAt = ContinuousClock.now
+		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: capturedAt)
+
+		#expect(runner.recordedCounts == .init(rectangles: 1))
+		guard case .full(let sample, let absence, let outputCapturedAt)? = emitted.withLock({ $0 }) else {
+			Issue.record("Expected a full result carrying the tiny face")
+			return
+		}
+		#expect(absence == nil)
+		#expect(outputCapturedAt == capturedAt)
+		let face = try #require(sample)
+		#expect(face.boundingBox == tinyBox)
+		#expect(face.landmarks == nil)
+		#expect(face.frameToken != 0)
+		#expect(!face.hasQualityMeasurement)
+		#expect(FrameQuality.rejection(face) == .tooSmall)
+	}
+
+	@Test func sampleProxyBatchesEligibleFacesIntoOneAnalysisInLargestFirstOrder() throws {
+		let smaller = CGRect(x: 0.55, y: 0.2, width: 0.3, height: 0.35)
+		let largest = CGRect(x: 0.1, y: 0.2, width: 0.35, height: 0.4)
+		let tiny = CGRect(x: 0.9, y: 0.2, width: 0.04, height: 0.06)
+		let runner = CountingVisionRunner(faces: [smaller, largest, tiny].map { VNFaceObservation(boundingBox: $0) })
+		let proxy = SampleProxy(analysisMode: .full, allowsBystanders: true,
+			makeVisionRunner: { _ in runner }, onOutput: { _ in })
+
+		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: .now)
+
+		#expect(runner.recordedCounts == .init(rectangles: 1, batchedFaceBoxes: [[largest, smaller]]))
+	}
+
+	@Test func sampleProxyPresenceOnlyEmitsNoPixelBufferForTinyFace() throws {
+		let face = VNFaceObservation(boundingBox: CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05))
+		let runner = CountingVisionRunner(faces: [face])
+		let emitted = Mutex<SampleProxy.Output?>(nil)
+		let proxy = SampleProxy(analysisMode: .presenceOnly, makeVisionRunner: { _ in runner },
+			onOutput: { output in emitted.withLock { $0 = output } })
+
+		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: .now)
+
+		guard case .presence(let verdict, _)? = emitted.withLock({ $0 }) else {
+			Issue.record("Expected a presence-only result for the tiny face")
+			return
+		}
+		#expect(verdict == .facePresent)
+		#expect(runner.recordedCounts == .init(rectangles: 1))
+	}
+
+	@Test func rectangleOnlySampleDoesNotBecomeUsableAtAnAcceptedDistance() throws {
+		let sample = FaceSample(landmarks: nil, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
+			pose: .zero, quality: 0, hasQualityMeasurement: false, pixelBuffer: try makeStubPixelBuffer())
+
+		#expect(FrameQuality.rejection(sample) == .invalidMeasurements)
+	}
+
 	@Test func mailboxRetainsOnlyLatestElementAndCountsDroppedFrames() throws {
 		let mailbox = LatestFrameMailbox<Int>()
 
@@ -262,10 +357,10 @@ struct CameraBackpressureTests {
 		let t4 = t3.advanced(by: .milliseconds(33))
 		strictPresenceProxy.process(buffer: buffer, capturedAt: t4)
 
-		#expect(runnerWithFaces.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 0))
-		#expect(runnerEmpty.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 0))
-		#expect(runnerError.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 0))
-		#expect(runnerStrictBystanders.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 0))
+		#expect(runnerWithFaces.recordedCounts == .init(rectangles: 1))
+		#expect(runnerEmpty.recordedCounts == .init(rectangles: 1))
+		#expect(runnerError.recordedCounts == .init(rectangles: 1))
+		#expect(runnerStrictBystanders.recordedCounts == .init(rectangles: 1))
 
 		let outputs = observed.withLock { $0 }
 		#expect(outputs.count == 4)
@@ -310,7 +405,7 @@ struct CameraBackpressureTests {
 		)
 		fullProxy.process(buffer: buffer, capturedAt: .now)
 
-		#expect(runner.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 1))
+		#expect(runner.recordedCounts == .init(rectangles: 1, batchedFaceBoxes: [[face.boundingBox]]))
 
 		let multiFaceRunner = CountingVisionRunner(faces: [face, face])
 		let strictMultiProxy = SampleProxy(
@@ -320,7 +415,7 @@ struct CameraBackpressureTests {
 			onOutput: { output in outputs.withLock { $0.append(output) } }
 		)
 		strictMultiProxy.process(buffer: buffer, capturedAt: .now)
-		#expect(multiFaceRunner.recordedCounts == .init(rectangles: 1, landmarksAndQuality: 0))
+		#expect(multiFaceRunner.recordedCounts == .init(rectangles: 1))
 		if case .full(let sample, let absence, _)? = outputs.withLock({ $0.last }) {
 			#expect(sample == nil)
 			#expect(absence == .multipleFaces(2))

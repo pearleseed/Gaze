@@ -51,6 +51,9 @@ package struct FacePose: Sendable, Equatable {
 	/// measurement" from "frontal" checks the axis source, not this.
 	package static let zero = FacePose(yaw: 0, pitch: 0, roll: 0)
 
+	static let unavailable = FacePose(yaw: .nan, pitch: .nan, roll: .nan,
+		yawSource: .unavailable, pitchSource: .unavailable, rollSource: .unavailable)
+
 	/// Clockwise from up, in the mirrored preview's coordinates.
 	package var ringAngle: Double { atan2(-yaw, -pitch) }
 	package var offCentre: Double { min(1, hypot(yaw, pitch) / 0.55) }
@@ -62,7 +65,14 @@ package struct FacePose: Sendable, Equatable {
 	///
 	/// A nonfinite Vision value stays `.vision`: it is a failed measurement from that
 	/// estimator, not a licence to substitute the other one.
-	package static func resolved(visionYaw: Double?, visionPitch: Double?, visionRoll: Double?, estimate: FacePose) -> FacePose {
+	package static func resolved(
+		visionYaw: Double?, visionPitch: Double?, visionRoll: Double?, estimate: @autoclosure () -> FacePose
+	) -> FacePose {
+		if let visionYaw, let visionPitch, let visionRoll {
+			return FacePose(yaw: visionYaw, pitch: visionPitch, roll: visionRoll)
+		}
+		let estimate = estimate()
+
 		func pick(_ vision: Double?, estimatedValue: Double, estimatedSource: AxisSource) -> (Double, AxisSource) {
 			if let vision { return (vision, .vision) }
 			if estimatedSource == .landmarkEstimate, estimatedValue.isFinite {

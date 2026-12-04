@@ -101,6 +101,23 @@ struct EnrollmentModelTests {
 		)
 	}
 
+	@Test @MainActor func enrollmentReportsTinyFaceWithUnavailablePoseWithoutCapturing() throws {
+		let (buffer, _) = try Self.makeBaseFixture()
+		let embedder = EnrollmentFixtureEmbedder()
+		let model = EnrollmentModel(embedder: embedder)
+		let missingPose = FacePose(yaw: .nan, pitch: .nan, roll: .nan,
+			yawSource: .unavailable, pitchSource: .unavailable, rollSource: .unavailable)
+		let tiny = FaceSample(landmarks: nil,
+			boundingBox: CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05),
+			pose: missingPose, quality: 0, hasQualityMeasurement: false, pixelBuffer: buffer)
+
+		model.consume(tiny)
+
+		#expect(model.captureStatus == .tooSmall)
+		#expect(model.phase == .positioning)
+		#expect(embedder.calls == 0)
+	}
+
 	@Test @MainActor func enrollmentConsumeAsyncOffloadsEmbeddingOffMainThreadAndPreservesFrontalAnchor() async throws {
 		let (buffer, landmarks) = try Self.makeBaseFixture()
 		let inferenceOnMain = Atomic(false)

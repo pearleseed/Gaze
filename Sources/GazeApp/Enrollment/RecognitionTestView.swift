@@ -339,7 +339,7 @@ struct RecognitionTestView: View {
 	}
 
 	private func updateBlink(_ sample: FaceSample) {
-		guard let o = eyeOpenness(sample.landmarks) else { return }
+		guard let landmarks = sample.landmarks, let o = eyeOpenness(landmarks) else { return }
 		eyeOpen = o
 		if o < 0.15 {
 			eyesShut = true

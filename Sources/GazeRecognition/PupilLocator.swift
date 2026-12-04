@@ -11,8 +11,9 @@ package enum PupilLocator {
 
 	/// Mean eye width in camera pixels, or nil when the eyes can't be measured.
 	package static func eyeWidthPixels(_ sample: FaceSample) -> Double? {
+		guard let landmarks = sample.landmarks else { return nil }
 		let width = Double(CVPixelBufferGetWidth(sample.pixelBuffer))
-		let widths = [sample.landmarks.leftEye, sample.landmarks.rightEye].compactMap { region -> Double? in
+		let widths = [landmarks.leftEye, landmarks.rightEye].compactMap { region -> Double? in
 			guard let xs = region?.normalizedPoints.map(\.x), let lo = xs.min(), let hi = xs.max() else { return nil }
 			return Double(hi - lo) * Double(sample.boundingBox.width) * width
 		}
@@ -21,9 +22,10 @@ package enum PupilLocator {
 
 	/// Both axes from MediaPipe Iris when it is loaded; otherwise only x, from the pixel search.
 	package static func gaze(_ sample: FaceSample) -> Gaze? {
+		guard let landmarks = sample.landmarks else { return nil }
 		if let iris = IrisLocator.gaze(sample) { return (iris.x, iris.y) }
 		return horizontalOffset(pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
-			landmarks: sample.landmarks).map { ($0, nil) }
+			landmarks: landmarks).map { ($0, nil) }
 	}
 
 	@concurrent
@@ -34,8 +36,9 @@ package enum PupilLocator {
 
 	/// MediaPipe Iris when its model is bundled, else the pixel search below.
 	package static func horizontalOffset(_ sample: FaceSample) -> Double? {
-		IrisLocator.horizontalOffset(sample) ?? horizontalOffset(pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
-			landmarks: sample.landmarks)
+		guard let landmarks = sample.landmarks else { return nil }
+		return IrisLocator.horizontalOffset(sample) ?? horizontalOffset(pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
+			landmarks: landmarks)
 	}
 
 	package static func horizontalOffset(pixelBuffer: CVPixelBuffer, faceBox: CGRect,

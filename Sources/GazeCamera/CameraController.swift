@@ -34,10 +34,11 @@ package enum FaceAbsence: Equatable, Sendable {
 	}
 }
 
-/// One usable look at a face: the geometry Vision found, plus the frame it came from.
+/// Face geometry and measurements from a single captured frame.
 /// `@unchecked Sendable` for immutable Vision `VNFaceLandmarks2D` and read-only `CVPixelBuffer` handles.
 package struct FaceSample: @unchecked Sendable {
-	package let landmarks: VNFaceLandmarks2D
+	/// Absent for rectangle-only distance diagnostics.
+	package let landmarks: VNFaceLandmarks2D?
 	package let boundingBox: CGRect
 	package let pose: FacePose
 	/// Vision's own view of whether this frame is good enough to identify from.
@@ -52,7 +53,7 @@ package struct FaceSample: @unchecked Sendable {
 	package var bystanders: [FaceSample]
 
 	package init(
-		landmarks: VNFaceLandmarks2D,
+		landmarks: VNFaceLandmarks2D?,
 		boundingBox: CGRect,
 		pose: FacePose,
 		quality: Float,
@@ -222,7 +223,7 @@ package final class CameraController {
 	package let analysisMode: CameraAnalysisMode
 	package private(set) var state: State = .idle
 	package private(set) var evidenceContinuity = CameraEvidenceContinuity()
-	/// The most recent frame containing exactly one usable face.
+	/// The primary face in the most recent accepted frame, including quality diagnostics.
 	package private(set) var sample: FaceSample?
 	/// True when a face was expected but the frame had none, or had several.
 	package private(set) var faceMissing = true
@@ -482,18 +483,21 @@ package final class CameraController {
 		case .full(let sample, let absence, _):
 			guard lease.accepts(generation, capturedAt: capturedAt, now: now) else {
 				evidenceContinuity.invalidate()
+				if self.sample != nil { self.sample = nil }
 				expiredFrames &+= 1
 				onFrameAnalyzed?(.detectionFailed, analyzedFrames, capturedAt)
 				return
 			}
 			let usable = absence == nil && sample.map { FrameQuality.isUsable($0) } == true
 			guard evidenceContinuity.record(usable: usable, capturedAt: capturedAt, droppedBefore: droppedBefore) else {
+				if self.sample != nil { self.sample = nil }
 				onFrameAnalyzed?(.detectionFailed, analyzedFrames, capturedAt)
 				return
 			}
 			self.sample = sample
-			self.absence = absence
-			self.faceMissing = absence != nil
+			if self.absence != absence { self.absence = absence }
+			let faceMissing = absence != nil
+			if self.faceMissing != faceMissing { self.faceMissing = faceMissing }
 			self.lastFrameCapturedAt = capturedAt
 			self.frameID &+= 1
 			onFrameAnalyzed?(absence, analyzedFrames, capturedAt)
@@ -501,12 +505,14 @@ package final class CameraController {
 		case .presence(let verdict, _):
 			guard lease.accepts(generation, capturedAt: capturedAt, now: now) else {
 				evidenceContinuity.invalidate()
+				if self.sample != nil { self.sample = nil }
 				expiredFrames &+= 1
 				onPresenceObserved?(PresenceObservation(verdict: .indeterminate, frameID: analyzedFrames, capturedAt: capturedAt))
 				onFrameAnalyzed?(.detectionFailed, analyzedFrames, capturedAt)
 				return
 			}
 			guard evidenceContinuity.record(usable: false, capturedAt: capturedAt, droppedBefore: droppedBefore) else {
+				if self.sample != nil { self.sample = nil }
 				onPresenceObserved?(PresenceObservation(verdict: .indeterminate, frameID: analyzedFrames, capturedAt: capturedAt))
 				onFrameAnalyzed?(.detectionFailed, analyzedFrames, capturedAt)
 				return
@@ -521,9 +527,10 @@ package final class CameraController {
 			case .noFace: .noFace
 			case .indeterminate: .detectionFailed
 			}
-			self.sample = nil
-			self.absence = mappedAbsence
-			self.faceMissing = verdict != .facePresent
+			if self.sample != nil { self.sample = nil }
+			if self.absence != mappedAbsence { self.absence = mappedAbsence }
+			let faceMissing = verdict != .facePresent
+			if self.faceMissing != faceMissing { self.faceMissing = faceMissing }
 			self.lastFrameCapturedAt = capturedAt
 			self.frameID &+= 1
 			onPresenceObserved?(PresenceObservation(verdict: verdict, frameID: analyzedFrames, capturedAt: capturedAt))
@@ -571,12 +578,12 @@ package final class CameraController {
 }
 
 /// `@unchecked Sendable`: wraps non-Sendable AVFoundation capture handles (`AVCaptureSession`,
-/// `AVCaptureVideoDataOutput`) and serialises all capture-session mutations on `sessionQueue`
+/// `AVCaptureVideoDataOutput`) and serialises all capture-session mutations on `sharedSessionQueue`
 /// (with `allowsBystanders`, `fastFrames`, and `analysisMode` configured once on `MainActor` before `start`).
 private final class CameraCaptureDriver: @unchecked Sendable {
 	let session = AVCaptureSession()
 	private let output = AVCaptureVideoDataOutput()
-	private let sessionQueue = DispatchQueue(label: "\(AppIdentity.bundleIdentifier).session", qos: .userInitiated)
+	private static let sharedSessionQueue = DispatchQueue(label: "com.pearleseed.gaze.camera.session", qos: .userInitiated)
 	private let frameQueue = DispatchQueue(label: "\(AppIdentity.bundleIdentifier).capture", qos: .userInitiated)
 	private var proxy: SampleProxy?
 	var analysisMode: CameraAnalysisMode = .full
@@ -587,7 +594,7 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 	func start(with device: AVCaptureDevice,
 		onOutput: @escaping @Sendable (SampleProxy.Output) -> Void) async throws -> Bool {
 		try await withCheckedThrowingContinuation { continuation in
-			sessionQueue.async { [self] in
+			Self.sharedSessionQueue.async { [self] in
 				do {
 					try configure(with: device, onOutput: onOutput)
 					session.startRunning()
@@ -598,7 +605,7 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 	}
 
 	func stop() {
-		sessionQueue.async { [self] in
+		Self.sharedSessionQueue.async { [self] in
 			output.setSampleBufferDelegate(nil, queue: nil)
 			if session.isRunning { session.stopRunning() }
 			proxy = nil
@@ -607,21 +614,23 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 
 	private func configure(with device: AVCaptureDevice,
 		onOutput: @escaping @Sendable (SampleProxy.Output) -> Void) throws {
+		try configureSession(with: device, onOutput: onOutput)
+		guard fastFrames else { return }
+
+		// Committing the preset selects the active format and resets frame durations.
+		do {
+			try device.lockForConfiguration()
+			defer { device.unlockForConfiguration() }
+			if device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate }) {
+				device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
+			}
+		} catch {}
+	}
+
+	private func configureSession(with device: AVCaptureDevice,
+		onOutput: @escaping @Sendable (SampleProxy.Output) -> Void) throws {
 		session.beginConfiguration()
 		defer { session.commitConfiguration() }
-
-		session.sessionPreset = fastFrames && session.canSetSessionPreset(.hd1280x720) ? .hd1280x720 : .high
-
-		if fastFrames {
-			// Cap the sensor at 30 fps so Vision sees lighter frames sooner.
-			do {
-				try device.lockForConfiguration()
-				defer { device.unlockForConfiguration() }
-				if device.activeFormat.videoSupportedFrameRateRanges.contains(where: { $0.minFrameRate <= 30 && 30 <= $0.maxFrameRate }) {
-					device.activeVideoMinFrameDuration = CMTime(value: 1, timescale: 30)
-				}
-			} catch {}
-		}
 
 		session.inputs.forEach(session.removeInput)
 		let input = try AVCaptureDeviceInput(device: device)
@@ -631,6 +640,8 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 				userInfo: [NSLocalizedDescriptionKey: "Could not read from the built-in camera."])
 		}
 		session.addInput(input)
+		let preferredPreset: AVCaptureSession.Preset = fastFrames ? .hd1280x720 : .hd1920x1080
+		session.sessionPreset = session.canSetSessionPreset(preferredPreset) ? preferredPreset : .high
 
 		let proxy = SampleProxy(analysisMode: analysisMode, allowsBystanders: allowsBystanders, onOutput: onOutput)
 		self.proxy = proxy
@@ -658,12 +669,12 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 /// deterministically without camera hardware.
 package protocol FaceVisionRunning {
 	func detectRectangles(using request: VNDetectFaceRectanglesRequest) throws -> [VNFaceObservation]
-	func analyseFace(
-		_ face: VNFaceObservation,
+	func analyseFaces(
+		_ observations: [VNFaceObservation],
 		using landmarksRequest: VNDetectFaceLandmarksRequest,
 		qualityRequest: VNDetectFaceCaptureQualityRequest,
 		buffer: CVPixelBuffer
-	) -> FaceSample?
+	) -> [FaceSample]
 }
 
 private struct VisionFrameRunner: FaceVisionRunning {
@@ -678,32 +689,31 @@ private struct VisionFrameRunner: FaceVisionRunning {
 		return request.results ?? []
 	}
 
-	/// Landmarks, capture quality and pose for one detected face.
-	func analyseFace(
-		_ face: VNFaceObservation,
+	/// Landmarks, capture quality and pose in the order of the input faces.
+	func analyseFaces(
+		_ observations: [VNFaceObservation],
 		using landmarksRequest: VNDetectFaceLandmarksRequest,
 		qualityRequest: VNDetectFaceCaptureQualityRequest,
 		buffer: CVPixelBuffer
-	) -> FaceSample? {
-		landmarksRequest.inputFaceObservations = [face]
-		qualityRequest.inputFaceObservations = [face]
-		do { try handler.perform([landmarksRequest, qualityRequest]) } catch { return nil }
-		guard let landmarks = landmarksRequest.results?.first?.landmarks else { return nil }
-		// A reported zero means unusable; a missing measurement is a separate state.
-		let quality = qualityRequest.results?.first?.faceCaptureQuality
-
-		// Vision's own estimate when it gives one, geometry when it doesn't, per-axis
-		// provenance always. Some revisions populate yaw but leave pitch nil, so the
-		// axes decide separately, and a missing landmark estimate lands as
-		// NaN/unavailable — never as a frontal zero the challenge could mistake for
-		// a held-still head.
-		let pose = FacePose.resolved(
-			visionYaw: face.yaw?.doubleValue,
-			visionPitch: face.pitch?.doubleValue,
-			visionRoll: face.roll?.doubleValue,
-			estimate: FacePose.estimate(from: landmarks))
-		return FaceSample(landmarks: landmarks, boundingBox: face.boundingBox, pose: pose,
-			quality: quality ?? 0, hasQualityMeasurement: quality != nil, pixelBuffer: buffer)
+	) -> [FaceSample] {
+		landmarksRequest.inputFaceObservations = observations
+		qualityRequest.inputFaceObservations = observations
+		do { try handler.perform([landmarksRequest, qualityRequest]) } catch { return [] }
+		let landmarkResults = landmarksRequest.results ?? []
+		let qualityResults = qualityRequest.results ?? []
+		return observations.compactMap { face in
+			// Vision preserves each observation's UUID, but can reorder the results.
+			guard let landmarks = landmarkResults.first(where: { $0.uuid == face.uuid })?.landmarks else { return nil }
+			// A reported zero means unusable; a missing measurement is a separate state.
+			let quality = qualityResults.first(where: { $0.uuid == face.uuid })?.faceCaptureQuality
+			let pose = FacePose.resolved(
+				visionYaw: face.yaw?.doubleValue,
+				visionPitch: face.pitch?.doubleValue,
+				visionRoll: face.roll?.doubleValue,
+				estimate: FacePose.estimate(from: landmarks))
+			return FaceSample(landmarks: landmarks, boundingBox: face.boundingBox, pose: pose,
+				quality: quality ?? 0, hasQualityMeasurement: quality != nil, pixelBuffer: buffer)
+		}
 	}
 }
 
@@ -776,7 +786,8 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 		// Faces below FrameQuality.minFaceHeight can never be used downstream
 		// (LockWatcher filters every candidate through FrameQuality.rejection before
 		// matching), so drop them before the landmark pass instead of analysing them.
-		return Array(faces.filter { $0.boundingBox.height >= FrameQuality.minFaceHeight }
+		let minFaceHeight = FrameQuality.minFaceHeight
+		return Array(faces.filter { $0.boundingBox.height >= minFaceHeight }
 			.sorted { $0.boundingBox.area > $1.boundingBox.area }.prefix(maximumCandidates))
 	}
 
@@ -827,6 +838,16 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 			return
 		}
 
+		if detected.count == 1, let face = detected.first, face.boundingBox.height < FrameQuality.minFaceHeight {
+			let pose = FacePose.resolved(
+				visionYaw: face.yaw?.doubleValue, visionPitch: face.pitch?.doubleValue,
+				visionRoll: face.roll?.doubleValue, estimate: .unavailable)
+			let sample = FaceSample(landmarks: nil, boundingBox: face.boundingBox, pose: pose,
+				quality: 0, hasQualityMeasurement: false, pixelBuffer: buffer, frameToken: Self.allocateFrameToken())
+			onOutput(.full(sample: sample, absence: nil, capturedAt: capturedAt))
+			return
+		}
+
 		// Exactly one face during enrolment, or we decline to guess which one is the
 		// user. Two faces in frame is also the shoulder-surfing case, so refusing is
 		// the safe default there. The lock screen and Test Recognition (allowsBystanders)
@@ -842,12 +863,9 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 			onOutput(.full(sample: nil, absence: detected.isEmpty ? .noFace : .multipleFaces(detected.count), capturedAt: capturedAt))
 			return
 		}
-		let samples = candidates.compactMap { candidate -> FaceSample? in
-			guard var sample = runner.analyseFace(candidate, using: landmarksRequest, qualityRequest: qualityRequest, buffer: buffer) else {
-				return nil
-			}
-			sample.frameToken = Self.allocateFrameToken()
-			return sample
+		var samples = runner.analyseFaces(candidates, using: landmarksRequest, qualityRequest: qualityRequest, buffer: buffer)
+		for index in samples.indices {
+			samples[index].frameToken = Self.allocateFrameToken()
 		}
 		guard var primary = samples.first else {
 			onOutput(.full(sample: nil, absence: .analysisFailed, capturedAt: capturedAt))

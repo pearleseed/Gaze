@@ -63,8 +63,9 @@ package enum FaceAligner {
 	package static func alignedCrop(_ sample: FaceSample, side: Int) -> CVPixelBuffer? {
 		guard
 			(16...1024).contains(side),
-			let leftEye = sample.landmarks.leftPupil?.normalizedPoints.first,
-			let rightEye = sample.landmarks.rightPupil?.normalizedPoints.first,
+			let landmarks = sample.landmarks,
+			let leftEye = landmarks.leftPupil?.normalizedPoints.first,
+			let rightEye = landmarks.rightPupil?.normalizedPoints.first,
 			[leftEye.x, leftEye.y, rightEye.x, rightEye.y].allSatisfy({ $0.isFinite && (0...1).contains($0) })
 		else { return nil }
 

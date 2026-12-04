@@ -106,13 +106,14 @@ package enum IrisLocator {
 	}
 
 	package static func gaze(_ sample: FaceSample) -> Gaze? {
+		guard let landmarks = sample.landmarks else { return nil }
 		let token = sample.frameToken
 		let (generation, hit) = state.withLock { ($0.generation, $0.cachedGaze(for: token)) }
 		if let hit { return hit }
 		return scratch.withLock { scratch in
 			// A concurrent caller may have measured this frame while we waited for the scratch buffer.
 			if let hit = state.withLock({ $0.cachedGaze(for: token) }) { return hit }
-			let result = measure(sample, scratch: &scratch)
+			let result = measure(sample, landmarks: landmarks, scratch: &scratch)
 			if token != 0 {
 				state.withLock { state in
 					guard state.generation == generation else { return }
@@ -130,7 +131,7 @@ package enum IrisLocator {
 		return gaze(sample)
 	}
 
-	private static func measure(_ sample: FaceSample, scratch: inout Scratch) -> Gaze? {
+	private static func measure(_ sample: FaceSample, landmarks: VNFaceLandmarks2D, scratch: inout Scratch) -> Gaze? {
 		// The load can take seconds. Until it completes, callers use the pixel fallback.
 		guard slot.ifLoaded({ _ in true }) == true else {
 			warmUp()
@@ -141,7 +142,7 @@ package enum IrisLocator {
 		guard size.width > 0, size.height > 0 else { return nil }
 		let image = CIImage(cvPixelBuffer: buffer)
 		// MediaPipe runs one eye as-is and the other mirrored, the way the model was trained.
-		let eyes = [(sample.landmarks.leftEye?.normalizedPoints, false), (sample.landmarks.rightEye?.normalizedPoints, true)]
+		let eyes = [(landmarks.leftEye?.normalizedPoints, false), (landmarks.rightEye?.normalizedPoints, true)]
 		let offsets = eyes.compactMap { outline, mirrored -> Gaze? in
 			guard let outline, outline.count >= 3 else { return nil }
 			// Vision image coordinates: origin bottom-left, like Core Image's.
