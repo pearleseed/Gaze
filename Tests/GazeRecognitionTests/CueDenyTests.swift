@@ -8,8 +8,9 @@ import Testing
 struct CueDenyTests {
 	private func denyBuffer(width: Int, height: Int, grey: CGFloat) throws -> CVPixelBuffer {
 		var buffer: CVPixelBuffer?
+		let attributes = [kCVPixelBufferBytesPerRowAlignmentKey: 64] as CFDictionary
 		let status = CVPixelBufferCreate(
-			kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, nil, &buffer
+			kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA, attributes, &buffer
 		)
 		#expect(status == kCVReturnSuccess)
 		let locked = try #require(buffer)
@@ -32,6 +33,10 @@ struct CueDenyTests {
 	}
 
 	private func denyPaintRect(_ buffer: CVPixelBuffer, _ rect: CGRect, grey: CGFloat) throws {
+		try denyPaintRect(buffer, rect, color: CGColor(red: grey, green: grey, blue: grey, alpha: 1))
+	}
+
+	private func denyPaintRect(_ buffer: CVPixelBuffer, _ rect: CGRect, color: CGColor) throws {
 		CVPixelBufferLockBaseAddress(buffer, [])
 		defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
 		let context = try #require(
@@ -45,8 +50,68 @@ struct CueDenyTests {
 				bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
 			)
 		)
-		context.setFillColor(red: grey, green: grey, blue: grey, alpha: 1)
+		context.setFillColor(color)
 		context.fill(rect)
+	}
+
+	@Test func glareCueZeroCopyBGRAMatchesFallback() throws {
+		let crop = try denyBuffer(width: 221, height: 224, grey: 120.0 / 255)
+		#expect(CVPixelBufferGetBytesPerRow(crop) > 221 * 4)
+		let face = CGRect(x: 28, y: 30, width: 140, height: 100)
+		// CGContext draws from the lower left. Put the patch in the first grid cell
+		// counted from the top, far from the vertically reflected face region.
+		// The patch clears the glare luma threshold only with the correct channel order.
+		let patchColor = try #require(CGColor(
+			colorSpace: CGColorSpaceCreateDeviceRGB(), components: [241.0 / 255, 234.0 / 255, 231.0 / 255, 1]))
+		try denyPaintRect(crop, CGRect(x: 28, y: 182, width: 16, height: 12), color: patchColor)
+
+		let reference = GlareCue.measureViaCGContextFallbackForTesting(crop: crop, faceRect: face)
+		let reading = GlareCue.measure(crop: crop, faceRect: face)
+		#expect(reference.level > 0)
+		#expect(reference.confidence == 1)
+		#expect(abs(reading.level - reference.level) < 1e-5)
+		#expect(abs(reading.confidence - reference.confidence) < 1e-5)
+	}
+
+	@Test func glareCuePreservesColorConversionForTaggedBGRA() throws {
+		let crop = try denyBuffer(width: 221, height: 224, grey: 0.2)
+		let colorSpace = try #require(CGColorSpace(name: CGColorSpace.linearSRGB))
+		CVBufferSetAttachment(crop, kCVImageBufferCGColorSpaceKey, colorSpace, .shouldPropagate)
+		let face = CGRect(x: 28, y: 30, width: 140, height: 100)
+
+		let reference = GlareCue.measureViaCGContextFallbackForTesting(crop: crop, faceRect: face)
+		let reading = GlareCue.measure(crop: crop, faceRect: face)
+		#expect(reference.confidence == 1)
+		#expect(reading.level == reference.level)
+		#expect(reading.confidence == reference.confidence)
+	}
+
+	@Test func glareCueAbstainsAtWidthBoundaryAndKeepsTheLatchedReading() throws {
+		let crop = try denyBuffer(width: 221, height: 224, grey: 0.5)
+		let small = GlareCue.measure(crop: crop, faceRect: CGRect(x: 80, y: 80, width: 50, height: 50))
+		#expect(small.level == 0 && small.confidence == 0)
+
+		// A single analyzed row lets one of the eight horizontal cells hold
+		// enough of the face pixels to cross the level threshold.
+		let face = CGRect(x: 28, y: 30, width: 112, height: 1)
+		try denyPaintRect(crop, CGRect(x: 28, y: 193, width: 14, height: 1), grey: 1)
+		var cue = GlareCue()
+		for _ in 1..<GlareCue.fireFrames {
+			let fired = cue.record(frame: crop, faceRect: face)
+			#expect(!fired)
+		}
+		let fired = cue.record(frame: crop, faceRect: face)
+		#expect(fired)
+		let fireLevel = cue.level
+		let fireConfidence = cue.confidence
+		#expect(fireLevel >= GlareCue.fireLevel)
+		#expect(fireConfidence >= GlareCue.minimumConfidence)
+
+		let latched = cue.record(frame: crop, faceRect: .zero)
+		#expect(latched)
+		#expect(cue.level == fireLevel)
+		#expect(cue.confidence == fireConfidence)
+		#expect(cue.framesCounted == GlareCue.fireFrames)
 	}
 
 	@Test func deviceBezelFiresOnlyOnEnclosingScreenRectangle() throws {
