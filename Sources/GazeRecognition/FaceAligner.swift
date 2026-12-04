@@ -2,6 +2,7 @@ import CoreImage
 import CoreVideo
 import Foundation
 import GazeCamera
+import Synchronization
 import Vision
 
 /// Turns a detected face into the square, eye-aligned crop that embedding models expect.
@@ -17,9 +18,45 @@ package enum FaceAligner {
 	private static let referenceLeftEye = CGPoint(x: 38.29, y: 112 - 51.69)
 	private static let referenceRightEye = CGPoint(x: 73.53, y: 112 - 51.69)
 
-	private static let context = CIContext(options: [.useSoftwareRenderer: false])
+	package static let sharedCIContext = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+	private static let cropPools = Mutex<[Int: CVPixelBufferPool]>([:])
+
 	/// Face widths included in the crop used for spoof detection and dataset capture.
 	package static let contextCropMargin: CGFloat = 2.7
+
+	private static func checkoutCropBuffer(side: Int) -> CVPixelBuffer? {
+		cropPools.withLock { pools in
+			if pools[side] == nil {
+				let poolAttributes = [kCVPixelBufferPoolMinimumBufferCountKey: 2] as CFDictionary
+				let bufferAttributes = [
+					kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+					kCVPixelBufferWidthKey: side,
+					kCVPixelBufferHeightKey: side,
+					kCVPixelBufferIOSurfacePropertiesKey: [:],
+					kCVPixelBufferCGImageCompatibilityKey: true,
+					kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+				] as CFDictionary
+				var pool: CVPixelBufferPool?
+				guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttributes, bufferAttributes, &pool)
+					== kCVReturnSuccess, let pool else { return nil }
+				pools[side] = pool
+			}
+			guard let pool = pools[side] else { return nil }
+			var buffer: CVPixelBuffer?
+			guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+				== kCVReturnSuccess else { return nil }
+			return buffer
+		}
+	}
+
+	package static func flushPoolsForTesting() {
+		cropPools.withLock { pools in
+			for pool in pools.values {
+				CVPixelBufferPoolFlush(pool, .excessBuffers)
+			}
+			pools.removeAll()
+		}
+	}
 
 	/// A `side`×`side` BGRA buffer containing the aligned face, or nil if the pupils
 	/// weren't located.
@@ -72,19 +109,9 @@ package enum FaceAligner {
 
 		let warped = image.transformed(by: transform)
 			.cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
-		guard !warped.extent.isEmpty else { return nil }
+		guard !warped.extent.isEmpty, let buffer = checkoutCropBuffer(side: side) else { return nil }
 
-		var buffer: CVPixelBuffer?
-		let status = CVPixelBufferCreate(
-			kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
-			[
-				kCVPixelBufferCGImageCompatibilityKey: true,
-				kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-			] as CFDictionary,
-			&buffer)
-		guard status == kCVReturnSuccess, let buffer else { return nil }
-
-		context.render(warped, to: buffer)
+		sharedCIContext.render(warped, to: buffer)
 		return buffer
 	}
 
@@ -105,9 +132,16 @@ package enum FaceAligner {
 	/// No rotation either. A held phone is often slightly tilted, and that tilt is
 	/// evidence — straightening it throws the evidence away.
 	package static func contextCrop(_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin) -> CVPixelBuffer? {
-		guard (16...1024).contains(side), margin.isFinite, margin > 0 else { return nil }
+		contextCropWithFaceRect(sample, side: side, margin: margin)?.crop
+	}
+
+	/// Renders the context crop and returns the face box in the rendered crop's pixel coordinates.
+	package static func contextCropWithFaceRect(
+		_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin
+	) -> (crop: CVPixelBuffer, faceRect: CGRect)? {
+		guard (16...1024).contains(side), margin.isFinite, margin > 0,
+			let (crop, face) = contextWindow(sample, margin: margin) else { return nil }
 		let image = CIImage(cvPixelBuffer: sample.pixelBuffer)
-		guard let (crop, _) = contextWindow(sample, margin: margin) else { return nil }
 
 		let scale = CGFloat(side) / crop.width
 		let rendered = image
@@ -115,20 +149,10 @@ package enum FaceAligner {
 			.transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
 			.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
 			.cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
-		guard !rendered.extent.isEmpty else { return nil }
+		guard !rendered.extent.isEmpty, let buffer = checkoutCropBuffer(side: side) else { return nil }
 
-		var buffer: CVPixelBuffer?
-		let status = CVPixelBufferCreate(
-			kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
-			[
-				kCVPixelBufferCGImageCompatibilityKey: true,
-				kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-			] as CFDictionary,
-			&buffer)
-		guard status == kCVReturnSuccess, let buffer else { return nil }
-
-		context.render(rendered, to: buffer)
-		return buffer
+		sharedCIContext.render(rendered, to: buffer)
+		return (buffer, faceRectInCrop(face, crop: crop, scale: scale))
 	}
 
 	/// The square image window `contextCrop` renders, plus the face box inside it, in
@@ -137,8 +161,10 @@ package enum FaceAligner {
 	/// the two drift apart and the bezel overlap fraction would be measured against
 	/// the wrong box.
 	private static func contextWindow(_ sample: FaceSample, margin: CGFloat) -> (crop: CGRect, face: CGRect)? {
-		let image = CIImage(cvPixelBuffer: sample.pixelBuffer)
-		let extent = image.extent
+		let extent = CGRect(
+			x: 0, y: 0,
+			width: CVPixelBufferGetWidth(sample.pixelBuffer),
+			height: CVPixelBufferGetHeight(sample.pixelBuffer))
 		guard extent.width > 0, extent.height > 0 else { return nil }
 
 		let box = sample.boundingBox
@@ -176,7 +202,10 @@ package enum FaceAligner {
 	/// face is the face as the crop actually rendered it, including the edge slide.
 	package static func contextFaceRect(_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin) -> CGRect? {
 		guard let (crop, face) = contextWindow(sample, margin: margin) else { return nil }
-		let scale = CGFloat(side) / crop.width
+		return faceRectInCrop(face, crop: crop, scale: CGFloat(side) / crop.width)
+	}
+
+	private static func faceRectInCrop(_ face: CGRect, crop: CGRect, scale: CGFloat) -> CGRect {
 		return CGRect(
 			x: (face.minX - crop.minX) * scale,
 			y: (face.minY - crop.minY) * scale,

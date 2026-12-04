@@ -87,6 +87,33 @@ private func withStridedMultiArray<T>(
 @Suite("Recognition & Core ML Performance")
 struct RecognitionPerformanceTests {
 
+	@Test func faceAlignerReturnsIOSurfacePooledBuffersAndMatchingCombinedFaceRect() throws {
+		FaceAligner.flushPoolsForTesting()
+		let box = CGRect(x: 0.3, y: 0.25, width: 0.3, height: 0.4)
+		let frameBuffer = try makePixelBuffer(width: 640, height: 480)
+		let landmarks = try makeStubLandmarks(pixelBuffer: frameBuffer, boundingBox: box)
+		let sample = FaceSample(
+			landmarks: landmarks, boundingBox: box, pose: .zero,
+			quality: 0.85, hasQualityMeasurement: true, pixelBuffer: frameBuffer
+		)
+
+		let combined = try #require(FaceAligner.contextCropWithFaceRect(sample, side: 224))
+		let separateRect = try #require(FaceAligner.contextFaceRect(sample, side: 224))
+		#expect(CVPixelBufferGetWidth(combined.crop) == 224)
+		#expect(CVPixelBufferGetHeight(combined.crop) == 224)
+		#expect(CVPixelBufferGetPixelFormatType(combined.crop) == kCVPixelFormatType_32BGRA)
+		#expect(CVPixelBufferGetIOSurface(combined.crop) != nil)
+		#expect(combined.faceRect == separateRect)
+		// The 480×480 source window starts at (48, 0) after sliding into the frame.
+		#expect(abs(combined.faceRect.minX - 67.2) < 1e-4)
+		#expect(abs(combined.faceRect.minY - 56) < 1e-4)
+		#expect(abs(combined.faceRect.width - 89.6) < 1e-4)
+		#expect(abs(combined.faceRect.height - 89.6) < 1e-4)
+
+		let aligned = try #require(FaceAligner.alignedCrop(sample, side: 112))
+		#expect(CVPixelBufferGetIOSurface(aligned) != nil)
+	}
+
 	@Test func warmUpOnceCoalescesTenConcurrentCallersAndRewarmsAfterIdleUnload() async {
 		let loadCount = Mutex(0)
 		let warmCount = Mutex(0)

@@ -21,10 +21,9 @@ package enum IrisLocator {
 		return try? MLModel(contentsOf: url)
 	}
 
-	/// `@unchecked Sendable` for Core Image / Core Video C handles (`CIContext`, `CVPixelBuffer`);
+	/// `@unchecked Sendable` for the scratch `CVPixelBuffer`;
 	/// all reads and writes are strictly serialized by `state`.
 	private struct State: @unchecked Sendable {
-		let context = CIContext(options: [.cacheIntermediates: false])
 		var warming = false
 		/// The last frame's token and answer, so the same sample read twice runs the model once
 		/// without retaining its `CVPixelBuffer`.
@@ -158,7 +157,7 @@ package enum IrisLocator {
 			if mirrored {
 				image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -CGFloat(side), y: 0))
 			}
-			state.context.render(image, to: target)
+			FaceAligner.sharedCIContext.render(image, to: target)
 			guard let output = slot.ifLoaded({ model in
 				try? model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["eye": MLFeatureValue(pixelBuffer: target)]))
 			}) ?? nil,
