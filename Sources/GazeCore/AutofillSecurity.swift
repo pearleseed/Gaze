@@ -47,6 +47,7 @@ package final class AutofillSessionLease {
 	private var workspaceObservers: [NSObjectProtocol] = []
 	private var distributedObservers: [NSObjectProtocol] = []
 	private var invalidated = false
+	private var lastLiveCheck: ContinuousClock.Instant?
 	package var onInvalidation: (() -> Void)?
 
 	package init(current: @escaping () -> AutofillConsoleSession? = AutofillConsoleSession.current,
@@ -69,11 +70,25 @@ package final class AutofillSessionLease {
 		}
 	}
 
-	package var isValid: Bool {
-		guard !invalidated, original != nil, current() == original, !Task.isCancelled else {
+	package var isValid: Bool { validate(now: .now, whileScanning: false) }
+
+	/// For intermediate frame processing only. Authorization must use `isValid`.
+	package func isValidWhileScanning(now: ContinuousClock.Instant = .now) -> Bool {
+		validate(now: now, whileScanning: true)
+	}
+
+	private func validate(now: ContinuousClock.Instant, whileScanning: Bool) -> Bool {
+		guard !invalidated, let original, !Task.isCancelled else {
 			invalidate()
 			return false
 		}
+		if whileScanning, let lastLiveCheck, now >= lastLiveCheck,
+			lastLiveCheck.duration(to: now) < .milliseconds(150) { return true }
+		guard current() == original else {
+			invalidate()
+			return false
+		}
+		lastLiveCheck = now
 		return true
 	}
 

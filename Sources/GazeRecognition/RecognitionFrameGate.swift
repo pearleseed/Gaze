@@ -63,11 +63,14 @@ package struct RecognitionFrameGate: Sendable {
 	private var lastCapture: ContinuousClock.Instant?
 	private var lastAdvance: ContinuousClock.Instant
 	private var didStall = false
+	/// The waiter must also skip frames that this gate examined and rejected as stale.
+	package private(set) var lastExaminedFrameID: UInt64 = 0
 	package var hasReceivedFrame: Bool { lastCapture != nil }
 
 	package init(now: ContinuousClock.Instant = .now) { lastAdvance = now }
 
 	package mutating func observe(id: UInt64, capturedAt: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> Result {
+		lastExaminedFrameID = id
 		let timeout = hasReceivedFrame ? Self.runningFrameTimeout : Self.firstFrameTimeout
 		guard !didStall, now >= lastAdvance, lastAdvance.duration(to: now) <= timeout else {
 			didStall = true

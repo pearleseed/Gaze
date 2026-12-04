@@ -127,16 +127,50 @@ package final class AppLockRecognizer {
 			SpoofDetector.shared?.warmUp()
 		}
 		defer { warmUp.cancel() }
-		let started = ContinuousClock.now
+		let deadline = ContinuousClock.now.advanced(by: Self.lookingLimit)
+		let camera = CameraController(accessScope: .lockScreen, allowsBystanders: false)
+		var frames = RecognitionFrameGate()
+		var hasClaim = false
+		func stopCapture() {
+			guard hasClaim else { return }
+			hasClaim = false
+			ForegroundCameraClaim.shared.endAppLockScan()
+			camera.stop()
+			LockScreenLight.shared.hide()
+		}
+		defer { stopCapture() }
 		var failures = 0
-		while !Task.isCancelled, started.duration(to: .now) < Self.lookingLimit {
-			switch await scanOnce(bundleID: bundleID, shield: shield, pinnedCamera: pinnedCamera,
-				detector: detector, warmUp: warmUp) {
+		while !Task.isCancelled, ContinuousClock.now < deadline {
+			if !hasClaim {
+				SceneBrightness.reset()
+				let alreadyHeld = ForegroundCameraClaim.shared.appLockIsScanning
+				ForegroundCameraClaim.shared.beginAppLockScan()
+				hasClaim = true
+				if !alreadyHeld {
+					// Let the test window release the camera before starting.
+					try? await Task.sleep(for: .milliseconds(250))
+					guard !Task.isCancelled else { return }
+				}
+				await camera.start(pinnedDeviceID: pinnedCamera)
+				await warmUp.value
+				guard !Task.isCancelled else { return }
+				frames = RecognitionFrameGate()
+			}
+			let outcome: ScanOutcome
+			if camera.state == .running, camera.boundDeviceID == pinnedCamera {
+				outcome = await scanWindow(bundleID: bundleID, shield: shield, camera: camera, pinnedCamera: pinnedCamera,
+					detector: detector, frames: &frames, lookingDeadline: deadline)
+			} else {
+				Self.logger.error("App Lock camera failed to start; retrying")
+				outcome = .cameraProblem
+			}
+			switch outcome {
 			case .unlocked, .cancelled:
 				return
 			case .noMatch:
 				failures = 0
 			case .cameraProblem:
+				stopCapture()
 				failures += 1
 				if failures >= Self.cameraRetries {
 					onScanState?(.unavailable(reason: "Camera unavailable. Use your password."))
@@ -158,44 +192,25 @@ package final class AppLockRecognizer {
 
 	private enum ScanOutcome { case unlocked, cancelled, noMatch, cameraProblem }
 
-	/// One camera session: looks until a match, a camera problem, or the search window.
-	private func scanOnce(bundleID: String, shield: AppLockShield, pinnedCamera: String,
-		detector: AntiSpoofGate, warmUp: Task<Void, Never>) async -> ScanOutcome {
-		SceneBrightness.reset()
-		let camera = CameraController(accessScope: .lockScreen, allowsBystanders: false)
-		let alreadyHeld = ForegroundCameraClaim.shared.appLockIsScanning
-		ForegroundCameraClaim.shared.beginAppLockScan()
-		defer {
-			ForegroundCameraClaim.shared.endAppLockScan()
-			camera.stop()
-			LockScreenLight.shared.hide()
-		}
-		if !alreadyHeld {
-			// Let the test window release the camera before starting.
-			try? await Task.sleep(for: .milliseconds(250))
-			guard !Task.isCancelled else { return .cancelled }
-		}
-		await camera.start(pinnedDeviceID: pinnedCamera)
-		await warmUp.value
-		guard !Task.isCancelled else { return .cancelled }
-		guard camera.state == .running, camera.boundDeviceID == pinnedCamera else {
-			Self.logger.error("App Lock camera failed to start; retrying")
-			return .cameraProblem
-		}
+	/// A fresh face snapshot, hold, and spoof state for each search window on the same camera.
+	private func scanWindow(bundleID: String, shield: AppLockShield, camera: CameraController, pinnedCamera: String,
+		detector: AntiSpoofGate, frames: inout RecognitionFrameGate, lookingDeadline: ContinuousClock.Instant) async -> ScanOutcome {
 		onScanState?(.scanning)
 		let evaluator = UnlockFrameEvaluator(
 			embedder: store.embedder,
 			faces: store.faces.filter(\.isEnabled),
 			antiSpoof: detector)
-		var frames = RecognitionFrameGate()
 		var hold = RecognitionMatchHold()
 		var lastContinuity: UInt64?
 		var sawFace = false
-		let deadline = ContinuousClock.now.advanced(by: Self.searchTimeout)
+		let windowDeadline = ContinuousClock.now.advanced(by: Self.searchTimeout)
+		let deadline = min(windowDeadline, lookingDeadline)
 		while ContinuousClock.now < deadline {
-			try? await Task.sleep(for: .milliseconds(40))
+			_ = await camera.waitForNextFrame(after: frames.lastExaminedFrameID,
+				timeout: min(ContinuousClock.now.duration(to: deadline), .milliseconds(150)))
 			guard !Task.isCancelled else { return .cancelled }
 			guard camera.state == .running, camera.boundDeviceID == pinnedCamera else { return .cameraProblem }
+			guard ContinuousClock.now < deadline else { break }
 			// Same as the lock screen: in a dark room, light the screen edges and turn
 			// the brightness up so the camera can see a face.
 			if Preferences.shared.screenGlowInDark, !LockScreenLight.shared.isShowing,
@@ -220,9 +235,10 @@ package final class AppLockRecognizer {
 			if lastContinuity != continuity { hold.reset() }
 			lastContinuity = continuity
 			let result = await evaluator.evaluate(sample)
-			guard !Task.isCancelled, camera.state == .running,
-				camera.boundDeviceID == pinnedCamera,
-				camera.evidenceContinuity.permits(continuity, at: .now),
+			guard !Task.isCancelled else { return .cancelled }
+			guard camera.state == .running, camera.boundDeviceID == pinnedCamera else { return .cameraProblem }
+			guard ContinuousClock.now < deadline else { break }
+			guard camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt <= .now, capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else {
 				hold.reset()
 				continue
@@ -237,7 +253,7 @@ package final class AppLockRecognizer {
 			shield.unlockSucceeded()
 			return .unlocked
 		}
-		if sawFace { machine.recordFaceMiss(bundleID) }
+		if sawFace, windowDeadline <= lookingDeadline { machine.recordFaceMiss(bundleID) }
 		return .noMatch
 	}
 }

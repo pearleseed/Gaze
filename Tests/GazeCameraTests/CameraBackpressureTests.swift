@@ -439,6 +439,90 @@ struct CameraBackpressureTests {
 		#expect(presenceController.state == .idle)
 	}
 
+	@Test @MainActor func cameraControllerWaitForNextFrameDoesNotSuspendWhenStopped() async {
+		let controller = CameraController(accessScope: .foreground)
+		controller.stop()
+		#expect(await !controller.waitForNextFrame(after: controller.frameID, timeout: .seconds(2)))
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameWakesOnAcceptedDelivery() async {
+		var lease = CameraFrameLease()
+		let generation = lease.begin()
+		let controller = CameraController(lease: lease)
+		let cursor = controller.frameID
+		let waiter = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
+
+		let capturedAt = ContinuousClock.now
+		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation)
+
+		#expect(await waiter.value)
+		#expect(controller.frameID != cursor)
+		#expect(controller.lastFrameCapturedAt == capturedAt)
+		// A scan may have been suspended in inference when the next frame arrived.
+		#expect(await controller.waitForNextFrame(after: cursor, timeout: .zero))
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameWakesOnRejectedDeliveryWithoutAdvancingEvidence() async {
+		var lease = CameraFrameLease()
+		let generation = lease.begin()
+		let controller = CameraController(lease: lease)
+		let cursor = controller.frameID
+		var callback: FaceAbsence?
+		controller.onFrameAnalyzed = { absence, _, _ in callback = absence }
+		let waiter = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
+
+		let capturedAt = ContinuousClock.now
+		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation,
+			now: capturedAt.advanced(by: .milliseconds(510)))
+
+		#expect(await waiter.value)
+		#expect(controller.frameID == cursor)
+		#expect(controller.lastFrameCapturedAt == nil)
+		#expect(callback == .detectionFailed)
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameUnblocksOnStop() async {
+		var lease = CameraFrameLease()
+		_ = lease.begin()
+		let controller = CameraController(lease: lease)
+		let start = ContinuousClock.now
+		let waiter = Task.immediate {
+			await controller.waitForNextFrame(after: controller.frameID, timeout: .seconds(2))
+		}
+		controller.stop()
+
+		#expect(await !waiter.value)
+		#expect(start.duration(to: .now) < .milliseconds(250))
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameCancellationLeavesOtherWaitersAlive() async {
+		var lease = CameraFrameLease()
+		let generation = lease.begin()
+		let controller = CameraController(lease: lease)
+		let cursor = controller.frameID
+		let cancelled = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
+		let waiting = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
+		cancelled.cancel()
+		#expect(await !cancelled.value)
+
+		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: .now), generation: generation)
+		#expect(await waiting.value)
+		let cancelledBeforeWait = Task.immediate {
+			withUnsafeCurrentTask { $0?.cancel() }
+			return await controller.waitForNextFrame(after: cursor, timeout: .seconds(2))
+		}
+		#expect(await !cancelledBeforeWait.value)
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameTimesOutWithoutDelivery() async {
+		var lease = CameraFrameLease()
+		_ = lease.begin()
+		let controller = CameraController(lease: lease)
+		let start = ContinuousClock.now
+		#expect(await !controller.waitForNextFrame(after: controller.frameID, timeout: .milliseconds(10)))
+		#expect(start.duration(to: .now) >= .milliseconds(10))
+	}
+
 	@Test func sanitizeForQueueStripsStaleFullFramesAndPreservesFreshFullFrames() throws {
 		let faceSample = try makeStubFaceSample()
 		let capturedAt = ContinuousClock.now

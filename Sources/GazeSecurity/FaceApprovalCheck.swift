@@ -203,7 +203,8 @@ package final class FaceApprovalCheck {
 		} else {
 			embedder = store.embedder
 		}
-		let detector = AntiSpoofGate(spoof: SpoofDetector.shared)
+		let spoof = SpoofDetector.shared
+		let detector = AntiSpoofGate(spoof: spoof)
 		guard detector.isActive else { return .unavailable }
 		let session = AutofillSessionLease()
 		guard session.isValid else { return .unavailable }
@@ -232,26 +233,33 @@ package final class FaceApprovalCheck {
 
 		var lastWantedCheck = ContinuousClock.now
 		var wanted = true
-		func current() -> Bool {
-			guard !dismissed,
-				!Task.isCancelled,
-				session.isValid,
-				!store.isCorrupted,
-				(allowWhilePaused || !Preferences.shared.isPaused),
-				store.faces.filter(\.isEnabled).map(\.id) == faceIDs,
-				store.pinnedCameraID == initialStorePinnedCamera,
-				(!recordsGlobalLockout || !lockout.isLockedOut)
-			else { return false }
+		func contextIsCurrent() -> Bool {
+			!dismissed && !Task.isCancelled && !store.isCorrupted
+				&& (allowWhilePaused || !Preferences.shared.isPaused)
+				&& store.faces.filter(\.isEnabled).map(\.id) == faceIDs
+				&& store.pinnedCameraID == initialStorePinnedCamera
+				&& (!recordsGlobalLockout || !lockout.isLockedOut)
+		}
+		func current(whileScanning: Bool = false) -> Bool {
+			guard contextIsCurrent() else { return false }
 			// Checked twice a second, not per frame: a slow check here starves the camera.
 			if lastWantedCheck.duration(to: .now) > .milliseconds(500) {
 				lastWantedCheck = .now
 				wanted = isStillWanted()
+				guard contextIsCurrent() else { return false }
 			}
-			return wanted
+			return wanted && (whileScanning ? session.isValidWhileScanning() : session.isValid)
 		}
 		guard current() else { return .cancelled }
 		panel.show(phase: .scanning)
 		Self.logger.notice("Face approval started.")
+		let embedderWarmUp = Task.detached(priority: .userInitiated) {
+			if !Task.isCancelled { embedder.warmUp() }
+		}
+		let spoofWarmUp = Task.detached(priority: .userInitiated) {
+			if !Task.isCancelled { spoof?.warmUp() }
+		}
+		defer { embedderWarmUp.cancel(); spoofWarmUp.cancel() }
 		await camera.start(pinnedDeviceID: pinnedCamera)
 		guard current(), camera.state == .running, camera.boundDeviceID == pinnedCamera else {
 			Self.logger.notice("Face approval stopped before scanning: camera=\(String(describing: camera.state), privacy: .public)")
@@ -276,11 +284,13 @@ package final class FaceApprovalCheck {
 			returning = false
 		}
 		while ContinuousClock.now < deadline {
-			try? await Task.sleep(for: .milliseconds(40))
-			guard current(), camera.state == .running, camera.boundDeviceID == pinnedCamera else {
+			_ = await camera.waitForNextFrame(after: frames.lastExaminedFrameID,
+				timeout: min(ContinuousClock.now.duration(to: deadline), .milliseconds(150)))
+			guard current(whileScanning: true), camera.state == .running, camera.boundDeviceID == pinnedCamera else {
 				Self.logger.notice("Face approval cancelled: the request went away or Gaze's state changed.")
 				return .cancelled
 			}
+			guard ContinuousClock.now < deadline else { break }
 			switch frames.observe(id: camera.frameID, capturedAt: camera.lastFrameCapturedAt, now: .now) {
 			case .stalled:
 				Self.logger.notice("Face approval stopped: the camera stopped sending frames.")
@@ -295,12 +305,14 @@ package final class FaceApprovalCheck {
 			}
 			guard let sample = camera.sample, FrameQuality.rejection(sample) == nil,
 				let capturedAt = camera.lastFrameCapturedAt else { restart(); continue }
-			let frameID = camera.frameID
+			let frameID = frames.lastExaminedFrameID
 			let continuity = camera.evidenceContinuity.revision
 			if lastContinuity != continuity { restart() }
 			lastContinuity = continuity
 			let result = await evaluator.evaluate(sample)
-			guard current(), camera.evidenceContinuity.permits(continuity, at: .now),
+			guard current(whileScanning: true) else { return .cancelled }
+			guard ContinuousClock.now < deadline else { break }
+			guard camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt <= .now, capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else { restart(); continue }
 			// A frame the photo classifier doubts is skipped, not held against the hold.
 			if case .suspect = result.spoofDecision { continue }
@@ -335,7 +347,8 @@ package final class FaceApprovalCheck {
 			}
 			guard held, gate.isVerified,
 				(!recordsGlobalLockout || lockout.refreshAndMayAttempt()),
-				current(),
+				isStillWanted(), contextIsCurrent(),
+				camera.state == .running, camera.boundDeviceID == pinnedCamera,
 				camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else {
 				Self.logger.notice("Face approval cancelled: the last frame went stale.")
@@ -343,7 +356,9 @@ package final class FaceApprovalCheck {
 			}
 			camera.stop()
 			sheet?.hide()
-			guard isStillWanted(), await onApprovedFace(face) else { return .cancelled }
+			guard contextIsCurrent(), session.isValid, ContinuousClock.now < deadline,
+				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge,
+				await onApprovedFace(face) else { return .cancelled }
 			recordSuccessIfNeeded(recordsGlobalLockout: recordsGlobalLockout)
 			finished = true
 			panel.update(phase: .success)

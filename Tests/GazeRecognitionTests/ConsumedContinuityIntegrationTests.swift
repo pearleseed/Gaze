@@ -5,6 +5,16 @@ import Testing
 
 @Suite("Consumed vs Delivered Continuity Integration")
 struct ConsumedContinuityIntegrationTests {
+	@Test func waiterCursorTracksExaminedFramesEvenWhenTheyAreTooOldForEvidence() {
+		let start = ContinuousClock.now
+		var frames = RecognitionFrameGate(now: start)
+		let expired = start.advanced(by: .milliseconds(-550))
+		#expect(frames.observe(id: 1, capturedAt: expired, now: start) == .waiting)
+		#expect(frames.lastExaminedFrameID == 1)
+		#expect(frames.observe(id: 2, capturedAt: start, now: start) == .fresh(continuous: false))
+		#expect(frames.lastExaminedFrameID == 2)
+	}
+
 	@Test func deliveredContinuityPacingAndConsumedGapBoundaries() {
 		#expect(CameraEvidenceContinuity.maximumGap == .milliseconds(240))
 		#expect(CameraFrameLease.maximumAge == .milliseconds(500))

@@ -219,13 +219,14 @@ extension LockWatcher {
 		// Still bounded, and by the thing that should bound it: six rejections and the
 		// lockout takes over.
 		let attemptDeadline = ContinuousClock.now.advanced(by: .seconds(60))
+		guard inputMonitor.requestIsCurrent() else { return }
 		func resolveGaze(_ sample: FaceSample, challenge: LivenessChallenge, frameID: UInt64,
 			capturedAt: ContinuousClock.Instant, continuity: UInt64) async -> GazeResolution {
 			let started = ContinuousClock.now
 			guard challenge.needsPupilGaze(sample), !challengeGate.isPresented
 				|| challengeGate.canAdmit(frameID: frameID, capturedAt: capturedAt, now: started) else { return .ready(nil) }
 			let gaze = await PupilLocator.gazeOffMain(sample)
-			guard !Task.isCancelled, inputMonitor.requestIsCurrent() else { return .stopAttempt }
+			guard inputMonitor.requestIsCurrentWhileScanning() else { return .stopAttempt }
 			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
 				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
 				cameraFailed = true
@@ -251,39 +252,39 @@ extension LockWatcher {
 			return .ready(gaze)
 		}
 
-		var previousPoll = ContinuousClock.now
+		var resetHoldsAt: ContinuousClock.Instant?
 		while !Task.isCancelled, ContinuousClock.now < attemptDeadline {
+			let waitUntil = min(attemptDeadline, resetHoldsAt ?? attemptDeadline)
+			_ = await camera.waitForNextFrame(after: freshFrames.lastExaminedFrameID,
+				timeout: min(ContinuousClock.now.duration(to: waitUntil), .milliseconds(120)))
+			guard inputMonitor.requestIsCurrentWhileScanning() else { return }
 			let tick = telemetry.beginTick()
 			defer { telemetry.endTick(start: tick.start, gapMs: tick.gapMs, frameID: camera.frameID) }
-			let delay = RecognitionScanPacing.delay(since: previousPoll, now: .now)
-			if delay > .zero {
-				do { try await Task.sleep(for: delay) }
-				catch { return }
-			}
-			previousPoll = .now
-			guard inputMonitor.requestIsCurrent() else { return }
+			let now = ContinuousClock.now
+			guard now < attemptDeadline else { break }
 			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
 				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
 				cameraFailed = true
 				return
 			}
-			switch freshFrames.observe(id: camera.frameID, capturedAt: camera.lastFrameCapturedAt, now: .now) {
+			switch freshFrames.observe(id: camera.frameID, capturedAt: camera.lastFrameCapturedAt, now: now) {
 			case .stalled:
 				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
 				cameraFailed = true
 				return
 			case .waiting:
-				// No fresh frame this poll. After several in a row the holds describe a
-				// face that is no longer there, so both reset — well under the 1 s
-				// stall timeout that ends the scan.
+				// Preserve the former ten 33 ms polls as elapsed time, independent of
+				// how many frame notifications or timeouts occurred in that interval.
 				telemetry.consecutiveWaits += 1
-				if telemetry.consecutiveWaits >= 10 {
+				if let expiration = resetHoldsAt, now >= expiration {
 					matchingHold.reset()
 					rejectionHold.reset()
+					resetHoldsAt = nil
 				}
 				continue
 			case .fresh(let continuous):
 				telemetry.consecutiveWaits = 0
+				resetHoldsAt = now.advanced(by: .milliseconds(330))
 				telemetry.recordFirstFrameIfNeeded(cameraRequestedAt: cameraRequestedAt, camera: camera)
 				if !continuous { resetTracking(reason: "frame gap") }
 			}
@@ -395,13 +396,14 @@ extension LockWatcher {
 			// above is still correct after the swap.
 			if let matchedSample { sample = matchedSample }
 			telemetry.recordInferenceDuration(since: inferenceStarted)
-			guard inputMonitor.requestIsCurrent() else { return }
+			guard inputMonitor.requestIsCurrentWhileScanning() else { return }
 			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
 				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
 				cameraFailed = true
 				return
 			}
 			let evaluatedAt = ContinuousClock.now
+			guard evaluatedAt < attemptDeadline else { break }
 			let age = sampleCapturedAt.duration(to: evaluatedAt)
 			let continuityIntact = camera.evidenceContinuity.permits(sampleContinuity, at: evaluatedAt)
 			guard continuityIntact, age <= CameraFrameLease.maximumAge else {
@@ -580,9 +582,9 @@ extension LockWatcher {
 			guard heldMatch, challengeGate.isVerified,
 				lookConfirmedUntil.map({ ContinuousClock.now >= $0 }) ?? true else { continue }
 
-			let evidenceIsCurrent = { inputMonitor.evidenceIsCurrent(camera: camera,
+			let evidenceIsCurrent = { ContinuousClock.now < attemptDeadline && inputMonitor.evidenceIsCurrent(camera: camera,
 				sampleContinuity: sampleContinuity, sampleCapturedAt: sampleCapturedAt, challengeGate: challengeGate) }
-			let proofStillCurrent = { inputMonitor.proofStillCurrent(camera: camera,
+			let proofStillCurrent = { ContinuousClock.now < attemptDeadline && inputMonitor.proofStillCurrent(camera: camera,
 				sampleContinuity: sampleContinuity, sampleCapturedAt: sampleCapturedAt, challengeGate: challengeGate) }
 			guard lockout.refreshAndMayAttempt(), proofStillCurrent() else {
 				Self.logger.notice("Proof became invalid before password submission: guidance=\(self.capsule.canPresentGuidance) running=\(camera.state == .running) verified=\(challengeGate.isVerified).")

@@ -97,6 +97,37 @@ struct HardeningTests {
 		#expect(!lease.isValid)
 	}
 
+	@Test func autofillScanLeaseThrottlesLiveReadsButFinalCheckRejectsAReplacedSession() {
+		let original = AutofillConsoleSession(userID: 501, identifier: UUID().uuidString)
+		var current = original
+		var reads = 0
+		let lease = AutofillSessionLease(current: { reads += 1; return current },
+			workspace: NotificationCenter(), distributed: NotificationCenter())
+		let start = ContinuousClock.now
+		#expect(lease.isValidWhileScanning(now: start))
+		let readsAtStart = reads
+		#expect(lease.isValidWhileScanning(now: start.advanced(by: .milliseconds(149))))
+		#expect(reads == readsAtStart)
+		#expect(lease.isValidWhileScanning(now: start.advanced(by: .milliseconds(150))))
+		#expect(reads == readsAtStart + 1)
+
+		current = AutofillConsoleSession(userID: 501, identifier: UUID().uuidString)
+		#expect(lease.isValidWhileScanning(now: start.advanced(by: .milliseconds(151))))
+		#expect(!lease.isValid)
+		current = original
+		#expect(!lease.isValidWhileScanning(now: start.advanced(by: .milliseconds(152))))
+	}
+
+	@Test func autofillScanLeaseReportsNotificationInvalidationWithoutWaitingForNextLiveRead() {
+		let original = AutofillConsoleSession(userID: 501, identifier: UUID().uuidString)
+		let workspace = NotificationCenter()
+		let lease = AutofillSessionLease(current: { original }, workspace: workspace, distributed: NotificationCenter())
+		let start = ContinuousClock.now
+		#expect(lease.isValidWhileScanning(now: start))
+		workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+		#expect(!lease.isValidWhileScanning(now: start.advanced(by: .milliseconds(1))))
+	}
+
 	@Test func cameraSessionGateScopesAndLeaseReplacement() throws {
 		let original = AutofillConsoleSession(userID: 501, identifier: UUID().uuidString)
 		var current: AutofillConsoleSession? = original

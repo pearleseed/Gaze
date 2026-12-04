@@ -596,6 +596,7 @@ internal final class LockAttemptInputMonitor {
 	// instant a key goes down; the Space monitor's report arrives a run-loop turn
 	// later, so the guard briefly waits for it instead of calling it typing.
 	private var unexplainedKeySince: ContinuousClock.Instant?
+	private var lastLiveCheck: ContinuousClock.Instant?
 
 	init(watcher: LockWatcher, identifier: UUID, baseline: Baseline, context: Context) {
 		self.watcher = watcher
@@ -607,9 +608,8 @@ internal final class LockAttemptInputMonitor {
 		self.otherKeysBaseline = baseline.otherKeyDowns
 	}
 
-	func contextIsCurrent() -> Bool {
-		guard !Task.isCancelled, watcher.isLocked, !LockWatcher.manualInputObserved,
-			LockedConsoleSession.current() == context.lockedSession,
+	private func localContextIsCurrent() -> Bool {
+		guard !Task.isCancelled, watcher.attemptID == identifier, watcher.isLocked, !LockWatcher.manualInputObserved,
 			watcher.lockout.mayAttempt(), !Preferences.shared.isPaused,
 			UnlockExecutionPolicy.current.permitsScanning(passwordReplayEnabled: PasswordReplaySafety.isEnabled,
 				keystrokeSelected: Preferences.shared.unlockBackend == .keystroke),
@@ -617,13 +617,30 @@ internal final class LockAttemptInputMonitor {
 			(Preferences.shared.unlockWithMask && Preferences.shared.unlockMovementCount != .none) == context.maskUnlock,
 			Embedders.best().identifier == context.entryEmbedder,
 			!watcher.store.isCorrupted, Preferences.shared.allowExternalCamera == context.allowExternal else { return false }
-		guard let current = watcher.store.unlockCamera(allowExternal: context.allowExternal, available: context.available),
-			current.cameraID == context.pinnedCamera, current.faceIDs == context.enrolledFaces else { return false }
 		return true
 	}
 
+	private func liveContextIsCurrent(now: ContinuousClock.Instant = .now) -> Bool {
+		guard LockedConsoleSession.current() == context.lockedSession,
+			let current = watcher.store.unlockCamera(allowExternal: context.allowExternal, available: context.available),
+			current.cameraID == context.pinnedCamera, current.faceIDs == context.enrolledFaces else { return false }
+		lastLiveCheck = now
+		return true
+	}
+
+	private func contextIsCurrent() -> Bool {
+		localContextIsCurrent() && liveContextIsCurrent()
+	}
+
 	func requestIsCurrent() -> Bool {
-		contextIsCurrent() && manualInputIsClear()
+		manualInputIsClear() && contextIsCurrent()
+	}
+
+	func requestIsCurrentWhileScanning() -> Bool {
+		guard manualInputIsClear(), localContextIsCurrent() else { return false }
+		let now = ContinuousClock.now
+		if let lastLiveCheck, lastLiveCheck.duration(to: now) < .milliseconds(150) { return true }
+		return liveContextIsCurrent(now: now)
 	}
 
 	func manualInputIsClear() -> Bool {
@@ -646,7 +663,7 @@ internal final class LockAttemptInputMonitor {
 				spaceBaseline = current
 				spaceBaselinePresses = watcher.spacePresses
 				inputGuard = LockScreenInputGuard(initial: current)
-				return contextIsCurrent()
+				return true
 			}
 			if watcher.spaceMonitor.isListening,
 				current.keys == spaceBaseline.keys &+ 1,
@@ -655,7 +672,7 @@ internal final class LockAttemptInputMonitor {
 				let now = ContinuousClock.now
 				let since = unexplainedKeySince ?? now
 				unexplainedKeySince = since
-				if since.duration(to: now) < .milliseconds(250) { return contextIsCurrent() }
+				if since.duration(to: now) < .milliseconds(250) { return true }
 			}
 			yieldToManualInput(current)
 			return false
@@ -671,15 +688,16 @@ internal final class LockAttemptInputMonitor {
 	}
 
 	func evidenceIsCurrent(camera: CameraController, sampleContinuity: UInt64, sampleCapturedAt: ContinuousClock.Instant, challengeGate: UnlockChallengeGate) -> Bool {
+		guard contextIsCurrent() else { return false }
 		let now = ContinuousClock.now
-		return contextIsCurrent() && challengeGate.isVerified && camera.state == .running
+		return challengeGate.isVerified && camera.state == .running
 			&& camera.evidenceContinuity.permits(sampleContinuity, at: now)
 			&& camera.boundDeviceID == context.pinnedCamera && watcher.capsule.canPresentGuidance
 			&& sampleCapturedAt <= now && sampleCapturedAt.duration(to: now) <= CameraFrameLease.maximumAge
 	}
 
 	func proofStillCurrent(camera: CameraController, sampleContinuity: UInt64, sampleCapturedAt: ContinuousClock.Instant, challengeGate: UnlockChallengeGate) -> Bool {
-		requestIsCurrent() && unexplainedKeySince == nil && evidenceIsCurrent(camera: camera, sampleContinuity: sampleContinuity,
+		manualInputIsClear() && unexplainedKeySince == nil && evidenceIsCurrent(camera: camera, sampleContinuity: sampleContinuity,
 			sampleCapturedAt: sampleCapturedAt, challengeGate: challengeGate)
 	}
 }

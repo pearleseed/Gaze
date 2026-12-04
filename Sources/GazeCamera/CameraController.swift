@@ -230,7 +230,7 @@ package final class CameraController {
 	/// Why, when `faceMissing` is true. Nil while a face is present.
 	package private(set) var absence: FaceAbsence? = .noFace
 
-	/// Increments on every delivered frame.
+	/// Increments on every accepted frame.
 	///
 	/// Observers must drive off this rather than off `sample`, because two consecutive
 	/// frames can carry an identical pose — a perfectly still head, or a Vision revision
@@ -248,8 +248,13 @@ package final class CameraController {
 	package var onFrameAnalyzed: (@MainActor (FaceAbsence?, UInt64, ContinuousClock.Instant) -> Void)?
 	/// Observes lightweight presence results when configured with `CameraAnalysisMode.presenceOnly`.
 	package var onPresenceObserved: (@MainActor (PresenceObservation) -> Void)?
+	private struct FrameWaiter {
+		let continuation: CheckedContinuation<Bool, Never>
+		let timeout: Task<Void, Never>
+	}
+	@ObservationIgnored private var frameWaiters: [UUID: FrameWaiter] = [:]
 	private let capture = CameraCaptureDriver()
-	private var lease = CameraFrameLease()
+	private var lease: CameraFrameLease
 	private var starting = false
 	private var clearPendingDelivery: (() -> Void)?
 	private var observers: [NSObjectProtocol] = []
@@ -264,9 +269,11 @@ package final class CameraController {
 		accessScope: CameraSessionGate.Scope = .foreground,
 		allowsBystanders: Bool? = nil,
 		allowExternalDevices: Bool? = nil,
-		analysisMode: CameraAnalysisMode = .full
+		analysisMode: CameraAnalysisMode = .full,
+		lease: CameraFrameLease = CameraFrameLease()
 	) {
 		self.analysisMode = analysisMode
+		self.lease = lease
 		self.allowExternalDevices = allowExternalDevices
 		self.accessScope = accessScope
 		sessionGate = CameraSessionGate(scope: accessScope)
@@ -466,6 +473,54 @@ package final class CameraController {
 		return output
 	}
 
+	/// Waits for an analysis result after the last examined frame. Rejected deliveries
+	/// wake current waiters too, while the accepted frame ID and capture time remain unchanged.
+	package func waitForNextFrame(after lastFrameID: UInt64, timeout: Duration) async -> Bool {
+		guard !Task.isCancelled, let generation = lease.generation else { return false }
+		let deadline = ContinuousClock.now.advanced(by: timeout)
+		let id = UUID()
+		let received = await withTaskCancellationHandler {
+			await withCheckedContinuation { continuation in
+				guard !Task.isCancelled, lease.generation == generation else {
+					continuation.resume(returning: false)
+					return
+				}
+				if frameID != lastFrameID, lastFrameCapturedAt != nil {
+					continuation.resume(returning: true)
+					return
+				}
+				guard ContinuousClock.now < deadline else {
+					continuation.resume(returning: false)
+					return
+				}
+				let timeout = Task { [weak self] in
+					do { try await ContinuousClock().sleep(until: deadline) }
+					catch { return }
+					self?.finishFrameWait(id)
+				}
+				frameWaiters[id] = FrameWaiter(continuation: continuation, timeout: timeout)
+			}
+		} onCancel: {
+			Task { @MainActor in self.finishFrameWait(id) }
+		}
+		return received && !Task.isCancelled && lease.generation == generation
+	}
+
+	private func finishFrameWait(_ id: UUID) {
+		guard let waiter = frameWaiters.removeValue(forKey: id) else { return }
+		waiter.timeout.cancel()
+		waiter.continuation.resume(returning: false)
+	}
+
+	private func finishFrameWaits(received: Bool) {
+		let waiters = frameWaiters.values
+		frameWaiters.removeAll()
+		for waiter in waiters {
+			waiter.timeout.cancel()
+			waiter.continuation.resume(returning: received)
+		}
+	}
+
 	/// Applies a dequeued analysis output on `MainActor`, enforcing lease freshness and continuity.
 	package func deliver(
 		_ output: SampleProxy.Output,
@@ -473,6 +528,8 @@ package final class CameraController {
 		generation: UUID,
 		now: ContinuousClock.Instant = .now
 	) {
+		// Waiters resume on MainActor after this synchronous delivery updates the frame.
+		finishFrameWaits(received: true)
 		if droppedBefore > 0 {
 			analyzedFrames &+= UInt64(droppedBefore)
 		}
@@ -539,6 +596,7 @@ package final class CameraController {
 	}
 
 	package func stop() {
+		finishFrameWaits(received: false)
 		clearPendingDelivery?()
 		clearPendingDelivery = nil
 		sessionGate.end()

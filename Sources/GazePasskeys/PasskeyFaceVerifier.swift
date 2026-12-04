@@ -16,7 +16,9 @@ final class PasskeyFaceVerifier {
 		let antiSpoof = AntiSpoofGate(spoof: spoof)
 		guard antiSpoof.isActive else { throw PasskeyError.faceUnavailable }
 		let session = AutofillSessionLease()
-		func active() -> Bool { !Task.isCancelled && isCurrent() && session.isValid }
+		func active(whileScanning: Bool = false) -> Bool {
+			!Task.isCancelled && isCurrent() && (whileScanning ? session.isValidWhileScanning() : session.isValid)
+		}
 		guard active() else { throw CancellationError() }
 		let camera = CameraController(allowsBystanders: false, allowExternalDevices: false)
 		Self.scanning = true
@@ -29,6 +31,13 @@ final class PasskeyFaceVerifier {
 		}
 
 		progress("Starting the camera…")
+		let embedderWarmUp = Task.detached(priority: .userInitiated) {
+			if !Task.isCancelled { embedder.warmUp() }
+		}
+		let spoofWarmUp = Task.detached(priority: .userInitiated) {
+			if !Task.isCancelled { spoof.warmUp() }
+		}
+		defer { embedderWarmUp.cancel(); spoofWarmUp.cancel() }
 		await camera.start(pinnedDeviceID: profile.face.cameraID)
 		guard active() else { throw CancellationError() }
 		guard camera.state == .running, camera.boundDeviceID == profile.face.cameraID else {
@@ -51,11 +60,13 @@ final class PasskeyFaceVerifier {
 		}
 
 		while ContinuousClock.now < deadline {
-			try await Task.sleep(for: .milliseconds(35))
-			guard active() else { throw CancellationError() }
+			_ = await camera.waitForNextFrame(after: frames.lastExaminedFrameID,
+				timeout: min(ContinuousClock.now.duration(to: deadline), .milliseconds(150)))
+			guard active(whileScanning: true) else { throw CancellationError() }
 			guard camera.state == .running, camera.boundDeviceID == profile.face.cameraID else {
 				throw PasskeyError.faceUnavailable
 			}
+			guard ContinuousClock.now < deadline else { break }
 			guard !gate.expired(at: .now) else { throw PasskeyError.faceFailed }
 			switch frames.observe(id: camera.frameID, capturedAt: camera.lastFrameCapturedAt, now: .now) {
 			case .stalled: throw PasskeyError.faceUnavailable
@@ -67,9 +78,10 @@ final class PasskeyFaceVerifier {
 			let continuity = camera.evidenceContinuity.revision
 			if lastContinuity != continuity { reset() }
 			lastContinuity = continuity
-			let frameID = camera.frameID
+			let frameID = frames.lastExaminedFrameID
 			let result = await evaluator.evaluate(sample)
-			guard active() else { throw CancellationError() }
+			guard active(whileScanning: true) else { throw CancellationError() }
+			guard ContinuousClock.now < deadline else { break }
 			guard camera.evidenceContinuity.permits(continuity, at: .now), capturedAt <= .now,
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else { reset(); continue }
 			if case .spoof = result.spoofDecision { throw PasskeyError.faceFailed }
@@ -94,6 +106,7 @@ final class PasskeyFaceVerifier {
 			guard challenge.isComplete else { continue }
 			gate.completeAction()
 			guard held, gate.isVerified, active(), ContinuousClock.now < deadline,
+				camera.state == .running, camera.boundDeviceID == profile.face.cameraID,
 				camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else { throw CancellationError() }
 			// The operation receives no reusable approval. It runs synchronously in this request.

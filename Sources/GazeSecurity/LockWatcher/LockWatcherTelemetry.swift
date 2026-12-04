@@ -130,8 +130,7 @@ internal final class LockAttemptTelemetry {
 	/// count toward the match hold; a scan that ends buried in them files a
 	/// suspect-heavy reason instead of a generic one.
 	private var suspectFrames = 0
-	/// Consecutive polls with no fresh frame. Past a few the holds are stale,
-	/// well before the stall timeout fires, so both reset.
+	/// Consecutive wake-ups with no fresh frame, for stall diagnostics.
 	var consecutiveWaits = 0
 
 	init(watcher: LockWatcher, identifier: UUID) {
