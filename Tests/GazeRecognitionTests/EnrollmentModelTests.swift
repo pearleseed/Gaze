@@ -147,7 +147,8 @@ struct EnrollmentModelTests {
 		let model = EnrollmentModel(embedder: embedder)
 
 		for frameToken in UInt64(1)...6 {
-			model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: frameToken))
+			let pose = frameToken == 6 ? FacePose(yaw: 0.15, pitch: 0, roll: 0) : .zero
+			model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, pose: pose, frameToken: frameToken))
 		}
 		await waitUntil { inferenceStarted.load(ordering: .acquiring) }
 		model.reset()
@@ -159,11 +160,43 @@ struct EnrollmentModelTests {
 		releaseInference.signal()
 		await model.flushPendingEmbeddingForTesting()
 		#expect(model.phase == .positioning && model.prints.isEmpty && model.upperPrints.isEmpty)
+		#expect(model.progress == 0 && !model.isEngaged)
 
 		model.consumeAsync(makeSample(buffer: buffer, landmarks: landmarks, frameToken: 13))
 		await model.flushPendingEmbeddingForTesting()
 		#expect(model.phase == .capturing(pass: 1) && model.prints.map(\.values) == [[1, 0]])
 		#expect(model.upperPrints.count == 1)
+	}
+
+	@Test @MainActor func enrollmentConsumeAsyncCapturesFirstEngagedDirectionOnSixthPositioningFrame() async throws {
+		let (buffer, landmarks) = try Self.makeBaseFixture()
+		let syncEmbedder = AsyncEnrollmentFixtureEmbedder { _ in [1, 0] }
+		let asyncCalls = Atomic(0)
+		let asyncEmbedder = AsyncEnrollmentFixtureEmbedder { _ in
+			_ = asyncCalls.wrappingAdd(1, ordering: .relaxed)
+			return [1, 0]
+		}
+		let syncModel = EnrollmentModel(embedder: syncEmbedder)
+		let asyncModel = EnrollmentModel(embedder: asyncEmbedder)
+		let centered = makeSample(buffer: buffer, landmarks: landmarks)
+		let engaged = makeSample(buffer: buffer, landmarks: landmarks, pose: FacePose(yaw: 0.15, pitch: 0, roll: 0))
+		for _ in 0..<5 {
+			syncModel.consume(centered)
+			asyncModel.consumeAsync(centered)
+		}
+		syncModel.consume(engaged)
+		asyncModel.consumeAsync(engaged)
+		await asyncModel.flushPendingEmbeddingForTesting()
+
+		#expect(syncModel.phase == .capturing(pass: 1) && syncModel.captureStatus == .turning)
+		#expect(syncModel.isEngaged && syncModel.progress == 0.0625)
+		#expect(syncModel.prints.count == 2 && syncModel.upperPrints.count == 2)
+		#expect(asyncModel.phase == syncModel.phase && asyncModel.captureStatus == syncModel.captureStatus)
+		#expect(asyncModel.isEngaged && asyncModel.currentAngle == syncModel.currentAngle)
+		#expect(asyncModel.covered == syncModel.covered)
+		#expect(asyncModel.prints == syncModel.prints && asyncModel.upperPrints == syncModel.upperPrints)
+		let predictions = asyncCalls.load(ordering: .relaxed)
+		#expect(predictions == 1)
 	}
 
 	@Test @MainActor func enrollmentAnotherFaceDiscardsPendingTurn() async throws {

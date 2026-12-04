@@ -272,26 +272,44 @@ package final class EnrollmentModel {
 			}
 		}
 
+		captureTurn(sample.pose) { requestPrint(sample, $0) }
+	}
+
+	private func captureTurn(_ pose: FacePose, requestPrint: (Capture) -> Void) {
 		// An unavailable pose axis is NaN, and `min(1, NaN)` in `offCentre` reads as fully
 		// turned, so without this a frame with no angle counted as a turn and then crashed
 		// converting its NaN ring angle to a segment. No angle, no ring progress.
-		guard sample.pose.yaw.isFinite, sample.pose.pitch.isFinite, sample.pose.roll.isFinite else {
+		guard pose.yaw.isFinite, pose.pitch.isFinite, pose.roll.isFinite else {
 			cancelPendingEmbedding()
 			isEngaged = false
 			return
 		}
-		currentAngle = sample.pose.ringAngle
+		currentAngle = pose.ringAngle
 		// Pitch-led directions (top and bottom of the ring) read poorly: Vision drops
 		// the pitch axis at large chin-up/chin-down angles, so those segments stall
 		// while yaw-led ones fill. Halve the bar there; a moderate tilt counts.
-		isEngaged = sample.pose.offCentre >= Self.engagementThreshold(for: currentAngle)
+		isEngaged = pose.offCentre >= Self.engagementThreshold(for: currentAngle)
 
 		guard isEngaged else {
 			cancelPendingEmbedding()
 			return
 		}
 		captureStatus = .turning
-		capture(sample, requestPrint: requestPrint)
+		let index = segmentIndex(for: currentAngle)
+
+		// Widen slightly either side. Head movement is continuous but frames are not, so
+		// exact-segment filling leaves gaps the user cannot deliberately aim at.
+		let neighbours = [index, (index + 1) % Self.segmentCount,
+			(index + Self.segmentCount - 1) % Self.segmentCount]
+
+		// One print per newly covered direction, rather than per frame, or the enrolment
+		// set fills with near-identical frontal prints and matching gets slower for
+		// nothing.
+		if neighbours.contains(where: { !covered[$0] }) {
+			requestPrint(.direction(neighbours))
+		} else {
+			updateCoverage(neighbours)
+		}
 	}
 
 	private func startEmbedding(_ sample: FaceSample, capture: Capture) {
@@ -302,12 +320,12 @@ package final class EnrollmentModel {
 			let result: (full: Faceprint?, upper: Faceprint?) = Task.isCancelled
 				? (nil, nil)
 				: embedder.embedBoth(sample)
-			await self?.finishEmbedding(result, capture: capture, yaw: sample.pose.yaw, phase: expectedPhase, generation: generation)
+			await self?.finishEmbedding(result, capture: capture, pose: sample.pose, phase: expectedPhase, generation: generation)
 		}
 	}
 
 	private func finishEmbedding(
-		_ result: (full: Faceprint?, upper: Faceprint?), capture: Capture, yaw: Double,
+		_ result: (full: Faceprint?, upper: Faceprint?), capture: Capture, pose: FacePose,
 		phase expectedPhase: Phase, generation: UInt64
 	) {
 		embeddingTask = nil
@@ -316,7 +334,14 @@ package final class EnrollmentModel {
 		case .frontal: guard framesWithFace > 5 else { return }
 		case .direction: guard isEngaged else { return }
 		}
-		applyCapture(capture, yaw: yaw, full: result.full, upper: result.upper)
+		applyCapture(capture, yaw: pose.yaw, full: result.full, upper: result.upper)
+		if case .frontal = capture, phase == .capturing(pass: pass) {
+			// The positioning and turn thresholds overlap. Use the same frame and
+			// prediction when it also qualifies for the first ring direction.
+			captureTurn(pose) { direction in
+				applyCapture(direction, yaw: pose.yaw, full: result.full, upper: result.upper)
+			}
+		}
 	}
 
 	package func cancelPendingEmbedding() {
@@ -344,24 +369,6 @@ package final class EnrollmentModel {
 		case .direction(let neighbours):
 			if yaw >= Self.clearTurnYaw { hasLeftPrint = true }
 			if yaw <= -Self.clearTurnYaw { hasRightPrint = true }
-			updateCoverage(neighbours)
-		}
-	}
-
-	private func capture(_ sample: FaceSample, requestPrint: (FaceSample, Capture) -> Void) {
-		let index = segmentIndex(for: currentAngle)
-
-		// Widen slightly either side. Head movement is continuous but frames are not, so
-		// exact-segment filling leaves gaps the user cannot deliberately aim at.
-		let neighbours = [index, (index + 1) % Self.segmentCount,
-			(index + Self.segmentCount - 1) % Self.segmentCount]
-
-		// One print per newly covered direction, rather than per frame, or the enrolment
-		// set fills with near-identical frontal prints and matching gets slower for
-		// nothing.
-		if neighbours.contains(where: { !covered[$0] }) {
-			requestPrint(sample, .direction(neighbours))
-		} else {
 			updateCoverage(neighbours)
 		}
 	}
