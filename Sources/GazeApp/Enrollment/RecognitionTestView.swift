@@ -65,7 +65,7 @@ struct RecognitionTestView: View {
 	/// landmark value for comparison. Nil until the first measurable frame.
 	@State private var pupilPixel: Double?
 	@State private var pupilVision: Double?
-	@State private var eyeReadInFlight = false
+	@State private var eyeReadTask: Task<Void, Never>?
 	/// The spoken eye check: which step it is on, and the raw readings per step.
 	@State private var eyeCheckStep: EyeCheckStep?
 	@State private var eyeCheckReadings: [EyeCheckStep: [(pixel: Double?, vision: Double?)]] = [:]
@@ -103,7 +103,7 @@ struct RecognitionTestView: View {
 
 	var body: some View {
 		let onSetupAction: (() -> Void)? = store.isEnrolled ? nil : { handleSetup() }
-		RecognitionTestPanel(readout: readout, showsDetail: $showsDetail, next: { challenge.next() }, reset: { reset() },
+		RecognitionTestPanel(readout: readout, showsDetail: $showsDetail, next: { nextChallenge() }, reset: { reset() },
 			onSetup: onSetupAction) {
 			cameraPreview
 		} companion: {
@@ -126,12 +126,14 @@ struct RecognitionTestView: View {
 			await runRecognition()
 		}
 		.onDisappear {
+			eyeReadTask?.cancel()
 			camera.stop()
 			AppActivation.returnToBackgroundIfIdle()
 		}
 		.onChange(of: camera.frameID) { _, _ in updateMeasurements() }
 		.onChange(of: ForegroundCameraClaim.shared.appLockIsScanning) { _, scanning in
 			if scanning {
+				eyeReadTask?.cancel()
 				camera.stop()
 			} else {
 				Task {
@@ -143,6 +145,7 @@ struct RecognitionTestView: View {
 		}
 		.onChange(of: camera.state) { _, state in
 			guard state != .running else { return }
+			eyeReadTask?.cancel()
 			matched = false
 			score = 0
 			pending.matched = false
@@ -156,6 +159,7 @@ struct RecognitionTestView: View {
 			challenge.reset()
 		}
 		.onChange(of: store.faces.map(\.id)) { _, _ in
+			eyeReadTask?.cancel()
 			if let worker { Task { await worker.reset() } }
 		}
 	}
@@ -273,6 +277,7 @@ struct RecognitionTestView: View {
 	}
 
 	private func handleSetup() {
+		eyeReadTask?.cancel()
 		camera.stop()
 		SetupRequest.beginOnboarding()
 		AppActivation.bringToFront(userInitiated: true)
@@ -290,9 +295,14 @@ struct RecognitionTestView: View {
 		pending.lockWillUnlock = false
 		blinked = false
 		eyesShut = false
-		challenge.next()
+		nextChallenge()
 		if let worker { Task { await worker.reset() } }
 		publish()
+	}
+
+	private func nextChallenge() {
+		eyeReadTask?.cancel()
+		challenge.next()
 	}
 
 	/// What the lock screen would do with the chosen face's result. Matches
@@ -358,8 +368,9 @@ struct RecognitionTestView: View {
 	}
 
 	private func updateMeasurements() {
-		guard store.isEnrolled, !camera.faceMissing, let sample = camera.sample,
+		guard store.isEnrolled, camera.state == .running, !camera.faceMissing, let sample = camera.sample,
 			FrameQuality.isUsable(sample) else {
+			eyeReadTask?.cancel()
 			clearMatch()
 			pupilPixel = nil
 			pupilVision = nil
@@ -368,20 +379,29 @@ struct RecognitionTestView: View {
 		}
 		pose = sample.pose
 		updateBlink(sample)
-		challenge.consume(sample)
-		guard Self.showsEyeReadout else { return }
-		// The eye readout runs the iris model off the main thread, one frame at a time;
-		// frames that arrive while it is busy are skipped rather than queued.
-		guard !eyeReadInFlight else { return }
-		eyeReadInFlight = true
-		let rawVision = LivenessChallenge.gazeOffset(sample.landmarks)
-		Task.detached(priority: .utility) {
-			let rawPixel = PupilLocator.horizontalOffset(sample)
-			await MainActor.run {
-				eyeReadInFlight = false
-				pupilPixel = Self.smooth(pupilPixel, rawPixel)
+		let needsGaze = !challenge.isComplete && challenge.needsPupilGaze(sample)
+		if !needsGaze { challenge.consume(sample, gaze: nil) }
+		let readsEyes = Self.showsEyeReadout
+		// The live readout and Follow the light share one measurement. Skip frames
+		// while it runs, including when cancellation is waiting for prediction to finish.
+		guard needsGaze || readsEyes, eyeReadTask == nil, let capturedAt = camera.lastFrameCapturedAt else { return }
+		let continuity = camera.evidenceContinuity.revision
+		let action = challenge.action
+		let step = eyeCheckStep
+		let enrolledIDs = store.faces.map(\.id)
+		eyeReadTask = Task(priority: needsGaze ? .userInitiated : .utility) {
+			defer { eyeReadTask = nil }
+			let gaze = await PupilLocator.gazeOffMain(sample)
+			let now = ContinuousClock.now
+			guard !Task.isCancelled, camera.state == .running, store.faces.map(\.id) == enrolledIDs,
+				camera.evidenceContinuity.permits(continuity, at: now), capturedAt <= now,
+				capturedAt.duration(to: now) <= CameraFrameLease.maximumAge else { return }
+			if needsGaze, challenge.action == action { challenge.consume(sample, gaze: gaze) }
+			if readsEyes, Self.showsEyeReadout {
+				let rawVision = LivenessChallenge.gazeOffset(sample.landmarks)
+				pupilPixel = Self.smooth(pupilPixel, gaze?.x)
 				pupilVision = Self.smooth(pupilVision, rawVision)
-				if let step = eyeCheckStep { eyeCheckReadings[step, default: []].append((rawPixel, rawVision)) }
+				if let step, step == eyeCheckStep { eyeCheckReadings[step, default: []].append((gaze?.x, rawVision)) }
 			}
 		}
 	}

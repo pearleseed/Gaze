@@ -2,7 +2,7 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import GazeCamera
-import GazeRecognition
+@testable import GazeRecognition
 import GazeSecurity
 import Testing
 import Vision
@@ -10,6 +10,32 @@ import Vision
 @Suite("Unlock Flow — Challenge Gate, Input Guard & Liveness", .serialized)
 @MainActor
 struct UnlockFlowTests {
+	@Test func challengeGateRechecksAgeAndExpiryAfterGazePreflight() {
+		let start = ContinuousClock.now
+		var gate = UnlockChallengeGate(requiredActions: 1)
+		gate.present(at: start, frameID: 1)
+		let capturedAt = start.advanced(by: .milliseconds(400))
+		#expect(gate.canAdmit(frameID: 2, capturedAt: capturedAt, now: capturedAt))
+		let admittedAfterAgeLimit = gate.admits(frameID: 2, capturedAt: capturedAt,
+			now: capturedAt.advanced(by: CameraFrameLease.maximumAge + .milliseconds(1)))
+		#expect(!admittedAfterAgeLimit)
+		gate.completeAction()
+		#expect(!gate.isVerified)
+
+		let beforeExpiry = start.advanced(by: UnlockChallengeGate.responseTimeout - .milliseconds(50))
+		#expect(gate.canAdmit(frameID: 3, capturedAt: beforeExpiry, now: beforeExpiry))
+		let expiredAdmission = gate.admits(frameID: 3, capturedAt: beforeExpiry,
+			now: start.advanced(by: UnlockChallengeGate.responseTimeout))
+		#expect(!expiredAdmission)
+		gate.completeAction()
+		#expect(!gate.isVerified)
+
+		let admittedWithoutDelay = gate.admits(frameID: 3, capturedAt: beforeExpiry, now: beforeExpiry)
+		#expect(admittedWithoutDelay)
+		gate.completeAction()
+		#expect(gate.isVerified)
+	}
+
 	private func sample(
 		_ challenge: LivenessChallenge,
 		yaw: Double = 0,
@@ -430,8 +456,8 @@ struct UnlockFlowTests {
 		#expect(lateReset && !t100)
 	}
 
-	@Test func injectablePupilProvidersSwitchFarLookWithoutRealPixels() async throws {
-		let sample = try await Task.detached(priority: .userInitiated) { () throws -> FaceSample in
+	private func pupilTestSample() async throws -> FaceSample {
+		try await Task.detached(priority: .userInitiated) { () throws -> FaceSample in
 			var pixelBuffer: CVPixelBuffer?
 			let status = CVPixelBufferCreate(
 				kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer
@@ -453,7 +479,10 @@ struct UnlockFlowTests {
 				pixelBuffer: buffer
 			)
 		}.value
+	}
 
+	@Test func injectablePupilProvidersSwitchFarLookWithoutRealPixels() async throws {
+		let sample = try await pupilTestSample()
 		let challenge = LivenessChallenge(action: .lookRight)
 		var gazeProviderCalled = false
 		challenge.eyeWidthProvider = { _ in LivenessChallenge.lookMinEyeWidth - 4 }
@@ -464,5 +493,34 @@ struct UnlockFlowTests {
 		challenge.prepareBaseline(sample)
 		#expect(!challenge.action.isLook, "too-narrow eye width switches away from Follow the light")
 		#expect(!gazeProviderCalled, "switched non-look action skips pupil gaze lookup")
+	}
+
+	@Test func premeasuredPupilGazePreservesBothAxesPoseSourceAndFarReroute() async throws {
+		var sample = try await pupilTestSample()
+		sample.frameToken = .max
+		IrisLocator.seedCachedGazeForTesting(token: sample.frameToken, gaze: .init(x: 0.13, y: -0.04))
+		defer { IrisLocator.forgetFrame() }
+
+		let challenge = LivenessChallenge(action: .lookRight)
+		challenge.eyeWidthProvider = { _ in LivenessChallenge.lookMinEyeWidth }
+		challenge.pupilGazeProvider = { _ in Issue.record("Synchronous gaze provider used"); return nil }
+		#expect(challenge.needsPupilGaze(sample))
+		let gaze = try #require(await PupilLocator.gazeOffMain(sample))
+		challenge.prepareBaseline(sample, gaze: gaze)
+		#expect(challenge.baselineGaze == 0.13)
+		#expect(challenge.baselineGazeY == -0.04)
+		#expect(challenge.baseYawSource == sample.pose.yawSource)
+
+		challenge.consume(sample, gaze: (0.14, 0.03))
+		#expect(challenge.frameGazeY == 0.03)
+		challenge.reset()
+		challenge.prepareBaseline(sample, gaze: nil)
+		#expect(challenge.baselineGaze == LivenessChallenge.gazeOffset(sample.landmarks))
+		#expect(challenge.baselineGazeY == nil)
+
+		challenge.eyeWidthProvider = { _ in LivenessChallenge.lookMinEyeWidth - 1 }
+		#expect(!challenge.needsPupilGaze(sample))
+		challenge.consume(sample, gaze: gaze)
+		#expect(!challenge.action.isLook)
 	}
 }

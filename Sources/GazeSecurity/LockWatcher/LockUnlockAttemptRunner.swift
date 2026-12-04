@@ -68,6 +68,12 @@ extension LockWatcher {
 	/// committing a hard lockout rejection, matching `SceneBrightness`'s exposure settle.
 	private static let exposureSettleWindow: Duration = .milliseconds(450)
 
+	private enum GazeResolution {
+		case ready(PupilLocator.Gaze?)
+		case discardFrame
+		case stopAttempt
+	}
+
 	/// Intersection over union of two Vision-normalized boxes. Same space on both sides
 	/// is all it needs; the values never leave this comparison.
 	private static func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
@@ -163,9 +169,10 @@ extension LockWatcher {
 			lookConfirmedUntil = ContinuousClock.now.advanced(by: Self.lookConfirmation)
 		}
 
-		func consumeChallengeSample(_ sample: FaceSample, challenge: LivenessChallenge, resetHoldsOnInvalidation: Bool) -> Bool {
+		func consumeChallengeSample(_ sample: FaceSample, challenge: LivenessChallenge, gaze: PupilLocator.Gaze?,
+			resetHoldsOnInvalidation: Bool) -> Bool {
 			let wasReturningToRest = challenge.isReturningToRest
-			let consumption = challenge.consume(sample)
+			let consumption = challenge.consume(sample, gaze: gaze)
 			if consumption.poseSourceInvalidated {
 				if resetHoldsOnInvalidation {
 					matchingHold.reset()
@@ -212,6 +219,38 @@ extension LockWatcher {
 		// Still bounded, and by the thing that should bound it: six rejections and the
 		// lockout takes over.
 		let attemptDeadline = ContinuousClock.now.advanced(by: .seconds(60))
+		func resolveGaze(_ sample: FaceSample, challenge: LivenessChallenge, frameID: UInt64,
+			capturedAt: ContinuousClock.Instant, continuity: UInt64) async -> GazeResolution {
+			let started = ContinuousClock.now
+			guard challenge.needsPupilGaze(sample), !challengeGate.isPresented
+				|| challengeGate.canAdmit(frameID: frameID, capturedAt: capturedAt, now: started) else { return .ready(nil) }
+			let gaze = await PupilLocator.gazeOffMain(sample)
+			guard !Task.isCancelled, inputMonitor.requestIsCurrent() else { return .stopAttempt }
+			guard camera.state == .running, camera.boundDeviceID == inputMonitor.context.pinnedCamera else {
+				telemetry.recordCameraStalled(camera: camera, freshFrames: freshFrames)
+				cameraFailed = true
+				return .stopAttempt
+			}
+			let now = ContinuousClock.now
+			guard now < attemptDeadline else { return .discardFrame }
+			if challengeGate.expired(at: now) {
+				telemetry.recordChallengeTimedOut(photo: camera.sample?.pixelBuffer, lookPasses: challenge.lookPassLog)
+				resetForNextAttempt()
+				return .discardFrame
+			}
+			let age = capturedAt.duration(to: now)
+			let continuityIntact = camera.evidenceContinuity.permits(continuity, at: now)
+			guard continuityIntact, capturedAt <= now, age <= CameraFrameLease.maximumAge else {
+				if challengeGate.isPresented {
+					telemetry.recordStaleInference(continuityIntact: continuityIntact, age: age,
+						inferenceStarted: started, evaluatedAt: now)
+				}
+				resetTracking(reason: "stale gaze inference")
+				return .discardFrame
+			}
+			return .ready(gaze)
+		}
+
 		var previousPoll = ContinuousClock.now
 		while !Task.isCancelled, ContinuousClock.now < attemptDeadline {
 			let tick = telemetry.beginTick()
@@ -385,12 +424,20 @@ extension LockWatcher {
 				let isSameFaceTurning = result.comparedIdentity && result.failure == nil
 					&& result.score >= turningScoreFloor && (trackedContinuity ?? true)
 				if isSameFaceTurning, let challenge, challengeGate.isPresented, !challengeGate.isVerified {
+					let gaze: PupilLocator.Gaze?
+					switch await resolveGaze(sample, challenge: challenge, frameID: sampleFrameID,
+						capturedAt: sampleCapturedAt, continuity: sampleContinuity) {
+					case .ready(let measurement): gaze = measurement
+					case .discardFrame: continue
+					case .stopAttempt: return
+					}
 					guard challengeGate.admits(frameID: sampleFrameID, capturedAt: sampleCapturedAt, now: .now)
 					else { continue }
 					telemetry.logMovementProgress(kind: "turning", challenge: challenge, score: result.score)
 					challengeGate.resume()
 					let action = challenge.action
-					guard consumeChallengeSample(sample, challenge: challenge, resetHoldsOnInvalidation: true) else { continue }
+					guard consumeChallengeSample(sample, challenge: challenge, gaze: gaze, resetHoldsOnInvalidation: true)
+					else { continue }
 					if challenge.isComplete { _ = completeChallengeAction(action, challenge: challenge) }
 					continue
 				}
@@ -409,7 +456,7 @@ extension LockWatcher {
 					guard challengeGate.admits(frameID: sampleFrameID, capturedAt: sampleCapturedAt, now: .now)
 					else { continue }
 					telemetry.logMovementProgress(kind: "excursion", challenge: challenge, score: result.score)
-					_ = consumeChallengeSample(sample, challenge: challenge, resetHoldsOnInvalidation: false)
+					_ = consumeChallengeSample(sample, challenge: challenge, gaze: nil, resetHoldsOnInvalidation: false)
 					continue
 				}
 				matchingHold.reset()
@@ -428,7 +475,6 @@ extension LockWatcher {
 				continue
 			}
 			rejectionHold.reset()
-			challengeGate.resume()
 
 			if firstMatchAt == nil { firstMatchAt = .now }
 
@@ -443,6 +489,7 @@ extension LockWatcher {
 				// One frame the classifier doubts: skip it without counting it either way.
 				// Only a frame that passes every check can complete the hold below.
 				if case .suspect(let score) = decision {
+					challengeGate.resume()
 					telemetry.recordSuspectFrame(score: score)
 					matchingHold.reset()
 					continue
@@ -477,6 +524,16 @@ extension LockWatcher {
 				matchingHold.reset()
 				resetMovementGuidance(reason: "subject changed")
 			}
+			var gaze: PupilLocator.Gaze?
+			if let challenge, !challengeGate.isVerified {
+				switch await resolveGaze(sample, challenge: challenge, frameID: sampleFrameID,
+					capturedAt: sampleCapturedAt, continuity: sampleContinuity) {
+				case .ready(let measurement): gaze = measurement
+				case .discardFrame: continue
+				case .stopAttempt: return
+				}
+			}
+			challengeGate.resume()
 			trackedBox = sample.boundingBox
 			let heldMatch = matchingHold.consume(faceID: face.id, now: sampleCapturedAt,
 				required: inputMonitor.context.instantUnlock ? .zero : .seconds(inputMonitor.context.movementCount == .none
@@ -489,7 +546,7 @@ extension LockWatcher {
 			let readyToAsk = inputMonitor.context.movementCount != .none && matchingHold.consume(faceID: face.id,
 				now: sampleCapturedAt, required: Self.challengeLead)
 			if !challengeGate.isPresented && !challengeGate.isVerified {
-				challenge?.prepareBaseline(sample)
+				challenge?.prepareBaseline(sample, gaze: gaze)
 			}
 			guard heldMatch || readyToAsk || challengeGate.isPresented else { continue }
 
@@ -515,7 +572,7 @@ extension LockWatcher {
 				guard challengeGate.admits(frameID: sampleFrameID, capturedAt: sampleCapturedAt, now: .now)
 				else { continue }
 				let action = challenge.action
-				guard consumeChallengeSample(sample, challenge: challenge, resetHoldsOnInvalidation: true),
+				guard consumeChallengeSample(sample, challenge: challenge, gaze: gaze, resetHoldsOnInvalidation: true),
 					challenge.isComplete else { continue }
 				guard completeChallengeAction(action, challenge: challenge) else { continue }
 				telemetry.recordMovementCompleted(challenge)

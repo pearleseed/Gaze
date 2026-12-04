@@ -104,7 +104,7 @@ package final class LivenessChallenge {
 	package var clock: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 	/// Injectable pupil/iris measurement hooks; default to production `PupilLocator`.
 	@ObservationIgnored package var eyeWidthProvider: (FaceSample) -> Double? = PupilLocator.eyeWidthPixels
-	@ObservationIgnored package var pupilGazeProvider: (FaceSample) -> (x: Double, y: Double?)? = PupilLocator.gaze
+	@ObservationIgnored package var pupilGazeProvider: (FaceSample) -> PupilLocator.Gaze? = PupilLocator.gaze
 	internal var ownLookOrigin: TimeInterval?
 	internal var lookCycle: Int?
 	internal var lookCycleValid = true
@@ -253,13 +253,19 @@ package final class LivenessChallenge {
 	}
 
 	package func prepareBaseline(_ sample: FaceSample) {
-		avoidLookWhenFar(sample)
-		let eyes2D = action.isLook ? pupilGazeProvider(sample) : nil
-		frameGazeY = eyes2D?.y
+		prepareBaseline(sample, readGaze: { pupilGazeProvider(sample) })
+	}
+
+	package func prepareBaseline(_ sample: FaceSample, gaze: PupilLocator.Gaze?) {
+		prepareBaseline(sample, readGaze: { gaze })
+	}
+
+	private func prepareBaseline(_ sample: FaceSample, readGaze: () -> PupilLocator.Gaze?) {
+		let gaze = gazeForFrame(sample, readGaze: readGaze)
 		prepareBaseline(yaw: sample.pose.yaw, pitch: sample.pose.pitch,
 			yawSource: sample.pose.yawSource, pitchSource: sample.pose.pitchSource,
 			eyes: Self.eyeOpenness(sample.landmarks), mouth: Self.mouthOpenness(sample.landmarks),
-			gaze: action.isLook ? (eyes2D?.x ?? Self.gazeOffset(sample.landmarks)) : nil)
+			gaze: gaze)
 	}
 
 	package func prepareBaseline(yaw: Double, pitch: Double, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double? = nil) {
@@ -297,13 +303,33 @@ package final class LivenessChallenge {
 	/// Feed each frame. Sets `isComplete` once the current action has been seen.
 	@discardableResult
 	package func consume(_ sample: FaceSample) -> ConsumeResult {
-		avoidLookWhenFar(sample)
-		let eyes2D = action.isLook ? pupilGazeProvider(sample) : nil
-		frameGazeY = eyes2D?.y
+		consume(sample, readGaze: { pupilGazeProvider(sample) })
+	}
+
+	@discardableResult
+	package func consume(_ sample: FaceSample, gaze: PupilLocator.Gaze?) -> ConsumeResult {
+		consume(sample, readGaze: { gaze })
+	}
+
+	private func consume(_ sample: FaceSample, readGaze: () -> PupilLocator.Gaze?) -> ConsumeResult {
+		let gaze = gazeForFrame(sample, readGaze: readGaze)
 		return consumeFrame(yaw: sample.pose.yaw, pitch: sample.pose.pitch,
 			yawSource: sample.pose.yawSource, pitchSource: sample.pose.pitchSource,
 			eyes: Self.eyeOpenness(sample.landmarks), mouth: Self.mouthOpenness(sample.landmarks),
-			gaze: action.isLook ? (eyes2D?.x ?? Self.gazeOffset(sample.landmarks)) : nil)
+			gaze: gaze)
+	}
+
+	/// Preflight for callers that measure pixels off the main actor. The action can
+	/// still use landmark gaze when eye width is unavailable.
+	package func needsPupilGaze(_ sample: FaceSample) -> Bool {
+		action.isLook && (eyeWidthProvider(sample) ?? 0) >= Self.lookMinEyeWidth
+	}
+
+	private func gazeForFrame(_ sample: FaceSample, readGaze: () -> PupilLocator.Gaze?) -> Double? {
+		avoidLookWhenFar(sample)
+		let measurement = action.isLook ? readGaze() : nil
+		frameGazeY = measurement?.y
+		return action.isLook ? (measurement?.x ?? Self.gazeOffset(sample.landmarks)) : nil
 	}
 
 	@discardableResult

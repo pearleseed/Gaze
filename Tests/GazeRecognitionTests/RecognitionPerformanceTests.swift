@@ -258,6 +258,40 @@ struct FaceAlignerRenderingTests {
 
 @Suite("Recognition & Core ML Performance")
 struct RecognitionPerformanceTests {
+	@Test(arguments: [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
+	func pupilLocatorMatchesPackedLumaOnConcaveOutline(format: OSType) throws {
+		let width = 62, height = 48
+		let bgra = try makePixelBuffer(width: width, height: height)
+		var planarBuffer: CVPixelBuffer?
+		try #require(CVPixelBufferCreate(kCFAllocatorDefault, width, height, format,
+			[kCVPixelBufferBytesPerRowAlignmentKey: 128] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
+		let planar = try #require(planarBuffer)
+		func fill(_ buffer: CVPixelBuffer, isPlanar: Bool) throws {
+			try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+			defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
+			let address = try #require(isPlanar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+				: CVPixelBufferGetBaseAddress(buffer))
+			let stride = isPlanar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
+			let channels = isPlanar ? 1 : 4
+			for y in 0..<height {
+				for x in 0..<width {
+					let luma = y >= 14 && (25..<35).contains(x) ? 0 : (15..<23).contains(x) ? 40 : 160
+					memset(address.advanced(by: y * stride + x * channels), Int32(luma), channels)
+				}
+			}
+		}
+		try fill(bgra, isPlanar: false)
+		try fill(planar, isPlanar: true)
+
+		// The dark middle lies outside the outline. Its pixels would dominate if each
+		// scanline were filled by one min-to-max span instead of crossing pairs.
+		let outline = [(10, 10), (10, 32), (23, 32), (23, 14), (37, 14), (37, 32), (50, 32), (50, 10)]
+			.map { CGPoint(x: $0.0, y: $0.1) }
+		let packedOffset = try #require(PupilLocator.offset(inEye: outline, pixelBuffer: bgra))
+		let planarOffset = try #require(PupilLocator.offset(inEye: outline, pixelBuffer: planar))
+		#expect(abs(planarOffset - packedOffset) < 0.000_001)
+		#expect(packedOffset < -0.15)
+	}
 
 	@Test func warmUpOnceCoalescesTenConcurrentCallersAndRewarmsAfterIdleUnload() async {
 		let loadCount = Mutex(0)
