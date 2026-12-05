@@ -96,8 +96,9 @@ package struct LockScreenPlayer: View {
 				shape.fill(Theme.settingsGroupFill)
 			} else if appearance == .glass {
 				shape.fill(.ultraThinMaterial)
-				shape.fill(LinearGradient(
-					colors: [Theme.scrim(0.80), Theme.scrim(0.67)], startPoint: .top, endPoint: .bottom))
+				shape.fill(
+					LinearGradient(
+						colors: [Theme.scrim(0.80), Theme.scrim(0.67)], startPoint: .top, endPoint: .bottom))
 			} else {
 				shape.fill(Theme.settingsGroupFill)
 			}
@@ -140,8 +141,9 @@ package struct LockScreenPlayer: View {
 							scrubbedPosition = nil
 							onSeek(min(position, duration))
 						}
-					}
-				) { Text("Playback position") }
+					},
+					label: { Text("Playback position") }
+				)
 				.labelsHidden()
 				.controlSize(.mini)
 				.tint(Theme.accent)

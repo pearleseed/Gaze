@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 /// The companion for the tour demos: idles with its usual curiosity, and eases its whole
 /// face toward `look` (-1 left, 1 right) and into a smile with `happy`.
@@ -29,11 +29,13 @@ struct GazeLookingCompanion: View {
 		Group {
 			if rendererFailed {
 				TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion)) { context in
-					GazeFaceDrawing(pose: sampler(context.date.timeIntervalSinceReferenceDate).face,
+					GazeFaceDrawing(
+						pose: sampler(context.date.timeIntervalSinceReferenceDate).face,
 						motion: .resting, material: .ink, bodyOpacity: 0.68)
 				}
 			} else {
-				GazeCompanionRenderer(pose: sampler, running: !reduceMotion, material: .ink,
+				GazeCompanionRenderer(
+					pose: sampler, running: !reduceMotion, material: .ink,
 					opacity: 0.68, failure: { _ in rendererFailed = true })
 			}
 		}
@@ -54,12 +56,17 @@ struct GazeLookingCompanion: View {
 
 	private func current(at time: TimeInterval) -> Target {
 		let progress = Self.ease(min(1, max(0, (time - changedAt) / Self.easeDuration)))
-		return Target(look: from.look + (to.look - from.look) * progress,
+		return Target(
+			look: from.look + (to.look - from.look) * progress,
 			smile: from.smile + (to.smile - from.smile) * progress)
 	}
 
 	private func makeSampler() -> (TimeInterval) -> GazeCompanionPose {
-		let start = start, from = from, to = to, changedAt = changedAt, reduced = reduceMotion
+		let start = start
+		let from = from
+		let to = to
+		let changedAt = changedAt
+		let reduced = reduceMotion
 		return { time in
 			let progress = reduced ? 1 : Self.ease(min(1, max(0, (time - changedAt) / Self.easeDuration)))
 			let look = from.look + (to.look - from.look) * progress

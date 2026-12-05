@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeLockScreen
+import SwiftUI
 
 /// The "How unlock works" tour page, played live: the real lock-screen panel drops from
 /// the notch, asks for a movement, and unlocks, on a loop. Camera-free; nothing here can
@@ -20,7 +20,10 @@ struct GazeTourUnlockDemo: View {
 	private static let steps: [(NotchCapsuleModel.Phase, Duration)] = [
 		(.locked, .seconds(1)),
 		(.scanning, .seconds(1.6)),
-		(.challenge(prompt: "Turn slightly left", symbol: "arrow.left", hintX: -1, hintY: 0, pulses: true), .seconds(2.2)),
+		(
+			.challenge(prompt: "Turn slightly left", symbol: "arrow.left", hintX: -1, hintY: 0, pulses: true),
+			.seconds(2.2)
+		),
 		(.success, .seconds(1.4)),
 		(.unlocked, .seconds(1)),
 	]

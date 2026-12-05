@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import GazeApp
 
 @Suite("Settings Search Index")
@@ -14,11 +15,13 @@ struct SettingsSearchTests {
 		#expect(all.allSatisfy { panes.contains($0.pane) }, "every destination is a real SettingsPane raw value")
 		#expect(Set(all.map(\.pane)) == panes, "every pane is reachable from search")
 		let sections: Set<String> = [
-			"hero", "unlockSection", "movementsSection", "permissionsSection", "securitySection", "websitePasswordsSection",
+			"hero", "unlockSection", "movementsSection", "permissionsSection", "securitySection",
+			"websitePasswordsSection",
 			"browserConnectionSection", "vaultPasswordsSection",
 			"behaviourSection", "onboardingSection", "updatesSection",
 			"appearanceSection", "NotchSettingsSection", "creditsSection", "aboutSection",
-			"appLockSection", "appLockListSection", "appLockOptionsSection", "websiteLockSection", "unlockAttemptsSection",
+			"appLockSection", "appLockListSection", "appLockOptionsSection", "websiteLockSection",
+			"unlockAttemptsSection",
 		]
 		#expect(all.allSatisfy { sections.contains($0.section) }, "every section is a real detail anchor")
 		#expect(all.allSatisfy { !$0.title.isEmpty && !$0.subtitle.isEmpty }, "every item has a title and subtitle")
@@ -32,13 +35,15 @@ struct SettingsSearchTests {
 
 	@Test func requiredTopicQueriesAndEnrolmentDestination() throws {
 		#expect(ids(SettingsSearchItem.results(for: "password")).contains("password"))
-		let website = try #require(SettingsSearchItem.results(for: "website password").first(where: { $0.id == "website-passwords" }))
+		let website = try #require(
+			SettingsSearchItem.results(for: "website password").first(where: { $0.id == "website-passwords" }))
 		#expect(website.pane == "security" && website.section == "websitePasswordsSection")
 		let browser = try #require(SettingsSearchItem.results(for: "chrome").first)
 		#expect(browser.pane == "security" && browser.section == "browserConnectionSection")
 		let vault = try #require(SettingsSearchItem.results(for: "bitwarden").first)
 		#expect(vault.pane == "security" && vault.section == "vaultPasswordsSection")
-		let siteLock = try #require(SettingsSearchItem.results(for: "locked websites").first(where: { $0.id == "website-lock" }))
+		let siteLock = try #require(
+			SettingsSearchItem.results(for: "locked websites").first(where: { $0.id == "website-lock" }))
 		#expect(siteLock.pane == "apps" && siteLock.section == "websiteLockSection")
 		let brave = try #require(SettingsSearchItem.results(for: "brave").first)
 		#expect(brave.pane == "security" && brave.section == "browserConnectionSection")

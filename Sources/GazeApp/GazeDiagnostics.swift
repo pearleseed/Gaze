@@ -24,14 +24,16 @@ enum GazeDiagnostics {
 		]
 		let defaults = UserDefaults.standard
 		for key in settingKeys {
-			let value = defaults.object(forKey: key).map { "\($0)".replacingOccurrences(of: "\n", with: " ") } ?? "default"
+			let value =
+				defaults.object(forKey: key).map { "\($0)".replacingOccurrences(of: "\n", with: " ") } ?? "default"
 			lines.append("\(key): \(value)")
 		}
 		lines.append("")
 		lines.append(try await recentLog())
 
 		let name = "Gaze Diagnostics \(Date().formatted(.iso8601.year().month().day())).txt"
-		let desktop = FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
+		let desktop =
+			FileManager.default.urls(for: .desktopDirectory, in: .userDomainMask).first
 			?? FileManager.default.temporaryDirectory
 		let url = desktop.appendingPathComponent(name)
 		try lines.joined(separator: "\n").write(to: url, atomically: true, encoding: .utf8)
@@ -42,14 +44,18 @@ enum GazeDiagnostics {
 		try await Task.detached(priority: .userInitiated) {
 			let process = Process()
 			process.executableURL = URL(fileURLWithPath: "/usr/bin/log")
-			process.arguments = ["show", "--last", "24h", "--style", "compact",
-				"--predicate", "subsystem == \"\(AppIdentity.loggerSubsystem)\""]
+			process.arguments = [
+				"show", "--last", "24h", "--style", "compact",
+				"--predicate", "subsystem == \"\(AppIdentity.loggerSubsystem)\"",
+			]
 			let pipe = Pipe()
 			process.standardOutput = pipe
 			process.standardError = pipe
 			try process.run()
 			let data = pipe.fileHandleForReading.readDataToEndOfFile()
 			process.waitUntilExit()
+			// Lossy on purpose: keep readable output even if the tool prints stray non-UTF-8 bytes.
+			// swiftlint:disable:next optional_data_string_conversion
 			return String(decoding: data, as: UTF8.self)
 		}.value
 	}
@@ -59,6 +65,8 @@ enum GazeDiagnostics {
 		sysctlbyname("hw.model", nil, &size, nil, 0)
 		var bytes = [UInt8](repeating: 0, count: max(size, 1))
 		sysctlbyname("hw.model", &bytes, &size, nil, 0)
+		// A NUL-terminated C buffer; `String(cString:)` over arrays is deprecated.
+		// swiftlint:disable:next optional_data_string_conversion
 		return String(decoding: bytes.prefix(while: { $0 != 0 }), as: UTF8.self)
 	}
 }

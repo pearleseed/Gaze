@@ -24,9 +24,11 @@ package enum Keystrokes {
 		}
 	) throws -> [CGEvent] {
 		guard !password.isEmpty else { throw PreparationError.emptyPassword }
-		guard !password.unicodeScalars.contains(where: {
-			$0.value < 0x20 || (0x7F...0x9F).contains($0.value)
-		}) else { throw PreparationError.unsupportedControlCharacter }
+		guard
+			!password.unicodeScalars.contains(where: {
+				$0.value < 0x20 || (0x7F...0x9F).contains($0.value)
+			})
+		else { throw PreparationError.unsupportedControlCharacter }
 		guard let source = makeSource(),
 			let textDown = makeEvent(source, 0, true),
 			let textUp = makeEvent(source, 0, false),
@@ -76,8 +78,10 @@ package enum Keystrokes {
 			let commandUpAgain = makeEvent(source, command, false)
 		else { throw PreparationError.eventUnavailable }
 
-		let events = [commandDown, rightDown, rightUp, commandUp,
-			commandDownAgain, deleteDown, deleteUp, commandUpAgain]
+		let events = [
+			commandDown, rightDown, rightUp, commandUp,
+			commandDownAgain, deleteDown, deleteUp, commandUpAgain,
+		]
 		for event in events {
 			event.flags = []
 			event.setIntegerValueField(.keyboardEventAutorepeat, value: 0)

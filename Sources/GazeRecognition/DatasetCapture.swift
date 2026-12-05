@@ -75,8 +75,9 @@ package final class DatasetCapture {
 		// shows them as slashes and shell tools need them escaped.
 		let stamp = ISO8601DateFormatter.string(
 			from: Date(), timeZone: .current,
-			formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime])
-			.replacingOccurrences(of: ":", with: "-")
+			formatOptions: [.withFullDate, .withTime, .withColonSeparatorInTime]
+		)
+		.replacingOccurrences(of: ":", with: "-")
 		let name = "\(label.rawValue)-\(stamp)"
 		let directory = root.appending(path: name, directoryHint: .isDirectory)
 
@@ -136,8 +137,10 @@ package final class DatasetCapture {
 		// Quality 0.95, not 1.0. The artefacts this model learns from are fine —
 		// moiré, pixel grids — and heavy JPEG compression erases exactly those. The
 		// last few percent of quality costs little and is the part that matters.
-		return context.jpegRepresentation(of: image, colorSpace: space, options: [
-			kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95,
-		])
+		return context.jpegRepresentation(
+			of: image, colorSpace: space,
+			options: [
+				kCGImageDestinationLossyCompressionQuality as CIImageRepresentationOption: 0.95
+			])
 	}
 }

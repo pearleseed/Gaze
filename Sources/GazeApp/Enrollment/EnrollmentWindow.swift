@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeCore
 import GazeRecognition
+import SwiftUI
 
 /// Wraps the enrolment flow so it can dismiss its own window.
 struct EnrollmentWindow: View {

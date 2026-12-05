@@ -1,5 +1,5 @@
-import AppKit
 import AVFoundation
+import AppKit
 import GazeCore
 
 extension SettingsView {
@@ -15,7 +15,8 @@ extension GazeBrand {
 	/// until it is indexed, so under capture it reads the Gaze icon file directly.
 	static var appIcon: NSImage {
 		if ProductCaptureDemo.isOn, let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-		   let icon = NSImage(contentsOf: url) {
+			let icon = NSImage(contentsOf: url)
+		{
 			return icon
 		}
 		return NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)

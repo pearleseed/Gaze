@@ -17,7 +17,7 @@ import Foundation
 ///   window: an unknown interval must never sit inside proven absence.
 /// - Stale (older than `maximumAge`), future (`capturedAt` after `observedAt`)
 ///   and out-of-order captures restart the window.
-	/// - Fresh repeats carry no new evidence
+/// - Fresh repeats carry no new evidence
 ///   and change nothing. The watcher polls, so most polls re-read the frame it
 ///   already fed in; those must neither extend nor destroy the proof.
 ///
@@ -115,7 +115,8 @@ package struct PresenceAbsenceGate: Equatable, Sendable {
 		guard requiredAbsence.isFinite, requiredAbsence > 0,
 			maximumAge.isFinite, maximumAge >= 0, maximumGap.isFinite, maximumGap > 0,
 			observation.capturedAt.isFinite, observation.observedAt.isFinite,
-			age >= 0, age <= maximumAge, observation.sample == .noFace else {
+			age >= 0, age <= maximumAge, observation.sample == .noFace
+		else {
 			lastFrameID = max(lastFrameID ?? 0, observation.frameID)
 			reset()
 			return .needMore

@@ -86,8 +86,9 @@ package struct WindowGlass: View {
 				VStack(spacing: 0) {
 					LinearGradient(
 						colors: [.white.opacity(0.22), .clear],
-						startPoint: .top, endPoint: .bottom)
-						.frame(height: 90)
+						startPoint: .top, endPoint: .bottom
+					)
+					.frame(height: 90)
 					Spacer(minLength: 0)
 				}
 				.blendMode(.plusLighter)

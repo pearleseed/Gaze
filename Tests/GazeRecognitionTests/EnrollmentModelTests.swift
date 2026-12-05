@@ -7,6 +7,7 @@ import GazeRecognition
 import Synchronization
 import Testing
 import Vision
+
 @testable import GazeApp
 
 private final class EnrollmentFixtureEmbedder: FaceEmbedder {
@@ -61,12 +62,15 @@ private struct AsyncEnrollmentFixtureEmbedder: FaceEmbedder {
 private final class AsyncTestGate {
 	var continuation: CheckedContinuation<Void, Never>?
 	func wait() async { await withCheckedContinuation { continuation = $0 } }
-	func release() { continuation?.resume(); continuation = nil }
+	func release() {
+		continuation?.resume()
+		continuation = nil
+	}
 }
 
 @Suite("Enrollment Model & Setup Session Lifecycle")
 struct EnrollmentModelTests {
-	private nonisolated static func makeBaseFixture() throws -> (CVPixelBuffer, VNFaceLandmarks2D) {
+	nonisolated private static func makeBaseFixture() throws -> (CVPixelBuffer, VNFaceLandmarks2D) {
 		var pixelBuffer: CVPixelBuffer?
 		let status = CVPixelBufferCreate(
 			kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pixelBuffer
@@ -105,9 +109,11 @@ struct EnrollmentModelTests {
 		let (buffer, _) = try Self.makeBaseFixture()
 		let embedder = EnrollmentFixtureEmbedder()
 		let model = EnrollmentModel(embedder: embedder)
-		let missingPose = FacePose(yaw: .nan, pitch: .nan, roll: .nan,
+		let missingPose = FacePose(
+			yaw: .nan, pitch: .nan, roll: .nan,
 			yawSource: .unavailable, pitchSource: .unavailable, rollSource: .unavailable)
-		let tiny = FaceSample(landmarks: nil,
+		let tiny = FaceSample(
+			landmarks: nil,
 			boundingBox: CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05),
 			pose: missingPose, quality: 0, hasQualityMeasurement: false, pixelBuffer: buffer)
 
@@ -296,7 +302,10 @@ struct EnrollmentModelTests {
 		}
 
 		for quality: Float in [.nan, .infinity, -1, 0, 0.34, 1.1] {
-			model.consume(makeSample(buffer: buffer, landmarks: landmarks, quality: quality, pose: FacePose(yaw: 0.3, pitch: 0, roll: 0)))
+			model.consume(
+				makeSample(
+					buffer: buffer, landmarks: landmarks, quality: quality, pose: FacePose(yaw: 0.3, pitch: 0, roll: 0))
+			)
 			#expect(model.progress == savedProgress && embedder.calls == savedCalls)
 		}
 
@@ -345,7 +354,8 @@ struct EnrollmentModelTests {
 		let (buffer, landmarks) = try Self.makeBaseFixture()
 		let frontal = makeSample(buffer: buffer, landmarks: landmarks)
 		let blurred = makeSample(buffer: buffer, landmarks: landmarks, quality: 0.34)
-		let small = makeSample(buffer: buffer, landmarks: landmarks, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.1))
+		let small = makeSample(
+			buffer: buffer, landmarks: landmarks, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.1))
 
 		let guidanceEmbedder = EnrollmentFixtureEmbedder()
 		let guidance = EnrollmentModel(embedder: guidanceEmbedder)
@@ -438,9 +448,9 @@ struct EnrollmentModelTests {
 		var cancelled = false
 		work.run { _ in
 			started = true
-			do { try await Task.sleep(for: .seconds(60)) }
-			catch is CancellationError { cancelled = true }
-			catch { Issue.record("Unexpected fixture error: \(error)") }
+			do { try await Task.sleep(for: .seconds(60)) } catch is CancellationError { cancelled = true } catch {
+				Issue.record("Unexpected fixture error: \(error)")
+			}
 		}
 		await waitUntil { started }
 		work.cancel()
@@ -480,9 +490,13 @@ struct EnrollmentModelTests {
 		var lifetimeCancelled = false
 		lifetime?.run { _ in
 			lifetimeStarted = true
-			do { try await Task.sleep(for: .seconds(60)) }
-			catch is CancellationError { lifetimeCancelled = true }
-			catch { Issue.record("Unexpected fixture error: \(error)") }
+			do {
+				try await Task.sleep(for: .seconds(60))
+			} catch is CancellationError {
+				lifetimeCancelled = true
+			} catch {
+				Issue.record("Unexpected fixture error: \(error)")
+			}
 		}
 		await waitUntil { lifetimeStarted }
 		lifetime = nil

@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 /// The Credits pane: the people whose work this is built on.
 ///
@@ -201,8 +201,7 @@ struct SettingsCreditsPane: View {
 					if let icon = creditPortrait(app.icon) {
 						Image(nsImage: icon)
 							.resizable()
-							.interpolation(.high)
-							.aspectRatio(contentMode: .fill)
+							.interpolation(.high).scaledToFill()
 							.frame(width: 20, height: 20)
 							.clipShape(.rect(cornerRadius: 5, style: .continuous))
 							.accessibilityHidden(true)

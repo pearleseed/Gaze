@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeCore
 import GazeDesign
+import SwiftUI
 
 /// Compact visual choices for the Appearance theme row.
 ///
@@ -20,7 +20,9 @@ struct ThemePreviewPicker: View {
 		LazyVGrid(columns: columns, spacing: 12) {
 			ForEach(Preferences.AppTheme.allCases, id: \.self) { theme in
 				let isSelected = theme == selection
-				Button { selection = theme } label: {
+				Button {
+					selection = theme
+				} label: {
 					VStack(spacing: 5) {
 						ThemePreviewThumbnail(theme: theme, isSelected: isSelected)
 						Text(theme.title)

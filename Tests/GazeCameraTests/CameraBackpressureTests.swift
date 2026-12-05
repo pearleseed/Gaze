@@ -114,7 +114,8 @@ struct CameraBackpressureTests {
 			visionYaw: .nan, visionPitch: nil, visionRoll: nil,
 			estimate: {
 				estimateCalls += 1
-				return FacePose(yaw: 0.2, pitch: 0.3, roll: .nan,
+				return FacePose(
+					yaw: 0.2, pitch: 0.3, roll: .nan,
 					yawSource: .landmarkEstimate, pitchSource: .landmarkEstimate, rollSource: .unavailable)
 			}()
 		)
@@ -129,7 +130,8 @@ struct CameraBackpressureTests {
 		let tinyBox = CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05)
 		let runner = CountingVisionRunner(faces: [VNFaceObservation(boundingBox: tinyBox)])
 		let emitted = Mutex<SampleProxy.Output?>(nil)
-		let proxy = SampleProxy(analysisMode: .full, makeVisionRunner: { _ in runner },
+		let proxy = SampleProxy(
+			analysisMode: .full, makeVisionRunner: { _ in runner },
 			onOutput: { output in emitted.withLock { $0 = output } })
 
 		let capturedAt = ContinuousClock.now
@@ -155,7 +157,8 @@ struct CameraBackpressureTests {
 		let largest = CGRect(x: 0.1, y: 0.2, width: 0.35, height: 0.4)
 		let tiny = CGRect(x: 0.9, y: 0.2, width: 0.04, height: 0.06)
 		let runner = CountingVisionRunner(faces: [smaller, largest, tiny].map { VNFaceObservation(boundingBox: $0) })
-		let proxy = SampleProxy(analysisMode: .full, allowsBystanders: true,
+		let proxy = SampleProxy(
+			analysisMode: .full, allowsBystanders: true,
 			makeVisionRunner: { _ in runner }, onOutput: { _ in })
 
 		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: .now)
@@ -167,7 +170,8 @@ struct CameraBackpressureTests {
 		let face = VNFaceObservation(boundingBox: CGRect(x: 0.45, y: 0.45, width: 0.05, height: 0.05))
 		let runner = CountingVisionRunner(faces: [face])
 		let emitted = Mutex<SampleProxy.Output?>(nil)
-		let proxy = SampleProxy(analysisMode: .presenceOnly, makeVisionRunner: { _ in runner },
+		let proxy = SampleProxy(
+			analysisMode: .presenceOnly, makeVisionRunner: { _ in runner },
 			onOutput: { output in emitted.withLock { $0 = output } })
 
 		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: .now)
@@ -181,7 +185,8 @@ struct CameraBackpressureTests {
 	}
 
 	@Test func rectangleOnlySampleDoesNotBecomeUsableAtAnAcceptedDistance() throws {
-		let sample = FaceSample(landmarks: nil, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
+		let sample = FaceSample(
+			landmarks: nil, boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.4, height: 0.4),
 			pose: .zero, quality: 0, hasQualityMeasurement: false, pixelBuffer: try makeStubPixelBuffer())
 
 		#expect(FrameQuality.rejection(sample) == .invalidMeasurements)
@@ -318,7 +323,8 @@ struct CameraBackpressureTests {
 		expected: PresenceObservation.Verdict
 	) {
 		#expect(
-			SampleProxy.presenceVerdict(detectedCount: detectedCount, detectionSucceeded: detectionSucceeded) == expected
+			SampleProxy.presenceVerdict(detectedCount: detectedCount, detectionSucceeded: detectionSucceeded)
+				== expected
 		)
 	}
 
@@ -482,7 +488,8 @@ struct CameraBackpressureTests {
 		let waiter = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
 
 		let capturedAt = ContinuousClock.now
-		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation,
+		controller.deliver(
+			.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation,
 			now: capturedAt.advanced(by: .milliseconds(510)))
 
 		#expect(await waiter.value)
@@ -546,7 +553,8 @@ struct CameraBackpressureTests {
 		// resolve the waiter before its timeout task runs. The lease clock is separate.
 		func blockMainActor() { Thread.sleep(forTimeInterval: 0.03) }
 		blockMainActor()
-		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation, now: capturedAt)
+		controller.deliver(
+			.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation, now: capturedAt)
 
 		#expect(await !expired.value)
 		#expect(await pending.value)
@@ -629,7 +637,8 @@ struct CameraBackpressureTests {
 		let capturedAt = ContinuousClock.now
 		let deliveredAt = capturedAt.advanced(by: .milliseconds(510))
 
-		let presenceController = CameraController(accessScope: .foreground, allowsBystanders: true, analysisMode: .presenceOnly)
+		let presenceController = CameraController(
+			accessScope: .foreground, allowsBystanders: true, analysisMode: .presenceOnly)
 		var observedPresence: [PresenceObservation] = []
 		var observedAbsence: [FaceAbsence?] = []
 		presenceController.onPresenceObserved = { observedPresence.append($0) }

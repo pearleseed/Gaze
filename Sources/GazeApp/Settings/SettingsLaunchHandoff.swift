@@ -1,6 +1,6 @@
 import AppKit
-import os
 import GazeCore
+import os
 
 /// Narrow foreground handoff: a same-bundle foreground launch reuses the already-running
 /// app instead of starting a second full service stack.
@@ -87,7 +87,7 @@ enum SettingsLaunchHandoff {
 		let ordered = (sameBundle.isEmpty ? running : sameBundle)
 			.sorted {
 				switch ($0.launchDate, $1.launchDate) {
-				case let (first?, second?):
+				case (let first?, let second?):
 					return first != second
 						? first < second
 						: $0.processIdentifier < $1.processIdentifier
@@ -105,7 +105,8 @@ enum SettingsLaunchHandoff {
 		}
 		target.activate()
 		if !NSWorkspace.shared.open(bundleURL) {
-			logger.notice("Settings launch handoff could not reopen the running app; exiting without starting services.")
+			logger.notice(
+				"Settings launch handoff could not reopen the running app; exiting without starting services.")
 		}
 		return true
 	}

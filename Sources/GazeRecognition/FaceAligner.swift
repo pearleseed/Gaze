@@ -28,23 +28,28 @@ package enum FaceAligner {
 		cropPools.withLock { pools in
 			if pools[side] == nil {
 				let poolAttributes = [kCVPixelBufferPoolMinimumBufferCountKey: 2] as CFDictionary
-				let bufferAttributes = [
-					kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
-					kCVPixelBufferWidthKey: side,
-					kCVPixelBufferHeightKey: side,
-					kCVPixelBufferIOSurfacePropertiesKey: [:],
-					kCVPixelBufferCGImageCompatibilityKey: true,
-					kCVPixelBufferCGBitmapContextCompatibilityKey: true,
-				] as CFDictionary
+				let bufferAttributes =
+					[
+						kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+						kCVPixelBufferWidthKey: side,
+						kCVPixelBufferHeightKey: side,
+						kCVPixelBufferIOSurfacePropertiesKey: [:],
+						kCVPixelBufferCGImageCompatibilityKey: true,
+						kCVPixelBufferCGBitmapContextCompatibilityKey: true,
+					] as CFDictionary
 				var pool: CVPixelBufferPool?
-				guard CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttributes, bufferAttributes, &pool)
-					== kCVReturnSuccess, let pool else { return nil }
+				guard
+					CVPixelBufferPoolCreate(kCFAllocatorDefault, poolAttributes, bufferAttributes, &pool)
+						== kCVReturnSuccess, let pool
+				else { return nil }
 				pools[side] = pool
 			}
 			guard let pool = pools[side] else { return nil }
 			var buffer: CVPixelBuffer?
-			guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
-				== kCVReturnSuccess else { return nil }
+			guard
+				CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+					== kCVReturnSuccess
+			else { return nil }
 			return buffer
 		}
 	}
@@ -75,9 +80,9 @@ package enum FaceAligner {
 
 		// Landmarks are normalised to the bounding box; lift them into image space.
 		// Vision and Core Image share a lower-left origin, so no flip is needed.
-		func toImage(_ p: CGPoint) -> CGPoint {
-			let boxX: CGFloat = box.minX + p.x * box.width
-			let boxY: CGFloat = box.minY + p.y * box.height
+		func toImage(_ point: CGPoint) -> CGPoint {
+			let boxX: CGFloat = box.minX + point.x * box.width
+			let boxY: CGFloat = box.minY + point.y * box.height
 			let x: CGFloat = boxX * extent.width + extent.minX
 			let y: CGFloat = boxY * extent.height + extent.minY
 			return CGPoint(x: x, y: y)
@@ -144,7 +149,9 @@ package enum FaceAligner {
 	///
 	/// No rotation either. A held phone is often slightly tilted, and that tilt is
 	/// evidence — straightening it throws the evidence away.
-	package static func contextCrop(_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin) -> CVPixelBuffer? {
+	package static func contextCrop(_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin)
+		-> CVPixelBuffer?
+	{
 		contextCropWithFaceRect(sample, side: side, margin: margin)?.crop
 	}
 
@@ -153,11 +160,13 @@ package enum FaceAligner {
 		_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin
 	) -> (crop: CVPixelBuffer, faceRect: CGRect)? {
 		guard (16...1024).contains(side), margin.isFinite, margin > 0,
-			let (crop, face) = contextWindow(sample, margin: margin) else { return nil }
+			let (crop, face) = contextWindow(sample, margin: margin)
+		else { return nil }
 		let image = CIImage(cvPixelBuffer: sample.pixelBuffer)
 
 		let scale = CGFloat(side) / crop.width
-		let rendered = image
+		let rendered =
+			image
 			.cropped(to: crop)
 			.transformed(by: CGAffineTransform(translationX: -crop.minX, y: -crop.minY))
 			.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -187,7 +196,8 @@ package enum FaceAligner {
 			width: box.width * extent.width,
 			height: box.height * extent.height)
 		guard [faceRect.minX, faceRect.minY, faceRect.width, faceRect.height].allSatisfy(\.isFinite),
-			faceRect.width > 1, faceRect.height > 1 else { return nil }
+			faceRect.width > 1, faceRect.height > 1
+		else { return nil }
 
 		// Square, so the model never sees the aspect ratio stretched — a stretched
 		// pixel grid is itself a moiré-like artefact and would be learned as one.
@@ -213,7 +223,11 @@ package enum FaceAligner {
 	/// Same geometry as `contextCrop(_:side:margin:)` by construction — both go
 	/// through `contextWindow` — so the rectangle the bezel cue overlaps against the
 	/// face is the face as the crop actually rendered it, including the edge slide.
-	package static func contextFaceRect(_ sample: FaceSample, side: Int, margin: CGFloat = contextCropMargin) -> CGRect? {
+	package static func contextFaceRect(
+		_ sample: FaceSample,
+		side: Int,
+		margin: CGFloat = contextCropMargin
+	) -> CGRect? {
 		guard let (crop, face) = contextWindow(sample, margin: margin) else { return nil }
 		return faceRectInCrop(face, crop: crop, scale: CGFloat(side) / crop.width)
 	}

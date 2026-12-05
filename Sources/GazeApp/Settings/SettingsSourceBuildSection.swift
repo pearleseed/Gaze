@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeDesign
 import GazeUpdates
+import SwiftUI
 
 struct SettingsSourceBuildSection: View {
 	let updates: RepoRevealHelper

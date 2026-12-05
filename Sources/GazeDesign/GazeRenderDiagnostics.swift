@@ -34,7 +34,12 @@ package struct GazeRenderDiagnostics: Sendable {
 
 	package init() {}
 
-	package mutating func record(start: Double, end: Double, outcome: Outcome, drawableSeconds: Double = 0) -> Summary? {
+	package mutating func record(
+		start: Double,
+		end: Double,
+		outcome: Outcome,
+		drawableSeconds: Double = 0
+	) -> Summary? {
 		guard start.isFinite, end.isFinite, end >= start else { return nil }
 		if let previousCallback, start < previousCallback { self = Self() }
 		if beganAt == nil { beganAt = start }
@@ -64,7 +69,8 @@ package struct GazeRenderDiagnostics: Sendable {
 		guard callbacks > 0 else { return nil }
 		let sorted = intervals.sorted()
 		let p95 = sorted.isEmpty ? 0 : sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))]
-		let summary = Summary(callbacks: callbacks, submitted: submitted, busy: busy,
+		let summary = Summary(
+			callbacks: callbacks, submitted: submitted, busy: busy,
 			unavailable: unavailable, failed: failed, intervalP95Milliseconds: p95 * 1000,
 			intervalMaxMilliseconds: intervalMax * 1000, drawMaxMilliseconds: drawMax * 1000,
 			drawableMaxMilliseconds: drawableMax * 1000)
@@ -73,6 +79,8 @@ package struct GazeRenderDiagnostics: Sendable {
 	}
 
 	package static func log(_ summary: Summary, context: String, windowVisible: Bool, reason: String = "interval") {
-		logger.notice("Render callbacks; context=\(context, privacy: .public) reason=\(reason, privacy: .public) windowVisible=\(windowVisible) callbacks=\(summary.callbacks) submitted=\(summary.submitted) busy=\(summary.busy) unavailable=\(summary.unavailable) failed=\(summary.failed) intervalP95Ms=\(summary.intervalP95Milliseconds) intervalMaxMs=\(summary.intervalMaxMilliseconds) drawMaxMs=\(summary.drawMaxMilliseconds) drawableMaxMs=\(summary.drawableMaxMilliseconds). Not presented-frame timing.")
+		logger.notice(
+			"Render callbacks; context=\(context, privacy: .public) reason=\(reason, privacy: .public) windowVisible=\(windowVisible) callbacks=\(summary.callbacks) submitted=\(summary.submitted) busy=\(summary.busy) unavailable=\(summary.unavailable) failed=\(summary.failed) intervalP95Ms=\(summary.intervalP95Milliseconds) intervalMaxMs=\(summary.intervalMaxMilliseconds) drawMaxMs=\(summary.drawMaxMilliseconds) drawableMaxMs=\(summary.drawableMaxMilliseconds). Not presented-frame timing."
+		)
 	}
 }

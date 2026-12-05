@@ -40,7 +40,8 @@ extension LockWatcher {
 			let fraction: Int64 = parts.attoseconds / 1_000_000_000_000_000
 			return String(whole + fraction) + "ms"
 		}
-		let line = "outcome=\(outcome) camera=\(ms(self.cameraRunningAt)) firstFrame=\(ms(self.firstFrameAt))"
+		let line =
+			"outcome=\(outcome) camera=\(ms(self.cameraRunningAt)) firstFrame=\(ms(self.firstFrameAt))"
 			+ " firstMatch=\(ms(self.firstMatchAt)) submitted=\(ms(self.passwordSubmittedAt))"
 		Self.logger.notice("timing attempt ended \(line, privacy: .public)")
 		resetAttemptTiming()
@@ -162,9 +163,11 @@ internal final class LockAttemptTelemetry {
 	func endTick(start: ContinuousClock.Instant, gapMs: Double, frameID: UInt64) {
 		if renderDiagnostics {
 			let tickStartMs = renderMs(renderClockStart, start)
-			if let window = renderTiming.record(tick: ticks, frameID: frameID,
+			if let window = renderTiming.record(
+				tick: ticks, frameID: frameID,
 				phase: renderPhase, tickStartMs: tickStartMs, capsuleUpdateMs: tickCapsuleMs,
-				callbackGapMs: gapMs, drawableWaitMs: 0, inferenceMs: tickInferenceMs) {
+				callbackGapMs: gapMs, drawableWaitMs: 0, inferenceMs: tickInferenceMs)
+			{
 				LockWatcher.renderTimingLogger.notice("\(window, privacy: .public)")
 			}
 		}
@@ -175,7 +178,10 @@ internal final class LockAttemptTelemetry {
 	}
 
 	func updateCapsule(_ name: String, _ phase: NotchCapsuleModel.Phase) {
-		guard renderDiagnostics else { watcher.capsule.update(phase: phase); return }
+		guard renderDiagnostics else {
+			watcher.capsule.update(phase: phase)
+			return
+		}
 		let started = ContinuousClock.now
 		watcher.capsule.update(phase: phase)
 		tickCapsuleMs += renderMs(started, ContinuousClock.now)
@@ -192,7 +198,8 @@ internal final class LockAttemptTelemetry {
 
 	func recordAntiSpoofUnavailable() {
 		report(.verificationUnavailable)
-		LockWatcher.logger.error("Anti-spoof protection was requested but its model is unavailable. Refusing password submission.")
+		LockWatcher.logger.error(
+			"Anti-spoof protection was requested but its model is unavailable. Refusing password submission.")
 		watcher.capsule.update(phase: .unavailable("Gaze can’t check faces right now."))
 	}
 
@@ -214,19 +221,26 @@ internal final class LockAttemptTelemetry {
 	}
 
 	func showLookConfirmed() {
-		updateCapsule("lookDone", .challenge(prompt: NotchCapsuleModel.Phase.movementDoneCaption,
-			symbol: NotchCapsuleModel.Phase.movementDoneSymbol, hintX: 0, hintY: 0, pulses: false))
+		updateCapsule(
+			"lookDone",
+			.challenge(
+				prompt: NotchCapsuleModel.Phase.movementDoneCaption,
+				symbol: NotchCapsuleModel.Phase.movementDoneSymbol, hintX: 0, hintY: 0, pulses: false))
 	}
 
 	func logMovementProgress(kind: String, challenge: LivenessChallenge, score: Float) {
-		LockWatcher.logger.notice("Movement progress from \(kind, privacy: .public) frame; action=\(challenge.action.prompt, privacy: .public) score=\(score) returning=\(challenge.isReturningToRest).")
+		LockWatcher.logger.notice(
+			"Movement progress from \(kind, privacy: .public) frame; action=\(challenge.action.prompt, privacy: .public) score=\(score) returning=\(challenge.isReturningToRest)."
+		)
 	}
 
 	func recordCameraStalled(camera: CameraController, freshFrames: RecognitionFrameGate) {
 		let receivedFrame = shownAt != nil || freshFrames.hasReceivedFrame
 		report(receivedFrame ? .cameraStalled : .firstFrameTimeout)
 		let stage = receivedFrame ? "running stream" : "first frame"
-		LockWatcher.logger.error("Camera timed out at \(stage, privacy: .public); analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames). No password submitted.")
+		LockWatcher.logger.error(
+			"Camera timed out at \(stage, privacy: .public); analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames). No password submitted."
+		)
 		updateCapsule("unavailable", .unavailable("The camera isn’t responding."))
 	}
 
@@ -236,7 +250,9 @@ internal final class LockAttemptTelemetry {
 		watcher.firstFrameAt = .now
 		let elapsed = cameraRequestedAt.duration(to: .now).components
 		let milliseconds = elapsed.seconds * 1_000 + elapsed.attoseconds / 1_000_000_000_000_000
-		LockWatcher.logger.notice("First fresh camera frame ready after \(milliseconds)ms; analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames).")
+		LockWatcher.logger.notice(
+			"First fresh camera frame ready after \(milliseconds)ms; analyzed=\(camera.analyzedFrames) expired=\(camera.expiredFrames)."
+		)
 		if watcher.capsule.canPresentGuidance {
 			updateCapsule("scanning", .scanning)
 		} else {
@@ -270,10 +286,15 @@ internal final class LockAttemptTelemetry {
 		}
 	}
 
-	func recordStaleInference(continuityIntact: Bool, age: Duration, inferenceStarted: ContinuousClock.Instant, evaluatedAt: ContinuousClock.Instant) {
+	func recordStaleInference(
+		continuityIntact: Bool, age: Duration, inferenceStarted: ContinuousClock.Instant,
+		evaluatedAt: ContinuousClock.Instant
+	) {
 		let duration = inferenceStarted.duration(to: evaluatedAt).components
 		let milliseconds = duration.seconds * 1_000 + duration.attoseconds / 1_000_000_000_000_000
-		LockWatcher.logger.notice("Movement evidence invalidated: continuityIntact=\(continuityIntact) expired=\(age > CameraFrameLease.maximumAge) inferenceMs=\(milliseconds).")
+		LockWatcher.logger.notice(
+			"Movement evidence invalidated: continuityIntact=\(continuityIntact) expired=\(age > CameraFrameLease.maximumAge) inferenceMs=\(milliseconds)."
+		)
 	}
 
 	func recordFrameBest(_ frameBest: Float) {
@@ -281,39 +302,53 @@ internal final class LockAttemptTelemetry {
 	}
 
 	func recordSuspectFrame(score: Float) {
-		LockWatcher.logger.notice("Frame skipped: the photo classifier flagged it (\(String(format: "%.3f", score), privacy: .public)).")
+		LockWatcher.logger.notice(
+			"Frame skipped: the photo classifier flagged it (\(String(format: "%.3f", score), privacy: .public)).")
 		suspectFrames += 1
 	}
 
 	func recordMovementWithdrawn(reason: String) {
 		report(.scanning)
-		updateCapsule("retry", .challenge(prompt: "Face the camera to retry", symbol: "viewfinder",
-			hintX: 0, hintY: 0, pulses: false))
+		updateCapsule(
+			"retry",
+			.challenge(
+				prompt: "Face the camera to retry", symbol: "viewfinder",
+				hintX: 0, hintY: 0, pulses: false))
 		LockWatcher.logger.notice("Movement guidance withdrawn; reacquiring face. reason=\(reason, privacy: .public)")
 	}
 
 	func recordMovementReturn(challenge: LivenessChallenge) {
 		let hint = challenge.guidanceHint
-		updateCapsule("return", .challenge(prompt: challenge.guidancePrompt,
-			symbol: challenge.guidanceSymbol, hintX: hint.x, hintY: hint.y, pulses: hint.pulses,
-			isReturningToRest: true))
-		LockWatcher.logger.notice("Requested movement observed; waiting for return to rest. action=\(challenge.action.prompt, privacy: .public)")
+		updateCapsule(
+			"return",
+			.challenge(
+				prompt: challenge.guidancePrompt,
+				symbol: challenge.guidanceSymbol, hintX: hint.x, hintY: hint.y, pulses: hint.pulses,
+				isReturningToRest: true))
+		LockWatcher.logger.notice(
+			"Requested movement observed; waiting for return to rest. action=\(challenge.action.prompt, privacy: .public)"
+		)
 	}
 
 	func recordMovementFailure(challenge: LivenessChallenge, result: UnlockFrameEvaluator.Result, sample: FaceSample) {
-		let pose = challenge.poseMeasurement(yaw: sample.pose.yaw, pitch: sample.pose.pitch,
+		let pose = challenge.poseMeasurement(
+			yaw: sample.pose.yaw, pitch: sample.pose.pitch,
 			yawSource: sample.pose.yawSource, pitchSource: sample.pose.pitchSource)
-		LockScanDiagnostics.shared.recordMovementFailure(.init(action: challenge.action.prompt,
-			returning: challenge.isReturningToRest, comparedIdentity: result.comparedIdentity,
-			score: result.score, threshold: watcher.store.embedder.matchThreshold,
-			poseOffset: pose?.offset, poseTarget: pose?.target, returnTolerance: pose?.returnTolerance),
+		LockScanDiagnostics.shared.recordMovementFailure(
+			.init(
+				action: challenge.action.prompt,
+				returning: challenge.isReturningToRest, comparedIdentity: result.comparedIdentity,
+				score: result.score, threshold: watcher.store.embedder.matchThreshold,
+				poseOffset: pose?.offset, poseTarget: pose?.target, returnTolerance: pose?.returnTolerance),
 			for: identifier)
 		let failure = result.failure?.rawValue ?? "belowThreshold"
 		if renderDiagnostics {
 			renderTiming.lastIdentity = "\(failure) score=\(result.score) compared=\(result.comparedIdentity)"
 		}
 		let identityAttempt = renderDiagnostics ? " attempt=\(renderAttempt)" : ""
-		LockWatcher.logger.notice("Movement identity check failed; action=\(challenge.action.prompt, privacy: .public) compared=\(result.comparedIdentity) failure=\(failure, privacy: .public) score=\(result.score) returning=\(challenge.isReturningToRest)\(identityAttempt, privacy: .public). No movement proof retained.")
+		LockWatcher.logger.notice(
+			"Movement identity check failed; action=\(challenge.action.prompt, privacy: .public) compared=\(result.comparedIdentity) failure=\(failure, privacy: .public) score=\(result.score) returning=\(challenge.isReturningToRest)\(identityAttempt, privacy: .public). No movement proof retained."
+		)
 	}
 
 	func recordMovementPresented(challenge: LivenessChallenge, gate: UnlockChallengeGate) {
@@ -323,15 +358,20 @@ internal final class LockAttemptTelemetry {
 		// Outward prompts carry the gate's progress in two-movement mode ("· 1 of 2"),
 		// so the second prompt reads as progress rather than a reset. The return cue
 		// below stays bare: the animated return is deliberately captionless.
-		let outwardPrompt = NotchCapsuleModel.Phase.outwardPrompt(challenge.guidancePrompt,
+		let outwardPrompt = NotchCapsuleModel.Phase.outwardPrompt(
+			challenge.guidancePrompt,
 			completedActions: gate.completedActions, requiredActions: gate.requiredActions)
-		updateCapsule("challenge", .challenge(
-			prompt: outwardPrompt,
-			symbol: challenge.guidanceSymbol,
-			hintX: hint.x, hintY: hint.y, pulses: hint.pulses))
+		updateCapsule(
+			"challenge",
+			.challenge(
+				prompt: outwardPrompt,
+				symbol: challenge.guidanceSymbol,
+				hintX: hint.x, hintY: hint.y, pulses: hint.pulses))
 		if renderDiagnostics { renderTiming.lastPrompt = challenge.action.prompt }
 		let promptAttempt = renderDiagnostics ? " attempt=\(renderAttempt)" : ""
-		LockWatcher.logger.notice("Movement prompt presented; action=\(challenge.action.prompt, privacy: .public); requiring fresh response \(gate.completedActions + 1) of \(gate.requiredActions)\(promptAttempt, privacy: .public).")
+		LockWatcher.logger.notice(
+			"Movement prompt presented; action=\(challenge.action.prompt, privacy: .public); requiring fresh response \(gate.completedActions + 1) of \(gate.requiredActions)\(promptAttempt, privacy: .public)."
+		)
 	}
 
 	func recordMovementCompleted(_ challenge: LivenessChallenge) {
@@ -346,13 +386,15 @@ internal final class LockAttemptTelemetry {
 		// Not counted toward the lockout: an unanswered movement is someone who
 		// looked away or walked off, not a face that failed to match.
 		LockWatcher.logger.notice("Challenge not answered in time; ending this attempt.")
-		recordAttemptRejection(diagnostic: .challengeExpired, result: .notRecognised,
+		recordAttemptRejection(
+			diagnostic: .challengeExpired, result: .notRecognised,
 			reason: .movementTimedOut, photo: photo, steps: UnlockAttempt.Steps(lookPasses: lookPasses),
 			countsTowardLockout: false, capsuleName: "notRecognised", capsulePhase: .notRecognised)
 	}
 
 	func recordUnknownFace(photo: CVPixelBuffer?, score: Float) {
-		recordAttemptRejection(diagnostic: .notRecognized, result: .unknownFace,
+		recordAttemptRejection(
+			diagnostic: .notRecognized, result: .unknownFace,
 			reason: .differentPerson, photo: photo, countsTowardLockout: true,
 			capsuleName: "notRecognised", capsulePhase: .notRecognised)
 		LockWatcher.logger.notice("Not recognised (score \(score)); will try again.")
@@ -363,8 +405,11 @@ internal final class LockAttemptTelemetry {
 		// other: shake the panel, count it toward lockout, and cool down before
 		// the next look — otherwise it silently retried and nothing on screen
 		// ever said no.
-		LockWatcher.logger.notice("Match rejected by anti-spoof: \(reason, privacy: .public) (\(String(format: "%.3f", score), privacy: .public)).")
-		recordAttemptRejection(diagnostic: .spoofRejected, result: .spoofRejected,
+		LockWatcher.logger.notice(
+			"Match rejected by anti-spoof: \(reason, privacy: .public) (\(String(format: "%.3f", score), privacy: .public))."
+		)
+		recordAttemptRejection(
+			diagnostic: .spoofRejected, result: .spoofRejected,
 			reason: .photoOrScreen, photo: photo, countsTowardLockout: true,
 			capsuleName: "spoofRejected", capsulePhase: .spoofRejected)
 	}
@@ -383,7 +428,8 @@ internal final class LockAttemptTelemetry {
 		if countsTowardLockout {
 			watcher.lockout.recordFailure()
 		}
-		watcher.attemptLog.record(result,
+		watcher.attemptLog.record(
+			result,
 			steps: steps,
 			photo: photo, reason: reason,
 			bestScore: bestScore, threshold: watcher.store.embedder.matchThreshold,
@@ -396,7 +442,9 @@ internal final class LockAttemptTelemetry {
 
 	func recordScanOnlyPassed(requiredActions: Int) {
 		report(.scanOnlyPassed)
-		LockWatcher.logger.notice("Scan-only diagnostic passed: identity, configured anti-spoof and \(requiredActions) movement response(s) verified. No credential was read or typed; unlock manually.")
+		LockWatcher.logger.notice(
+			"Scan-only diagnostic passed: identity, configured anti-spoof and \(requiredActions) movement response(s) verified. No credential was read or typed; unlock manually."
+		)
 		watcher.capsule.hide(after: 0.8)
 	}
 
@@ -430,12 +478,13 @@ internal final class LockAttemptTelemetry {
 		// cost an attempt.
 		LockWatcher.logger.notice(
 			"""
-			Search ended. ticks=\(self.ticks) withFace=\(self.framesWithFace) \
-			qualityRejected=\(self.qualityRejects) (small=\(self.tooSmall) blurred=\(self.tooBlurred)) suspect=\(self.suspectFrames) \
-			largestFace=\(self.largestFace) bestQuality=\(self.bestQuality) best=\(self.bestScore) \
-			waits=\(self.consecutiveWaits) attemptsRemaining=\(self.watcher.lockout.attemptsRemaining) \
-		lastAbsence=\(self.lastAbsence, privacy: .public)
-		""")
+				Search ended. ticks=\(self.ticks) withFace=\(self.framesWithFace) \
+				qualityRejected=\(self.qualityRejects) (small=\(self.tooSmall) blurred=\(self.tooBlurred)) \
+				suspect=\(self.suspectFrames) \
+				largestFace=\(self.largestFace) bestQuality=\(self.bestQuality) best=\(self.bestScore) \
+				waits=\(self.consecutiveWaits) attemptsRemaining=\(self.watcher.lockout.attemptsRemaining) \
+			lastAbsence=\(self.lastAbsence, privacy: .public)
+			""")
 		// The scan gave up without unlocking and nothing else filed it: say why, from
 		// the most recent frame-quality rejection, so the attempt is explainable.
 		if !recordedAttempt, !watcher.didSubmitPassword {
@@ -453,7 +502,8 @@ internal final class LockAttemptTelemetry {
 				case .invalidMeasurements, nil: reason = nil
 				}
 			}
-			watcher.attemptLog.record(.notRecognised, photo: watcher.lastFacePixelBuffer, reason: reason,
+			watcher.attemptLog.record(
+				.notRecognised, photo: watcher.lastFacePixelBuffer, reason: reason,
 				bestScore: bestScore, threshold: watcher.store.embedder.matchThreshold,
 				framesWithFace: framesWithFace, qualityRejects: qualityRejects,
 				consecutiveFailures: watcher.lockout.consecutiveFailures,

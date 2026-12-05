@@ -20,13 +20,18 @@ struct SettingsPasskeysSection: View {
 	private var faces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 
 	var body: some View {
-		SettingsSection(title: "Passkeys", info: "Use your face to create and sign in with passkeys stored on this Mac.") {
+		SettingsSection(
+			title: "Passkeys", info: "Use your face to create and sign in with passkeys stored on this Mac."
+		) {
 			if let profile {
 				SettingRow(title: "Face for Passkeys", detail: profile.face.name, symbol: "faceid") {
 					Button("Disable…") { confirmDisable = true }.gazeButton().disabled(busy)
 				}
 			} else if !faces.isEmpty {
-				SettingRow(title: "Face for Passkeys", detail: "Choose a face enrolled with the built-in camera.", symbol: "faceid") {
+				SettingRow(
+					title: "Face for Passkeys", detail: "Choose a face enrolled with the built-in camera.",
+					symbol: "faceid"
+				) {
 					Picker("Face for Passkeys", selection: $selection) {
 						Text("Select a face").tag(nil as UUID?)
 						ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
@@ -40,21 +45,26 @@ struct SettingsPasskeysSection: View {
 
 			if profile != nil {
 				RowDivider(inset: 0)
-				SettingRow(title: "AutoFill", detail: "Enable Gaze in macOS to use it on websites and in supported apps.",
-					symbol: "key.horizontal") {
+				SettingRow(
+					title: "AutoFill", detail: "Enable Gaze in macOS to use it on websites and in supported apps.",
+					symbol: "key.horizontal"
+				) {
 					Button("Open AutoFill Settings") {
 						Task {
-							do { try await ASSettingsHelper.openCredentialProviderAppSettings() }
-							catch { message = error.localizedDescription }
+							do { try await ASSettingsHelper.openCredentialProviderAppSettings() } catch {
+								message = error.localizedDescription
+							}
 						}
 					}.gazeButton()
 				}
 			}
 			ForEach(passkeys) { credential in
 				RowDivider(inset: 0)
-				SettingRow(title: credential.relyingParty,
+				SettingRow(
+					title: credential.relyingParty,
 					detail: credential.username + (credential.isAuthorized(by: profile) ? "" : " · Disabled"),
-					symbol: "person.badge.key") {
+					symbol: "person.badge.key"
+				) {
 					Button("Delete…", role: .destructive) { pendingDeletion = credential }
 						.gazeButton().disabled(busy)
 				}
@@ -62,20 +72,28 @@ struct SettingsPasskeysSection: View {
 			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
 		}
 		.onAppear { reload() }
-		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
+		}
 		.onChange(of: faces.map(\.id)) { _, _ in reload() }
-		.confirmationDialog("Disable face verification for Passkeys?", isPresented: $confirmDisable, titleVisibility: .visible) {
+		.confirmationDialog(
+			"Disable face verification for Passkeys?", isPresented: $confirmDisable, titleVisibility: .visible
+		) {
 			Button("Disable", role: .destructive) { disable() }
 		} message: {
 			Text("Passkeys created with this face will stop working. Keep another way to sign in to those accounts.")
 		}
-		.confirmationDialog("Delete this passkey from Gaze?", isPresented: Binding(
-			get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }), titleVisibility: .visible,
-			presenting: pendingDeletion) { credential in
-				Button("Delete", role: .destructive) { remove(credential) }
-			} message: { credential in
-				Text("Make sure you can still sign in to \(credential.relyingParty). You can also remove the passkey from its account settings.")
-			}
+		.confirmationDialog(
+			"Delete this passkey from Gaze?",
+			isPresented: Binding(
+				get: { pendingDeletion != nil }, set: { if !$0 { pendingDeletion = nil } }), titleVisibility: .visible,
+			presenting: pendingDeletion
+		) { credential in
+			Button("Delete", role: .destructive) { remove(credential) }
+		} message: { credential in
+			Text(
+				"Make sure you can still sign in to \(credential.relyingParty). You can also remove the passkey from its account settings."
+			)
+		}
 	}
 
 	private func reload() {
@@ -102,7 +120,8 @@ struct SettingsPasskeysSection: View {
 	private func remove(_ credential: GazePasskey) {
 		manage(.deletePasskey) {
 			try keychain.remove(credential)
-			ASCredentialIdentityStore.shared.removeCredentialIdentities([credential.identity()] as [any ASCredentialIdentity],
+			ASCredentialIdentityStore.shared.removeCredentialIdentities(
+				[credential.identity()] as [any ASCredentialIdentity],
 				completion: nil)
 		}
 	}
@@ -114,8 +133,10 @@ struct SettingsPasskeysSection: View {
 		Task {
 			defer { busy = false }
 			guard await BiometricGate.require(reason) else { return }
-			do { try change(); reload() }
-			catch { message = error.localizedDescription }
+			do {
+				try change()
+				reload()
+			} catch { message = error.localizedDescription }
 		}
 	}
 }

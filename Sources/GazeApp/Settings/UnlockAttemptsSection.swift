@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeDesign
 import GazeSecurity
+import SwiftUI
 
 /// The recent history of looks at the lock screen: what happened, how long an
 /// unlock took, and — when asked — a photo of who was there.
@@ -20,11 +20,15 @@ struct UnlockAttemptsSection: View {
 
 	var body: some View {
 		SettingsSection(title: "Unlock Attempts", footer: "Photos delete themselves after 30 days.") {
-			SettingRow(title: "Take photos", detail: "Photos stay on this Mac",
-				symbol: "camera.viewfinder") {
-				SettingsChoiceMenu(title: "Take photos",
+			SettingRow(
+				title: "Take photos", detail: "Photos stay on this Mac",
+				symbol: "camera.viewfinder"
+			) {
+				SettingsChoiceMenu(
+					title: "Take photos",
 					valueLabel: log.photoPolicy.title,
-					selection: $log.photoPolicy) {
+					selection: $log.photoPolicy
+				) {
 					ForEach(UnlockAttemptLog.PhotoPolicy.allCases, id: \.self) { policy in
 						Text(policy.title).tag(policy)
 					}
@@ -44,8 +48,10 @@ struct UnlockAttemptsSection: View {
 			let recent = Array(log.attempts.prefix(10))
 			RowDivider()
 			if recent.isEmpty {
-				SettingRow(title: "No attempts yet", detail: "Lock your Mac and look at it. Attempts show up here.",
-					symbol: "clock.arrow.circlepath") { EmptyView() }
+				SettingRow(
+					title: "No attempts yet", detail: "Lock your Mac and look at it. Attempts show up here.",
+					symbol: "clock.arrow.circlepath"
+				) { EmptyView() }
 			} else {
 				// Collapsed by default: the list is for when something went wrong, not
 				// something to scroll past every time. A row like its neighbours, so the
@@ -102,20 +108,23 @@ struct UnlockAttemptsSection: View {
 			Button {
 				enlarged = attempt
 			} label: {
-				SettingRow(title: Self.title(for: attempt), detail: Self.detail(for: attempt),
-					portrait: image) { EmptyView() }
-					.contentShape(Rectangle())
+				SettingRow(
+					title: Self.title(for: attempt), detail: Self.detail(for: attempt),
+					portrait: image
+				) { EmptyView() }
+				.contentShape(Rectangle())
 			}
 			.buttonStyle(.plain)
 			// A popover, not a sheet: clicking anywhere outside it, or the close button,
 			// or Escape puts it away.
-			.popover(isPresented: Binding(
-				get: { enlarged?.id == attempt.id },
-				set: { if !$0 { enlarged = nil } }
-			), arrowEdge: .trailing) {
+			.popover(
+				isPresented: Binding(
+					get: { enlarged?.id == attempt.id },
+					set: { if !$0 { enlarged = nil } }
+				), arrowEdge: .trailing
+			) {
 				Image(nsImage: image)
-					.resizable()
-					.aspectRatio(contentMode: .fit)
+					.resizable().scaledToFit()
 					.frame(width: 480)
 					.clipShape(.rect(cornerRadius: 10, style: .continuous))
 					.overlay(alignment: .topTrailing) {
@@ -135,8 +144,10 @@ struct UnlockAttemptsSection: View {
 					.padding(12)
 			}
 		} else {
-			SettingRow(title: Self.title(for: attempt), detail: Self.detail(for: attempt),
-				symbol: Self.symbol(for: attempt)) {
+			SettingRow(
+				title: Self.title(for: attempt), detail: Self.detail(for: attempt),
+				symbol: Self.symbol(for: attempt)
+			) {
 				EmptyView()
 			}
 			.task(id: PhotoLoadKey(attemptID: attempt.id, photoFile: attempt.photoFile, revision: log.photoRevision)) {

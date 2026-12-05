@@ -4,6 +4,7 @@ import GazeCamera
 import GazeCore
 import GazeSecurity
 import Testing
+
 @testable import GazeApp
 
 struct BrowserPasswordConnectionTests {
@@ -13,8 +14,10 @@ struct BrowserPasswordConnectionTests {
 			return try #require(BrowserPasswordMessage.decode(bytes, length: bytes.count))
 		}
 		#expect(try request("https://login.example.com").exactHost == "login.example.com")
-		for origin in ["https://login.example.com/path", "https://login.example.com:443", "http://login.example.com",
-			"https://LOGIN.example.com", "https://account@login.example.com", "https://example.com:8443"] {
+		for origin in [
+			"https://login.example.com/path", "https://login.example.com:443", "http://login.example.com",
+			"https://LOGIN.example.com", "https://account@login.example.com", "https://example.com:8443",
+		] {
 			#expect(try request(origin).exactHost == nil)
 		}
 	}
@@ -43,7 +46,10 @@ struct BrowserPasswordConnectionTests {
 		#expect(AppFillTargets.Browser.brave.settingsFolder == "BraveSoftware/Brave-Browser")
 		#expect(AppFillTargets.Browser.arc.title == "Arc")
 		#expect(AppFillTargets.Browser.arc.team == "S6N382Y83G")
-		#expect(AppFillTargets.Browser.arc.identifiers == ["company.thebrowser.Browser", "company.thebrowser.Browser.helper"])
+		#expect(
+			AppFillTargets.Browser.arc.identifiers == [
+				"company.thebrowser.Browser", "company.thebrowser.Browser.helper",
+			])
 		#expect(AppFillTargets.Browser.arc.settingsFolder == "Arc/User Data")
 		#expect(AppFillTargets.Browser.vivaldi.title == "Vivaldi")
 		#expect(AppFillTargets.Browser.vivaldi.team == "4XF3XNRN6Y")
@@ -51,7 +57,8 @@ struct BrowserPasswordConnectionTests {
 		#expect(AppFillTargets.Browser.vivaldi.settingsFolder == "Vivaldi")
 		#expect(AppFillTargets.Browser.opera.title == "Opera")
 		#expect(AppFillTargets.Browser.opera.team == "A2P9LX4JPN")
-		#expect(AppFillTargets.Browser.opera.identifiers == ["com.operasoftware.Opera", "com.operasoftware.Opera.helper"])
+		#expect(
+			AppFillTargets.Browser.opera.identifiers == ["com.operasoftware.Opera", "com.operasoftware.Opera.helper"])
 		#expect(AppFillTargets.Browser.opera.settingsFolder == "com.operasoftware.Opera")
 		for browser in browsers {
 			#expect(browser.bundleIdentifier == browser.identifiers.first)
@@ -63,30 +70,46 @@ struct BrowserPasswordConnectionTests {
 	@Test func manifestPathUsesBrowserNativeMessagingDirectory() {
 		let home = URL(fileURLWithPath: "/tmp/gaze-home", isDirectory: true)
 		let url = BrowserPasswordConnection.manifestURL(for: .arc, homeDirectory: home)
-		#expect(url.path == "/tmp/gaze-home/Library/Application Support/Arc/User Data/NativeMessagingHosts/com.pearleseed.gaze.json")
+		#expect(
+			url.path
+				== "/tmp/gaze-home/Library/Application Support/Arc/User Data/NativeMessagingHosts/com.pearleseed.gaze.json"
+		)
 	}
 
 	@Test func healthCheckRequiresExtensionRegisteredBrowserCameraAndActiveBuiltInFace() {
-		let ready = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false, isLockedOut: false)
+		let ready = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false,
+			isLockedOut: false)
 		#expect(ready.isReady)
-		let paused = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: true, isLockedOut: false)
+		let paused = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: true,
+			isLockedOut: false)
 		#expect(!paused.isReady)
-		let unregistered = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
+		let unregistered = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
 			registeredBrowsers: [], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false, isLockedOut: false)
 		#expect(!unregistered.isReady)
-		let missingExtension = BrowserConnectionHealth(extensionPresent: false, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false, isLockedOut: false)
+		let missingExtension = BrowserConnectionHealth(
+			extensionPresent: false, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false,
+			isLockedOut: false)
 		#expect(!missingExtension.isReady)
-		let noFace = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: false, cameraAuthorized: true, isPaused: false, isLockedOut: false)
+		let noFace = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: false, cameraAuthorized: true, isPaused: false,
+			isLockedOut: false)
 		#expect(!noFace.isReady)
-		let noCamera = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: false, isPaused: false, isLockedOut: false)
+		let noCamera = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: false, isPaused: false,
+			isLockedOut: false)
 		#expect(!noCamera.isReady)
-		let lockedOut = BrowserConnectionHealth(extensionPresent: true, installedBrowsers: [.chrome],
-			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false, isLockedOut: true)
+		let lockedOut = BrowserConnectionHealth(
+			extensionPresent: true, installedBrowsers: [.chrome],
+			registeredBrowsers: [.chrome], hasBuiltInFace: true, cameraAuthorized: true, isPaused: false,
+			isLockedOut: true)
 		#expect(!lockedOut.isReady)
 
 		let liveHealth = BrowserPasswordConnection.checkHealth(
@@ -101,7 +124,9 @@ struct BrowserPasswordConnectionTests {
 		#expect(!liveHealth.isLockedOut)
 		#expect(liveHealth.extensionPresent == (BrowserPasswordConnection.extensionFolder != nil))
 		#expect(liveHealth.installedBrowsers == AppFillTargets.Browser.allCases.filter(\.isInstalled))
-		#expect(liveHealth.registeredBrowsers == AppFillTargets.Browser.allCases.filter(BrowserPasswordConnection.isRegistered))
+		#expect(
+			liveHealth.registeredBrowsers
+				== AppFillTargets.Browser.allCases.filter(BrowserPasswordConnection.isRegistered))
 	}
 
 	@Test func protocolV2DecodesLegacyV1AndNewCommands() throws {
@@ -111,45 +136,55 @@ struct BrowserPasswordConnectionTests {
 		let decodedV1 = try #require(BrowserPasswordMessage.decode(v1, length: v1.count))
 		#expect(decodedV1.command == .list && decodedV1.includeRelated == false)
 
-		let statusReq = try #require(BrowserPasswordMessage.decode(
-			Data(#"{"protocolVersion":2,"command":"status"}"#.utf8),
-			length: #"{"protocolVersion":2,"command":"status"}"#.utf8.count
-		))
+		let statusReq = try #require(
+			BrowserPasswordMessage.decode(
+				Data(#"{"protocolVersion":2,"command":"status"}"#.utf8),
+				length: #"{"protocolVersion":2,"command":"status"}"#.utf8.count
+			))
 		#expect(statusReq.command == .status && statusReq.origin == nil)
 
-		let listRelatedJSON = #"{"protocolVersion":2,"command":"list","origin":"https://login.example.com","includeRelated":true}"#
-		let listRelatedReq = try #require(BrowserPasswordMessage.decode(Data(listRelatedJSON.utf8), length: listRelatedJSON.utf8.count))
+		let listRelatedJSON =
+			#"{"protocolVersion":2,"command":"list","origin":"https://login.example.com","includeRelated":true}"#
+		let listRelatedReq = try #require(
+			BrowserPasswordMessage.decode(Data(listRelatedJSON.utf8), length: listRelatedJSON.utf8.count))
 		#expect(listRelatedReq.command == .list && listRelatedReq.includeRelated == true)
 
 		let accountID = UUID()
 		let fillJSON = """
-		{"protocolVersion":2,"command":"fill","origin":"https://login.example.com","accountID":"\(accountID.uuidString)","targetHost":"example.com"}
-		"""
+			{"protocolVersion":2,"command":"fill","origin":"https://login.example.com","accountID":"\(accountID.uuidString)","targetHost":"example.com"}
+			"""
 		let fillReq = try #require(BrowserPasswordMessage.decode(Data(fillJSON.utf8), length: fillJSON.utf8.count))
 		#expect(fillReq.command == .fill && fillReq.accountID == accountID && fillReq.targetHost == "example.com")
 
 		let totpJSON = """
-		{"protocolVersion":2,"command":"totp","origin":"https://login.example.com","accountID":"\(accountID.uuidString)","targetHost":"example.com"}
-		"""
+			{"protocolVersion":2,"command":"totp","origin":"https://login.example.com","accountID":"\(accountID.uuidString)","targetHost":"example.com"}
+			"""
 		let totpReq = try #require(BrowserPasswordMessage.decode(Data(totpJSON.utf8), length: totpJSON.utf8.count))
 		#expect(totpReq.command == .totp && totpReq.accountID == accountID && totpReq.targetHost == "example.com")
 
 		let faceID = UUID()
 		let replaceID = UUID()
 		let saveJSON = """
-		{"protocolVersion":2,"command":"save","origin":"https://login.example.com","username":"alice","password":"secret","totpSecret":"JBSWY3DPEHPK3PXP","faceID":"\(faceID.uuidString)","replaceAccountID":"\(replaceID.uuidString)"}
-		"""
+			{"protocolVersion":2,"command":"save","origin":"https://login.example.com","username":"alice",\
+			"password":"secret","totpSecret":"JBSWY3DPEHPK3PXP","faceID":"\(faceID.uuidString)",\
+			"replaceAccountID":"\(replaceID.uuidString)"}
+			"""
 		let saveReq = try #require(BrowserPasswordMessage.decode(Data(saveJSON.utf8), length: saveJSON.utf8.count))
 		#expect(saveReq.command == .save && saveReq.username == "alice" && saveReq.password == "secret")
 		#expect(saveReq.totpSecret == "JBSWY3DPEHPK3PXP" && saveReq.clearTOTP == false)
 		#expect(saveReq.faceID == faceID && saveReq.replaceAccountID == replaceID)
 
-		let openSettingsJSON = #"{"protocolVersion":2,"command":"openSettings","pane":"security","section":"browserConnectionSection"}"#
-		let openSettingsReq = try #require(BrowserPasswordMessage.decode(Data(openSettingsJSON.utf8), length: openSettingsJSON.utf8.count))
-		#expect(openSettingsReq.command == .openSettings && openSettingsReq.pane == "security" && openSettingsReq.section == "browserConnectionSection")
+		let openSettingsJSON =
+			#"{"protocolVersion":2,"command":"openSettings","pane":"security","section":"browserConnectionSection"}"#
+		let openSettingsReq = try #require(
+			BrowserPasswordMessage.decode(Data(openSettingsJSON.utf8), length: openSettingsJSON.utf8.count))
+		#expect(
+			openSettingsReq.command == .openSettings && openSettingsReq.pane == "security"
+				&& openSettingsReq.section == "browserConnectionSection")
 
 		let hostIndexJSON = #"{"protocolVersion":2,"command":"hostIndex"}"#
-		let hostIndexReq = try #require(BrowserPasswordMessage.decode(Data(hostIndexJSON.utf8), length: hostIndexJSON.utf8.count))
+		let hostIndexReq = try #require(
+			BrowserPasswordMessage.decode(Data(hostIndexJSON.utf8), length: hostIndexJSON.utf8.count))
 		#expect(hostIndexReq.command == .hostIndex && hostIndexReq.origin == nil)
 
 		let badVersionJSON = #"{"protocolVersion":99,"command":"status"}"#
@@ -157,7 +192,8 @@ struct BrowserPasswordConnectionTests {
 	}
 
 	@Test func hostIndexHashesHostsWithSessionSaltWithoutExposingPlaintext() throws {
-		let response = BrowserHostIndexBuilder.build(hosts: ["login.example.com", "login.example.com", "bank.co.uk"], salt: "0011223344556677")
+		let response = BrowserHostIndexBuilder.build(
+			hosts: ["login.example.com", "login.example.com", "bank.co.uk"], salt: "0011223344556677")
 		#expect(response.salt == "0011223344556677")
 		#expect(UUID(uuidString: response.revision) != nil)
 		#expect(response.counts.values.sorted() == [1, 2])
@@ -177,13 +213,21 @@ struct BrowserPasswordConnectionTests {
 	}
 
 	@Test func relatedTargetHostValidationRejectsCrossDomainAndSharedHosting() {
-		#expect(BrowserPasswordRequest.validateTargetHost(nil, forRequestHost: "login.example.com") == "login.example.com")
-		#expect(BrowserPasswordRequest.validateTargetHost("example.com", forRequestHost: "login.example.com") == "example.com")
-		#expect(BrowserPasswordRequest.validateTargetHost("Example.COM", forRequestHost: "login.example.com") == "example.com")
+		#expect(
+			BrowserPasswordRequest.validateTargetHost(nil, forRequestHost: "login.example.com") == "login.example.com")
+		#expect(
+			BrowserPasswordRequest.validateTargetHost("example.com", forRequestHost: "login.example.com")
+				== "example.com")
+		#expect(
+			BrowserPasswordRequest.validateTargetHost("Example.COM", forRequestHost: "login.example.com")
+				== "example.com")
 		#expect(BrowserPasswordRequest.validateTargetHost("evil.com", forRequestHost: "login.example.com") == nil)
 		#expect(BrowserPasswordRequest.validateTargetHost("bob.github.io", forRequestHost: "alice.github.io") == nil)
-		#expect(BrowserPasswordRequest.validateTargetHost("example.com/path", forRequestHost: "login.example.com") == nil)
-		#expect(BrowserPasswordRequest.validateTargetHost("https://example.com", forRequestHost: "login.example.com") == nil)
+		#expect(
+			BrowserPasswordRequest.validateTargetHost("example.com/path", forRequestHost: "login.example.com") == nil)
+		#expect(
+			BrowserPasswordRequest.validateTargetHost("https://example.com", forRequestHost: "login.example.com") == nil
+		)
 		#expect(BrowserPasswordRequest.validateTargetHost("co.uk", forRequestHost: "bank.co.uk") == nil)
 	}
 
@@ -297,24 +341,29 @@ struct BrowserPasswordConnectionTests {
 			password: "secret",
 			totp: BrowserTOTPCodePayload(code: "123456", secondsRemaining: 17, period: 30)
 		)
-		let filledJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(filled)) as? [String: Any])
+		let filledJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(filled)) as? [String: Any])
 		#expect(filledJSON["password"] as? String == "secret")
 		let filledTOTP = try #require(filledJSON["totp"] as? [String: Any])
 		#expect(filledTOTP["code"] as? String == "123456")
 		#expect(filledTOTP["secondsRemaining"] as? Int == 17)
 		#expect(filledTOTP["period"] as? Int == 30)
 
-		let totpResponse = BrowserTOTPResponse(origin: "https://login.example.com", code: "654321", secondsRemaining: 12, period: 30)
-		let totpJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(totpResponse)) as? [String: Any])
+		let totpResponse = BrowserTOTPResponse(
+			origin: "https://login.example.com", code: "654321", secondsRemaining: 12, period: 30)
+		let totpJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(totpResponse)) as? [String: Any])
 		#expect(totpJSON["password"] == nil)
 		#expect(totpJSON["code"] as? String == "654321")
 
 		let saveResponse = BrowserSaveResponse(saved: true, account: summary)
-		let saveJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(saveResponse)) as? [String: Any])
+		let saveJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(saveResponse)) as? [String: Any])
 		#expect(saveJSON["saved"] as? Bool == true)
 
 		let openSettingsResponse = BrowserOpenSettingsResponse(opened: true)
-		let openSettingsJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(openSettingsResponse)) as? [String: Any])
+		let openSettingsJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(openSettingsResponse)) as? [String: Any])
 		#expect(openSettingsJSON["opened"] as? Bool == true)
 	}
 
@@ -346,8 +395,12 @@ struct BrowserPasswordConnectionTests {
 		}
 
 		#expect(BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot()) == nil)
-		#expect(BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasConsoleSession: false))?.errorCode == .temporarilyUnavailable)
-		#expect(BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(enrollmentCorrupted: true))?.errorCode == .internalError)
+		#expect(
+			BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasConsoleSession: false))?.errorCode
+				== .temporarilyUnavailable)
+		#expect(
+			BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(enrollmentCorrupted: true))?.errorCode
+				== .internalError)
 
 		let paused = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(isPaused: true))
 		#expect(paused?.errorCode == .gazePaused)
@@ -367,13 +420,15 @@ struct BrowserPasswordConnectionTests {
 		#expect(noFace?.errorCode == .noEnrolledFace)
 		#expect(noFace?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
 
-		let noBuiltInCamera = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasBuiltInCamera: false, hasBuiltInFace: false))
+		let noBuiltInCamera = BrowserPasswordNativeHost.readinessFailure(
+			from: makeSnapshot(hasBuiltInCamera: false, hasBuiltInFace: false))
 		#expect(noBuiltInCamera?.errorCode == .builtInCameraRequired)
 
 		let noBuiltInFace = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasBuiltInFace: false))
 		#expect(noBuiltInFace?.errorCode == .builtInCameraRequired)
 
-		let inconsistentCamera = BrowserPasswordNativeHost.readinessFailure(from: makeSnapshot(hasConsistentPinnedCamera: false))
+		let inconsistentCamera = BrowserPasswordNativeHost.readinessFailure(
+			from: makeSnapshot(hasConsistentPinnedCamera: false))
 		#expect(inconsistentCamera?.errorCode == .builtInCameraRequired)
 		#expect(inconsistentCamera?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
 
@@ -383,14 +438,18 @@ struct BrowserPasswordConnectionTests {
 		let cameraDeniedAndNoFaceStatus = BrowserPasswordNativeHost.makeStatusResponse(
 			browserTitle: "Google Chrome",
 			appVersion: "0.21.0",
-			snapshot: makeSnapshot(cameraAuthorized: false, hasEnabledFaces: false, hasBuiltInFace: false, hasConsistentPinnedCamera: false),
+			snapshot: makeSnapshot(
+				cameraAuthorized: false, hasEnabledFaces: false, hasBuiltInFace: false, hasConsistentPinnedCamera: false
+			),
 			enrolledFaces: [],
 			websiteLockEnabled: false,
 			lockedSiteCount: 0,
 			lockEpoch: nil
 		)
 		#expect(!cameraDeniedAndNoFaceStatus.ready)
-		#expect(cameraDeniedAndNoFaceStatus.readinessTarget == SettingsDestinationTarget(pane: "security", section: "permissionsSection"))
+		#expect(
+			cameraDeniedAndNoFaceStatus.readinessTarget
+				== SettingsDestinationTarget(pane: "security", section: "permissionsSection"))
 
 		let mixedCameraStatus = BrowserPasswordNativeHost.makeStatusResponse(
 			browserTitle: "Google Chrome",
@@ -485,7 +544,9 @@ struct BrowserPasswordConnectionTests {
 			Issue.record("Expected hostUnregistered")
 		} catch let failure as BrowserHostFailure {
 			#expect(failure.errorCode == .hostUnregistered)
-			#expect(failure.settingsTarget == SettingsDestinationTarget(pane: "security", section: "browserConnectionSection"))
+			#expect(
+				failure.settingsTarget
+					== SettingsDestinationTarget(pane: "security", section: "browserConnectionSection"))
 		}
 
 		do {
@@ -526,18 +587,21 @@ struct BrowserPasswordConnectionTests {
 
 	@Test func websiteLockProtocolCommandsDecodeAndValidateFields() throws {
 		let lockEpochJSON = #"{"protocolVersion":2,"command":"lockEpoch"}"#
-		let lockEpochReq = try #require(BrowserPasswordMessage.decode(Data(lockEpochJSON.utf8), length: lockEpochJSON.utf8.count))
+		let lockEpochReq = try #require(
+			BrowserPasswordMessage.decode(Data(lockEpochJSON.utf8), length: lockEpochJSON.utf8.count))
 		#expect(lockEpochReq.command == .lockEpoch && lockEpochReq.origin == nil)
 
 		let lockRulesJSON = #"{"protocolVersion":2,"command":"lockRules"}"#
-		let lockRulesReq = try #require(BrowserPasswordMessage.decode(Data(lockRulesJSON.utf8), length: lockRulesJSON.utf8.count))
+		let lockRulesReq = try #require(
+			BrowserPasswordMessage.decode(Data(lockRulesJSON.utf8), length: lockRulesJSON.utf8.count))
 		#expect(lockRulesReq.command == .lockRules)
 
 		let faceA = UUID()
 		let faceB = UUID()
 		let addJSON = """
-		{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com","allowedFaceIDs":["\(faceA.uuidString)","\(faceB.uuidString)"],"relockPolicy":"everyTime"}
-		"""
+			{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com",\
+			"allowedFaceIDs":["\(faceA.uuidString)","\(faceB.uuidString)"],"relockPolicy":"everyTime"}
+			"""
 		let addReq = try #require(BrowserPasswordMessage.decode(Data(addJSON.utf8), length: addJSON.utf8.count))
 		#expect(addReq.command == .mutateLockRule)
 		#expect(addReq.action == .add)
@@ -546,40 +610,56 @@ struct BrowserPasswordConnectionTests {
 		#expect(addReq.hasAllowedFaceIDs == true)
 		#expect(addReq.relockPolicy == .everyTime)
 
-		let removeJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"remove","origin":"https://mail.google.com"}"#
-		let removeReq = try #require(BrowserPasswordMessage.decode(Data(removeJSON.utf8), length: removeJSON.utf8.count))
+		let removeJSON =
+			#"{"protocolVersion":2,"command":"mutateLockRule","action":"remove","origin":"https://mail.google.com"}"#
+		let removeReq = try #require(
+			BrowserPasswordMessage.decode(Data(removeJSON.utf8), length: removeJSON.utf8.count))
 		#expect(removeReq.command == .mutateLockRule && removeReq.action == .remove)
 		#expect(removeReq.hasAllowedFaceIDs == false && removeReq.allowedFaceIDs == nil)
 
-		let updateClearFacesJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","allowedFaceIDs":null,"relockPolicy":"afterFifteenMinutes"}"#
-		let updateClearFacesReq = try #require(BrowserPasswordMessage.decode(Data(updateClearFacesJSON.utf8), length: updateClearFacesJSON.utf8.count))
+		let updateClearFacesJSON =
+			#"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","allowedFaceIDs":null,"relockPolicy":"afterFifteenMinutes"}"#
+		let updateClearFacesReq = try #require(
+			BrowserPasswordMessage.decode(Data(updateClearFacesJSON.utf8), length: updateClearFacesJSON.utf8.count))
 		#expect(updateClearFacesReq.command == .mutateLockRule && updateClearFacesReq.action == .update)
 		#expect(updateClearFacesReq.hasAllowedFaceIDs == true && updateClearFacesReq.allowedFaceIDs == nil)
 		#expect(updateClearFacesReq.relockPolicy == .afterFifteenMinutes)
 
-		let updateKeepFacesJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","relockPolicy":"onTabClose"}"#
-		let updateKeepFacesReq = try #require(BrowserPasswordMessage.decode(Data(updateKeepFacesJSON.utf8), length: updateKeepFacesJSON.utf8.count))
+		let updateKeepFacesJSON =
+			#"{"protocolVersion":2,"command":"mutateLockRule","action":"update","origin":"https://mail.google.com","relockPolicy":"onTabClose"}"#
+		let updateKeepFacesReq = try #require(
+			BrowserPasswordMessage.decode(Data(updateKeepFacesJSON.utf8), length: updateKeepFacesJSON.utf8.count))
 		#expect(updateKeepFacesReq.hasAllowedFaceIDs == false && updateKeepFacesReq.relockPolicy == .onTabClose)
 
 		let unlockDefaultJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com"}"#
-		let unlockDefaultReq = try #require(BrowserPasswordMessage.decode(Data(unlockDefaultJSON.utf8), length: unlockDefaultJSON.utf8.count))
-		#expect(unlockDefaultReq.command == .unlockSite && unlockDefaultReq.mode == nil && unlockDefaultReq.exactHost == "mail.google.com")
+		let unlockDefaultReq = try #require(
+			BrowserPasswordMessage.decode(Data(unlockDefaultJSON.utf8), length: unlockDefaultJSON.utf8.count))
+		#expect(
+			unlockDefaultReq.command == .unlockSite && unlockDefaultReq.mode == nil
+				&& unlockDefaultReq.exactHost == "mail.google.com")
 
-		let unlockFaceJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"face"}"#
-		let unlockFaceReq = try #require(BrowserPasswordMessage.decode(Data(unlockFaceJSON.utf8), length: unlockFaceJSON.utf8.count))
+		let unlockFaceJSON =
+			#"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"face"}"#
+		let unlockFaceReq = try #require(
+			BrowserPasswordMessage.decode(Data(unlockFaceJSON.utf8), length: unlockFaceJSON.utf8.count))
 		#expect(unlockFaceReq.command == .unlockSite && unlockFaceReq.mode == .face)
 
-		let unlockOwnerJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"ownerAuth"}"#
-		let unlockOwnerReq = try #require(BrowserPasswordMessage.decode(Data(unlockOwnerJSON.utf8), length: unlockOwnerJSON.utf8.count))
+		let unlockOwnerJSON =
+			#"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"ownerAuth"}"#
+		let unlockOwnerReq = try #require(
+			BrowserPasswordMessage.decode(Data(unlockOwnerJSON.utf8), length: unlockOwnerJSON.utf8.count))
 		#expect(unlockOwnerReq.command == .unlockSite && unlockOwnerReq.mode == .ownerAuth)
 
-		let badModeJSON = #"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"bypass"}"#
+		let badModeJSON =
+			#"{"protocolVersion":2,"command":"unlockSite","origin":"https://mail.google.com","mode":"bypass"}"#
 		#expect(BrowserPasswordMessage.decode(Data(badModeJSON.utf8), length: badModeJSON.utf8.count) == nil)
 
-		let badActionJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"clear","origin":"https://mail.google.com"}"#
+		let badActionJSON =
+			#"{"protocolVersion":2,"command":"mutateLockRule","action":"clear","origin":"https://mail.google.com"}"#
 		#expect(BrowserPasswordMessage.decode(Data(badActionJSON.utf8), length: badActionJSON.utf8.count) == nil)
 
-		let badPolicyJSON = #"{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com","relockPolicy":"never"}"#
+		let badPolicyJSON =
+			#"{"protocolVersion":2,"command":"mutateLockRule","action":"add","origin":"https://mail.google.com","relockPolicy":"never"}"#
 		#expect(BrowserPasswordMessage.decode(Data(badPolicyJSON.utf8), length: badPolicyJSON.utf8.count) == nil)
 	}
 
@@ -592,17 +672,20 @@ struct BrowserPasswordConnectionTests {
 		let lockStore = WebsiteLockStore(defaults: defaults)
 		let faceA = UUID()
 		let faceNames = [faceA: "Alex"]
-		let added = try #require(lockStore.add(host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes))
+		let added = try #require(
+			lockStore.add(host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes))
 		lockStore.isEnabled = true
 
 		let epochResp = BrowserPasswordNativeHost.lockEpochResponse(from: lockStore)
-		let epochJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(epochResp)) as? [String: Any])
+		let epochJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(epochResp)) as? [String: Any])
 		#expect(epochJSON["enabled"] as? Bool == true)
 		#expect(epochJSON["lockEpoch"] as? String == lockStore.lockEpoch)
 		#expect(epochJSON["rulesRevision"] as? String == lockStore.rulesRevision)
 
 		let rulesResp = BrowserPasswordNativeHost.lockRulesResponse(from: lockStore, faceNames: faceNames)
-		let rulesJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(rulesResp)) as? [String: Any])
+		let rulesJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(rulesResp)) as? [String: Any])
 		#expect(rulesJSON["enabled"] as? Bool == true)
 		#expect(rulesJSON["defaultRelockPolicy"] as? String == "afterFiveMinutes")
 		let rulesArray = try #require(rulesJSON["rules"] as? [[String: Any]])
@@ -619,7 +702,8 @@ struct BrowserPasswordConnectionTests {
 			faceNames: faceNames
 		)
 		let listWithLock = BrowserListResponse(origin: "https://mail.google.com", accounts: [], siteLock: listSiteLock)
-		let listJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(listWithLock)) as? [String: Any])
+		let listJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(listWithLock)) as? [String: Any])
 		let siteLockJSON = try #require(listJSON["siteLock"] as? [String: Any])
 		#expect(siteLockJSON["enabled"] as? Bool == true)
 		#expect(siteLockJSON["locked"] as? Bool == true)
@@ -632,7 +716,9 @@ struct BrowserPasswordConnectionTests {
 			store: lockStore,
 			faceNames: faceNames
 		)
-		#expect(unlockedHostSummary.enabled == true && unlockedHostSummary.locked == false && unlockedHostSummary.rule == nil)
+		#expect(
+			unlockedHostSummary.enabled == true && unlockedHostSummary.locked == false
+				&& unlockedHostSummary.rule == nil)
 
 		lockStore.isEnabled = false
 		let disabledStoreSummary = BrowserPasswordNativeHost.listSiteLockSummary(
@@ -658,7 +744,8 @@ struct BrowserPasswordConnectionTests {
 			rulesRevision: lockStore.rulesRevision,
 			rule: BrowserLockRuleSummary(rule: added, faceNames: faceNames)
 		)
-		let mutateJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(mutateResp)) as? [String: Any])
+		let mutateJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(mutateResp)) as? [String: Any])
 		#expect(mutateJSON["ok"] as? Bool == true)
 		#expect(mutateJSON["action"] as? String == "add")
 		#expect(mutateJSON["origin"] as? String == "https://mail.google.com")
@@ -671,7 +758,8 @@ struct BrowserPasswordConnectionTests {
 			relockPolicy: .afterFiveMinutes,
 			ttlSeconds: 300
 		)
-		let faceUnlockJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(faceUnlock)) as? [String: Any])
+		let faceUnlockJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(faceUnlock)) as? [String: Any])
 		#expect(faceUnlockJSON["unlocked"] as? Bool == true)
 		#expect(faceUnlockJSON["verifiedFaceName"] as? String == "Alex")
 		#expect(faceUnlockJSON["ttlSeconds"] as? Int == 300)
@@ -685,7 +773,8 @@ struct BrowserPasswordConnectionTests {
 			relockPolicy: .everyTime,
 			ttlSeconds: nil
 		)
-		let ownerUnlockJSON = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(ownerUnlock)) as? [String: Any])
+		let ownerUnlockJSON = try #require(
+			JSONSerialization.jsonObject(with: JSONEncoder().encode(ownerUnlock)) as? [String: Any])
 		#expect(ownerUnlockJSON["verifiedFaceName"] as? String == "Mac Owner")
 		#expect(ownerUnlockJSON["ttlSeconds"] == nil)
 		#expect(ownerUnlockJSON["relockPolicy"] as? String == "everyTime")
@@ -695,18 +784,37 @@ struct BrowserPasswordConnectionTests {
 		let faceA = UUID()
 		let faceB = UUID()
 		let ruleA = WebsiteLockRule(host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes)
-		let tighter = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .everyTime)
-		let looserPolicy = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFifteenMinutes)
-		let widerFaces = WebsiteLockRule(id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA, faceB], relockPolicy: .afterFiveMinutes)
+		let tighter = WebsiteLockRule(
+			id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .everyTime)
+		let looserPolicy = WebsiteLockRule(
+			id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFifteenMinutes)
+		let widerFaces = WebsiteLockRule(
+			id: ruleA.id, host: "mail.google.com", allowedFaceIDs: [faceA, faceB], relockPolicy: .afterFiveMinutes)
 
-		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: nil, proposedRule: ruleA))
-		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: tighter))
-		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: looserPolicy))
-		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .add, existingRule: ruleA, proposedRule: widerFaces))
-		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .remove, existingRule: ruleA, proposedRule: nil))
-		#expect(!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: tighter))
-		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: looserPolicy))
-		#expect(BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(action: .update, existingRule: ruleA, proposedRule: widerFaces))
+		#expect(
+			!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .add, existingRule: nil, proposedRule: ruleA))
+		#expect(
+			!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .add, existingRule: ruleA, proposedRule: tighter))
+		#expect(
+			BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .add, existingRule: ruleA, proposedRule: looserPolicy))
+		#expect(
+			BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .add, existingRule: ruleA, proposedRule: widerFaces))
+		#expect(
+			BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .remove, existingRule: ruleA, proposedRule: nil))
+		#expect(
+			!BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .update, existingRule: ruleA, proposedRule: tighter))
+		#expect(
+			BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .update, existingRule: ruleA, proposedRule: looserPolicy))
+		#expect(
+			BrowserPasswordNativeHost.mutateLockRuleRequiresOwnerAuth(
+				action: .update, existingRule: ruleA, proposedRule: widerFaces))
 
 		func makeLockReadiness(
 			hasConsoleSession: Bool = true,
@@ -730,19 +838,32 @@ struct BrowserPasswordConnectionTests {
 
 		// Paused / global lockout / multi-camera are intentionally absent from WebsiteLockReadinessSnapshot.
 		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness()) == nil)
-		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasConsoleSession: false))?.errorCode == .temporarilyUnavailable)
-		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(enrollmentCorrupted: true))?.errorCode == .internalError)
-		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(cameraAuthorized: false))?.errorCode == .cameraUnauthorized)
-		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasEnabledFaces: false, hasAllowedActiveFace: false))?.errorCode == .noEnrolledFace)
+		#expect(
+			BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasConsoleSession: false))?
+				.errorCode == .temporarilyUnavailable)
+		#expect(
+			BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(enrollmentCorrupted: true))?
+				.errorCode == .internalError)
+		#expect(
+			BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(cameraAuthorized: false))?
+				.errorCode == .cameraUnauthorized)
+		#expect(
+			BrowserPasswordNativeHost.websiteLockReadinessFailure(
+				from: makeLockReadiness(hasEnabledFaces: false, hasAllowedActiveFace: false))?.errorCode
+				== .noEnrolledFace)
 
-		let revoked = BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasAllowedActiveFace: false))
+		let revoked = BrowserPasswordNativeHost.websiteLockReadinessFailure(
+			from: makeLockReadiness(hasAllowedActiveFace: false))
 		#expect(revoked?.errorCode == .faceRevoked)
 		#expect(revoked?.settingsTarget == SettingsDestinationTarget(pane: "apps", section: "websiteLockSection"))
 
-		let badCamera = BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(hasTrustedCamera: false))
+		let badCamera = BrowserPasswordNativeHost.websiteLockReadinessFailure(
+			from: makeLockReadiness(hasTrustedCamera: false))
 		#expect(badCamera?.errorCode == .builtInCameraRequired)
 		#expect(badCamera?.settingsTarget == SettingsDestinationTarget(pane: "face", section: "hero"))
 
-		#expect(BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(modelsAvailable: false))?.errorCode == .temporarilyUnavailable)
+		#expect(
+			BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(modelsAvailable: false))?
+				.errorCode == .temporarilyUnavailable)
 	}
 }

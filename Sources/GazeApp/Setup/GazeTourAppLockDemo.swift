@@ -114,7 +114,9 @@ struct GazeTourAppLockDemo: View {
 	}
 
 	private func halo(size: CGFloat) -> some View {
-		RadialGradient(colors: [.black.opacity(0.65), .clear], center: .center, startRadius: size * 0.2, endRadius: size * 0.6)
-			.frame(width: size * 1.2, height: size * 1.2)
+		RadialGradient(
+			colors: [.black.opacity(0.65), .clear], center: .center, startRadius: size * 0.2, endRadius: size * 0.6
+		)
+		.frame(width: size * 1.2, height: size * 1.2)
 	}
 }

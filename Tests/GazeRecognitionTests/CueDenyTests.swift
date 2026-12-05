@@ -61,8 +61,9 @@ struct CueDenyTests {
 		// CGContext draws from the lower left. Put the patch in the first grid cell
 		// counted from the top, far from the vertically reflected face region.
 		// The patch clears the glare luma threshold only with the correct channel order.
-		let patchColor = try #require(CGColor(
-			colorSpace: CGColorSpaceCreateDeviceRGB(), components: [241.0 / 255, 234.0 / 255, 231.0 / 255, 1]))
+		let patchColor = try #require(
+			CGColor(
+				colorSpace: CGColorSpaceCreateDeviceRGB(), components: [241.0 / 255, 234.0 / 255, 231.0 / 255, 1]))
 		try denyPaintRect(crop, CGRect(x: 28, y: 182, width: 16, height: 12), color: patchColor)
 
 		let reference = GlareCue.measureViaCGContextFallbackForTesting(crop: crop, faceRect: face)

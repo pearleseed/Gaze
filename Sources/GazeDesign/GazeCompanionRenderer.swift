@@ -8,9 +8,14 @@ package struct SoftFaceUniforms {
 	package var transform: SIMD4<Float>
 	package var viewport: SIMD4<Float>
 
-	package init(pose: GazeCompanionPose, size: CGSize, angle: Double = 0, opacity: Float = 0.68, material: GazeCompanionMaterial = .charcoal) {
-		self.pose = SIMD4(Float(pose.face.turn), Float(pose.face.nod), Float(pose.face.eyesOpen), Float(pose.face.mouthOpen))
-		expression = SIMD4(Float(pose.face.expression), Float(pose.face.gaze), material == .pearl ? 1 : 0, material == .ink ? 0.48 : 1)
+	package init(
+		pose: GazeCompanionPose, size: CGSize, angle: Double = 0, opacity: Float = 0.68,
+		material: GazeCompanionMaterial = .charcoal
+	) {
+		self.pose = SIMD4(
+			Float(pose.face.turn), Float(pose.face.nod), Float(pose.face.eyesOpen), Float(pose.face.mouthOpen))
+		expression = SIMD4(
+			Float(pose.face.expression), Float(pose.face.gaze), material == .pearl ? 1 : 0, material == .ink ? 0.48 : 1)
 		transform = SIMD4(Float(pose.roll), Float(pose.stretch), Float(pose.lift), Float(pose.drift))
 		viewport = SIMD4(Float(size.width), Float(size.height), Float(angle), opacity)
 	}
@@ -42,11 +47,15 @@ final class SoftFaceGPU {
 	}
 
 	init() throws {
-		guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else { throw SoftFaceError.unavailable }
+		guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue() else {
+			throw SoftFaceError.unavailable
+		}
 		self.device = device
 		self.queue = queue
 		let library = try device.makeLibrary(source: GazeCompanionShader.source, options: nil)
-		guard let vertex = library.makeFunction(name: "faceVertex"), let fragment = library.makeFunction(name: "faceFragment") else { throw SoftFaceError.shaderMissing }
+		guard let vertex = library.makeFunction(name: "faceVertex"),
+			let fragment = library.makeFunction(name: "faceFragment")
+		else { throw SoftFaceError.shaderMissing }
 		let descriptor = MTLRenderPipelineDescriptor()
 		descriptor.vertexFunction = vertex
 		descriptor.fragmentFunction = fragment
@@ -55,7 +64,9 @@ final class SoftFaceGPU {
 	}
 
 	func encode(_ uniforms: SoftFaceUniforms, pass: MTLRenderPassDescriptor, command: MTLCommandBuffer) throws {
-		guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else { throw SoftFaceError.commandUnavailable }
+		guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
+			throw SoftFaceError.commandUnavailable
+		}
 		var uniforms = uniforms
 		encoder.setRenderPipelineState(pipeline)
 		encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SoftFaceUniforms>.stride, index: 0)
@@ -405,7 +416,8 @@ package struct GazeCompanionRenderer: NSViewRepresentable {
 
 		func finishDiagnostics(in view: MTKView, reason: String) {
 			if let summary = diagnostics?.finish() {
-				GazeRenderDiagnostics.log(summary, context: diagnosticContext,
+				GazeRenderDiagnostics.log(
+					summary, context: diagnosticContext,
 					windowVisible: view.window?.occlusionState.contains(.visible) == true, reason: reason)
 			}
 		}
@@ -420,9 +432,12 @@ package struct GazeCompanionRenderer: NSViewRepresentable {
 			var drawableSeconds = 0.0
 			defer {
 				if let diagnosticStart,
-					let summary = diagnostics?.record(start: diagnosticStart, end: CACurrentMediaTime(), outcome: outcome,
-						drawableSeconds: drawableSeconds) {
-					GazeRenderDiagnostics.log(summary, context: diagnosticContext,
+					let summary = diagnostics?.record(
+						start: diagnosticStart, end: CACurrentMediaTime(), outcome: outcome,
+						drawableSeconds: drawableSeconds)
+				{
+					GazeRenderDiagnostics.log(
+						summary, context: diagnosticContext,
 						windowVisible: view.window?.occlusionState.contains(.visible) == true)
 				}
 			}
@@ -431,12 +446,16 @@ package struct GazeCompanionRenderer: NSViewRepresentable {
 				return
 			}
 			let budget = frameBudget
-			guard let gpu, let pose else { budget.signal(); return }
+			guard let gpu, let pose else {
+				budget.signal()
+				return
+			}
 			let drawableStart = diagnosticStart != nil ? CACurrentMediaTime() : nil
 			let currentDrawable = view.currentDrawable
 			if let drawableStart { drawableSeconds = CACurrentMediaTime() - drawableStart }
 			guard let drawable = currentDrawable,
-				let pass = view.currentRenderPassDescriptor, let command = gpu.queue.makeCommandBuffer() else {
+				let pass = view.currentRenderPassDescriptor, let command = gpu.queue.makeCommandBuffer()
+			else {
 				budget.signal()
 				// A paused view draws only when asked, so a frame lost here (no drawable
 				// yet, as right after wake) would leave it blank. Ask again for a few seconds.
@@ -448,9 +467,9 @@ package struct GazeCompanionRenderer: NSViewRepresentable {
 			}
 			missedFrames = 0
 			let time = Date.timeIntervalSinceReferenceDate
-			let uniforms = SoftFaceUniforms(pose: pose(time), size: view.drawableSize, angle: angle, opacity: opacity, material: material)
-			do { try gpu.encode(uniforms, pass: pass, command: command) }
-			catch {
+			let uniforms = SoftFaceUniforms(
+				pose: pose(time), size: view.drawableSize, angle: angle, opacity: opacity, material: material)
+			do { try gpu.encode(uniforms, pass: pass, command: command) } catch {
 				outcome = .failed
 				budget.signal()
 				view.isPaused = true

@@ -1,53 +1,53 @@
 import AppKit
-import SwiftUI
 import GazeCamera
 import GazeCore
 import GazeRecognition
 import GazeSecurity
+import SwiftUI
 
 /// The steps of setup.
 ///
- /// Positioning and capturing are phases of one job in `EnrollmentModel`, so they
- /// are one screen that follows the model rather than two with a Continue between
- /// them — a button asking someone to confirm what the app can already see.
- ///
- /// The three screens either side of the capture are not decoration. Setup used to
- /// be welcome → capture → done, which ended on "You're all set" for an app that
- /// had no password to type and no permission to type it with: it could recognise
- /// you and then do nothing. Everything needed to actually unlock is asked for
- /// here, in the order it becomes true — what this does, the face, the password,
- /// the permission — and `done` reports which of it landed.
- ///
-     /// The welcome and the explanation are always shown. Opening setup
- /// is a request to set up, and a short path that skipped ahead to "You're all
- /// set" was how someone got a success screen having done nothing. The capture
- /// is shown for a first enrolment or when explicitly requested, and skipped
- /// when a usable enrolment already exists so a repeat run does not save
- /// another face. The password
- /// and permission steps are the exception: they are the only two that can already
- /// be satisfied, and there is nothing to ask when the answer is already stored.
- /// Setup, start to finish.
- ///
- /// The flow owns the camera and the enrollment model rather than the steps owning
- /// them. Steps come and go as people move through, and a camera owned by a step
- /// would be opened and closed at every transition — a visible stall, a fresh
- /// exposure ramp each time, and enrollment progress thrown away and restarted.
- ///
- /// There is a progress row and a back button now, and there did not used to be.
- /// The old reasoning — "a progress dial for two screens is decoration" — was
- /// right about two screens and stopped being right at six: an indicator earns its
- /// place exactly when someone can no longer hold the remaining length in their
- /// head, and four steps past a welcome is over that line.
- ///
- /// Both live in `SetupScaffold` rather than here, and both are deliberately
- /// partial. The row appears only on the four middle steps, because the welcome
- /// and the finish are the ends of the flow rather than positions in it. Back
- /// appears only where returning costs nothing, which rules out stepping back into
- /// a capture that has already saved a face.
- ///
- /// Dark throughout, like the rest of Gaze. Not decoration either: the screen is
- /// mostly camera, and a dark surround stops the room behind the app competing
- /// with the picture and keeps the face the brightest thing on it.
+/// Positioning and capturing are phases of one job in `EnrollmentModel`, so they
+/// are one screen that follows the model rather than two with a Continue between
+/// them — a button asking someone to confirm what the app can already see.
+///
+/// The three screens either side of the capture are not decoration. Setup used to
+/// be welcome → capture → done, which ended on "You're all set" for an app that
+/// had no password to type and no permission to type it with: it could recognise
+/// you and then do nothing. Everything needed to actually unlock is asked for
+/// here, in the order it becomes true — what this does, the face, the password,
+/// the permission — and `done` reports which of it landed.
+///
+/// The welcome and the explanation are always shown. Opening setup
+/// is a request to set up, and a short path that skipped ahead to "You're all
+/// set" was how someone got a success screen having done nothing. The capture
+/// is shown for a first enrolment or when explicitly requested, and skipped
+/// when a usable enrolment already exists so a repeat run does not save
+/// another face. The password
+/// and permission steps are the exception: they are the only two that can already
+/// be satisfied, and there is nothing to ask when the answer is already stored.
+/// Setup, start to finish.
+///
+/// The flow owns the camera and the enrollment model rather than the steps owning
+/// them. Steps come and go as people move through, and a camera owned by a step
+/// would be opened and closed at every transition — a visible stall, a fresh
+/// exposure ramp each time, and enrollment progress thrown away and restarted.
+///
+/// There is a progress row and a back button now, and there did not used to be.
+/// The old reasoning — "a progress dial for two screens is decoration" — was
+/// right about two screens and stopped being right at six: an indicator earns its
+/// place exactly when someone can no longer hold the remaining length in their
+/// head, and four steps past a welcome is over that line.
+///
+/// Both live in `SetupScaffold` rather than here, and both are deliberately
+/// partial. The row appears only on the four middle steps, because the welcome
+/// and the finish are the ends of the flow rather than positions in it. Back
+/// appears only where returning costs nothing, which rules out stepping back into
+/// a capture that has already saved a face.
+///
+/// Dark throughout, like the rest of Gaze. Not decoration either: the screen is
+/// mostly camera, and a dark surround stops the room behind the app competing
+/// with the picture and keeps the face the brightest thing on it.
 struct SetupFlow: View {
 
 	let store: FaceEnrollmentStore
@@ -184,8 +184,10 @@ struct SetupFlow: View {
 		// per-step state. Identity resets are scoped to the steps that need them — the tour
 		// restarts via `tourRevision` on the welcome step, the capture via `captureSession` —
 		// while the transition and the `step`-keyed animation below still slide with the flow.
-		.frame(minWidth: preferredWidth, idealWidth: preferredWidth, maxWidth: preferredWidth,
-			minHeight: preferredHeight, idealHeight: preferredHeight, maxHeight: preferredHeight)
+		.frame(
+			minWidth: preferredWidth, idealWidth: preferredWidth, maxWidth: preferredWidth,
+			minHeight: preferredHeight, idealHeight: preferredHeight, maxHeight: preferredHeight
+		)
 		.animation(.easeInOut(duration: 0.25), value: step)
 		.overlay {
 			if purpose == .addFace && step == .capture {
@@ -222,10 +224,11 @@ struct SetupFlow: View {
 			guard isPresented, step == .capture else { return }
 			// A second face pauses capture without counting as no face: progress is
 			// held and the message names whose face to move.
-			let crowded = switch camera.absence {
-			case .multipleFaces: true
-			default: false
-			}
+			let crowded =
+				switch camera.absence {
+				case .multipleFaces: true
+				default: false
+				}
 			model?.consumeAsync(camera.faceMissing ? nil : camera.sample, multipleFaces: crowded)
 		}
 		.onChange(of: model?.phase) { _, phase in
@@ -251,7 +254,8 @@ struct SetupFlow: View {
 		let requested = SetupRequest.consumePendingStep() ?? Self.consumeLaunchStep()
 		purpose = SetupRequest.presentation.purpose
 		plan = makePlan(including: requested)
-		isSinglePage = purpose == .onboarding && store.isEnrolled
+		isSinglePage =
+			purpose == .onboarding && store.isEnrolled
 			&& (requested == .password || requested == .permission)
 		step = requested ?? (purpose == .addFace ? .capture : .welcome)
 	}
@@ -307,7 +311,8 @@ struct SetupFlow: View {
 	///   `nextStep` that skips straight past it the moment anything advances.
 	private func makePlan(including forced: SetupStep? = nil) -> SetupPlan {
 		if purpose == .addFace { return SetupPlan(hasPassword: false, hasPermission: false, purpose: .addFace) }
-		return SetupPlan(hasPassword: PasswordVault.hasPassword,
+		return SetupPlan(
+			hasPassword: PasswordVault.hasPassword,
 			hasPermission: SetupPermissionStatus.current.isReady, including: forced,
 			hasEnrollment: store.isEnrolled, usesWelcomeTour: true)
 	}

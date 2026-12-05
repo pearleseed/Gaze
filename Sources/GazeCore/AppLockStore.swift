@@ -71,7 +71,8 @@ public final class AppLockStore {
 		// any — the Finder side may get there first.
 		if defaults.object(forKey: Key.lockedApps) == nil,
 			let shared = groupDefaults?.stringArray(forKey: Key.lockedApps),
-			!shared.isEmpty {
+			!shared.isEmpty
+		{
 			defaults.set(shared, forKey: Key.lockedApps)
 		}
 	}

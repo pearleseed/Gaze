@@ -121,7 +121,8 @@ struct WebsiteLockStoreTests {
 		#expect(rev1 != rev0)
 
 		writer.defaultRelockPolicy = .everyTime
-		let added = try #require(writer.add(host: "web.whatsapp.com", allowedFaceIDs: [], relockPolicy: .afterFiveMinutes))
+		let added = try #require(
+			writer.add(host: "web.whatsapp.com", allowedFaceIDs: [], relockPolicy: .afterFiveMinutes))
 		#expect(added.allowedFaceIDs == nil)
 		let rev2 = writer.rulesRevision
 		#expect(rev2 != rev1)
@@ -154,13 +155,20 @@ struct WebsiteLockStoreTests {
 		let faceB = UUID()
 		let id = UUID()
 
-		let restrictedA = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes)
-		let restrictedAB = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [faceA, faceB], relockPolicy: .afterFiveMinutes)
-		let restrictedB = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [faceB], relockPolicy: .afterFiveMinutes)
-		let anyFaceNil = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: nil, relockPolicy: .afterFiveMinutes)
-		let anyFaceEmpty = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [], relockPolicy: .afterFiveMinutes)
-		let stricterPolicy = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .everyTime)
-		let looserPolicy = WebsiteLockRule(id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .onTabClose)
+		let restrictedA = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .afterFiveMinutes)
+		let restrictedAB = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [faceA, faceB], relockPolicy: .afterFiveMinutes)
+		let restrictedB = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [faceB], relockPolicy: .afterFiveMinutes)
+		let anyFaceNil = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: nil, relockPolicy: .afterFiveMinutes)
+		let anyFaceEmpty = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [], relockPolicy: .afterFiveMinutes)
+		let stricterPolicy = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .everyTime)
+		let looserPolicy = WebsiteLockRule(
+			id: id, host: "mail.google.com", allowedFaceIDs: [faceA], relockPolicy: .onTabClose)
 
 		// Empty array normalizes to nil (unrestricted)
 		#expect(anyFaceEmpty.allowedFaceIDs == nil)

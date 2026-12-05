@@ -190,7 +190,8 @@ package final class LivenessChallenge {
 		var off = Set(defaults.stringArray(forKey: disabledMovementsKey) ?? [])
 		// The single switch this replaced.
 		if defaults.object(forKey: disabledMovementsKey) == nil,
-			defaults.object(forKey: "lookMovement") as? Bool == false {
+			defaults.object(forKey: "lookMovement") as? Bool == false
+		{
 			off.insert(Movement.followLight.rawValue)
 		}
 		let actions = Movement.allCases.filter { !off.contains($0.rawValue) }.flatMap(\.actions)
@@ -262,36 +263,56 @@ package final class LivenessChallenge {
 
 	private func prepareBaseline(_ sample: FaceSample, readGaze: () -> PupilLocator.Gaze?) {
 		let gaze = gazeForFrame(sample, readGaze: readGaze)
-		prepareBaseline(yaw: sample.pose.yaw, pitch: sample.pose.pitch,
+		prepareBaseline(
+			yaw: sample.pose.yaw, pitch: sample.pose.pitch,
 			yawSource: sample.pose.yawSource, pitchSource: sample.pose.pitchSource,
 			eyes: Self.eyeOpenness(sample.landmarks), mouth: Self.mouthOpenness(sample.landmarks),
 			gaze: gaze)
 	}
 
-	package func prepareBaseline(yaw: Double, pitch: Double, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double? = nil) {
+	package func prepareBaseline(
+		yaw: Double, pitch: Double, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double? = nil
+	) {
 		frameGazeY = gazeY
-		prepareBaseline(yaw: yaw, pitch: pitch, yawSource: .vision, pitchSource: .vision,
+		prepareBaseline(
+			yaw: yaw, pitch: pitch, yawSource: .vision, pitchSource: .vision,
 			eyes: eyes, mouth: mouth, gaze: gaze)
 	}
 
 	/// Source-aware baseline. Only the current action's axis can build or break its
 	/// baseline: pitch provenance never disturbs a turn, and blink/open-mouth ignore
 	/// pose altogether.
-	package func prepareBaseline(yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?, mouth: Float?, gaze: Double? = nil) {
+	package func prepareBaseline(
+		yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?,
+		mouth: Float?, gaze: Double? = nil
+	) {
 		guard eyes.map({ $0.isFinite && $0 >= 0 }) ?? true,
-			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true else { reset(); return }
+			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true
+		else {
+			reset()
+			return
+		}
 		isComplete = false
 		movementSamples = 0
 		observedMovement = false
 		switch action {
 		case .turnLeft, .turnRight:
-			guard yaw.isFinite, yawSource != .unavailable else { invalidatePoseEvidence(); return }
+			guard yaw.isFinite, yawSource != .unavailable else {
+				invalidatePoseEvidence()
+				return
+			}
 			preparePoseBaseline(yaw, source: yawSource, axis: .yaw)
 		case .lookLeft, .lookRight:
-			guard yaw.isFinite, yawSource != .unavailable else { invalidatePoseEvidence(); return }
+			guard yaw.isFinite, yawSource != .unavailable else {
+				invalidatePoseEvidence()
+				return
+			}
 			prepareLookBaseline(yaw: yaw, yawSource: yawSource, gaze: gaze)
 		case .nod:
-			guard pitch.isFinite, pitchSource != .unavailable else { invalidatePoseEvidence(); return }
+			guard pitch.isFinite, pitchSource != .unavailable else {
+				invalidatePoseEvidence()
+				return
+			}
 			preparePoseBaseline(pitch, source: pitchSource, axis: .pitch)
 		case .blink:
 			prepareBlinkBaseline(eyes: eyes)
@@ -313,7 +334,8 @@ package final class LivenessChallenge {
 
 	private func consume(_ sample: FaceSample, readGaze: () -> PupilLocator.Gaze?) -> ConsumeResult {
 		let gaze = gazeForFrame(sample, readGaze: readGaze)
-		return consumeFrame(yaw: sample.pose.yaw, pitch: sample.pose.pitch,
+		return consumeFrame(
+			yaw: sample.pose.yaw, pitch: sample.pose.pitch,
 			yawSource: sample.pose.yawSource, pitchSource: sample.pose.pitchSource,
 			eyes: Self.eyeOpenness(sample.landmarks), mouth: Self.mouthOpenness(sample.landmarks),
 			gaze: gaze)
@@ -333,17 +355,24 @@ package final class LivenessChallenge {
 	}
 
 	@discardableResult
-	package func consume(yaw: Double, pitch: Double, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double? = nil) -> ConsumeResult {
+	package func consume(
+		yaw: Double, pitch: Double, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double? = nil
+	) -> ConsumeResult {
 		frameGazeY = gazeY
-		return consumeFrame(yaw: yaw, pitch: pitch, yawSource: .vision, pitchSource: .vision,
+		return consumeFrame(
+			yaw: yaw, pitch: pitch, yawSource: .vision, pitchSource: .vision,
 			eyes: eyes, mouth: mouth, gaze: gaze)
 	}
 
 	/// Source-aware consumption with an explicit vertical gaze, for tests.
 	@discardableResult
-	package func consume(yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?, mouth: Float?, gaze: Double? = nil, gazeY: Double?) -> ConsumeResult {
+	package func consume(
+		yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?,
+		mouth: Float?, gaze: Double? = nil, gazeY: Double?
+	) -> ConsumeResult {
 		frameGazeY = gazeY
-		return consumeFrame(yaw: yaw, pitch: pitch, yawSource: yawSource, pitchSource: pitchSource,
+		return consumeFrame(
+			yaw: yaw, pitch: pitch, yawSource: yawSource, pitchSource: pitchSource,
 			eyes: eyes, mouth: mouth, gaze: gaze)
 	}
 
@@ -354,33 +383,45 @@ package final class LivenessChallenge {
 	/// the fresh baseline where possible. Unrelated axes — and, for blink/open-mouth,
 	/// all pose input — never invalidate.
 	@discardableResult
-	package func consume(yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?, mouth: Float?, gaze: Double? = nil) -> ConsumeResult {
+	package func consume(
+		yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?,
+		mouth: Float?, gaze: Double? = nil
+	) -> ConsumeResult {
 		frameGazeY = nil
-		return consumeFrame(yaw: yaw, pitch: pitch, yawSource: yawSource, pitchSource: pitchSource,
+		return consumeFrame(
+			yaw: yaw, pitch: pitch, yawSource: yawSource, pitchSource: pitchSource,
 			eyes: eyes, mouth: mouth, gaze: gaze)
 	}
 
-	private func consumeFrame(yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?, mouth: Float?, gaze: Double?) -> ConsumeResult {
+	private func consumeFrame(
+		yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource, eyes: Float?,
+		mouth: Float?, gaze: Double?
+	) -> ConsumeResult {
 		guard !isComplete else { return ConsumeResult() }
 		switch action {
 		// In the mirrored camera preview, leftward turns increase Vision yaw.
 		// Verified against the September 15 recording; see docs/internal/CHALLENGE-INVESTIGATION.md.
 		case .turnLeft:
-			return consumeDirectional(yaw, source: yawSource, axis: .yaw,
+			return consumeDirectional(
+				yaw, source: yawSource, axis: .yaw,
 				threshold: Self.turnDelta, returnTolerance: Self.turnDelta / 3, direction: 1, eyes: eyes, mouth: mouth)
 		case .turnRight:
-			return consumeDirectional(yaw, source: yawSource, axis: .yaw,
+			return consumeDirectional(
+				yaw, source: yawSource, axis: .yaw,
 				threshold: Self.turnDelta, returnTolerance: Self.turnDelta / 3, direction: -1, eyes: eyes, mouth: mouth)
 		// Same polarity as the turns: looking toward the person's own left shifts
 		// the pupils toward +x in landmark space, matching +yaw.
 		case .lookLeft:
-			return consumeLook(yaw: yaw, yawSource: yawSource, direction: 1,
+			return consumeLook(
+				yaw: yaw, yawSource: yawSource, direction: 1,
 				eyes: eyes, mouth: mouth, gaze: gaze)
 		case .lookRight:
-			return consumeLook(yaw: yaw, yawSource: yawSource, direction: -1,
+			return consumeLook(
+				yaw: yaw, yawSource: yawSource, direction: -1,
 				eyes: eyes, mouth: mouth, gaze: gaze)
 		case .nod:
-			return consumeDirectional(pitch, source: pitchSource, axis: .pitch,
+			return consumeDirectional(
+				pitch, source: pitchSource, axis: .pitch,
 				threshold: Self.nodDelta, returnTolerance: Self.nodReturn, direction: 1, eyes: eyes, mouth: mouth)
 		case .blink:
 			return consumeBlink(eyes: eyes, mouth: mouth)

@@ -37,8 +37,10 @@ struct GazeTourChoiceDemo: View {
 	}
 
 	private func halo(size: CGFloat) -> some View {
-		RadialGradient(colors: [.black.opacity(0.65), .clear], center: .center, startRadius: size * 0.2, endRadius: size * 0.6)
-			.frame(width: size * 1.2, height: size * 1.2)
+		RadialGradient(
+			colors: [.black.opacity(0.65), .clear], center: .center, startRadius: size * 0.2, endRadius: size * 0.6
+		)
+		.frame(width: size * 1.2, height: size * 1.2)
 	}
 }
 
@@ -106,8 +108,10 @@ private struct BigSwitch: View {
 				.padding(.horizontal, 12)
 				.padding(.vertical, 12)
 			Capsule(style: .continuous)
-				.strokeBorder(LinearGradient(colors: [.white.opacity(0.55), .white.opacity(0.15), .white.opacity(0.95)],
-					startPoint: .top, endPoint: .bottom), lineWidth: 2.5)
+				.strokeBorder(
+					LinearGradient(
+						colors: [.white.opacity(0.55), .white.opacity(0.15), .white.opacity(0.95)],
+						startPoint: .top, endPoint: .bottom), lineWidth: 2.5)
 			Capsule(style: .continuous)
 				.strokeBorder(.black.opacity(0.18), lineWidth: 0.75)
 				.padding(2.5)

@@ -141,7 +141,7 @@ package final class AppLockWatcher {
 		isWatching = false
 	}
 
-	private nonisolated static func bundleID(from note: Notification) -> String? {
+	nonisolated private static func bundleID(from note: Notification) -> String? {
 		(note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)?
 			.bundleIdentifier
 	}

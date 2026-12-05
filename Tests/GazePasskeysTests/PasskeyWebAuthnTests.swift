@@ -1,6 +1,7 @@
 import CryptoKit
 import Foundation
 import Testing
+
 @testable import GazePasskeys
 
 struct PasskeyWebAuthnTests {
@@ -38,9 +39,11 @@ struct PasskeyWebAuthnTests {
 		authData.append(contentsOf: key.dropFirst().prefix(32))
 		authData.append(contentsOf: [0x22, 0x58, 0x20])
 		authData.append(contentsOf: key.suffix(32))
-		let header = Data([0xa3, 0x63, 0x66, 0x6d, 0x74, 0x64, 0x6e, 0x6f, 0x6e, 0x65,
+		let header = Data([
+			0xa3, 0x63, 0x66, 0x6d, 0x74, 0x64, 0x6e, 0x6f, 0x6e, 0x65,
 			0x67, 0x61, 0x74, 0x74, 0x53, 0x74, 0x6d, 0x74, 0xa0,
-			0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61, 0x58, 0xa4])
+			0x68, 0x61, 0x75, 0x74, 0x68, 0x44, 0x61, 0x74, 0x61, 0x58, 0xa4,
+		])
 		#expect(attestation == header + authData)
 	}
 
@@ -49,11 +52,13 @@ struct PasskeyWebAuthnTests {
 			try PasskeyWebAuthn.assertionData(relyingParty: "https://example.com")
 		}
 		#expect(throws: PasskeyWebAuthn.Failure.invalidCredentialID) {
-			try PasskeyWebAuthn.attestation(relyingParty: rp, credentialID: Data(),
+			try PasskeyWebAuthn.attestation(
+				relyingParty: rp, credentialID: Data(),
 				publicKey: P256.Signing.PrivateKey().publicKey.x963Representation)
 		}
 		#expect(throws: PasskeyWebAuthn.Failure.invalidPublicKey) {
-			try PasskeyWebAuthn.attestation(relyingParty: rp, credentialID: Data(repeating: 0, count: 32), publicKey: Data())
+			try PasskeyWebAuthn.attestation(
+				relyingParty: rp, credentialID: Data(repeating: 0, count: 32), publicKey: Data())
 		}
 	}
 }

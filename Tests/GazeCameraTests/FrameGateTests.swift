@@ -96,7 +96,8 @@ struct FrameGateTests {
 		let start = ContinuousClock.now
 		var rejection = RecognitionRejectionHold()
 		for tick in 0...40 {
-			let rejected = rejection.consume(capturedAt: start.advanced(by: .milliseconds(tick * 100)), required: .seconds(4))
+			let rejected = rejection.consume(
+				capturedAt: start.advanced(by: .milliseconds(tick * 100)), required: .seconds(4))
 			#expect(rejected == (tick == 40))
 		}
 		rejection.reset()
@@ -105,12 +106,14 @@ struct FrameGateTests {
 		#expect(!afterMatch)
 		for tick in 1...100 {
 			rejection.reset()
-			let stepped = rejection.consume(capturedAt: afterLongMatch.advanced(by: .milliseconds(tick * 100)), required: .seconds(4))
+			let stepped = rejection.consume(
+				capturedAt: afterLongMatch.advanced(by: .milliseconds(tick * 100)), required: .seconds(4))
 			#expect(!stepped)
 		}
 		var discontinuous = RecognitionRejectionHold()
 		for tick in 0...20 {
-			let gapped = discontinuous.consume(capturedAt: start.advanced(by: .milliseconds(tick * 300)), required: .seconds(4))
+			let gapped = discontinuous.consume(
+				capturedAt: start.advanced(by: .milliseconds(tick * 300)), required: .seconds(4))
 			#expect(!gapped)
 		}
 		let outOfOrder = discontinuous.consume(capturedAt: start, required: .seconds(4))
@@ -126,11 +129,14 @@ struct FrameGateTests {
 		#expect(r1)
 		let revision = evidence.revision
 		#expect(evidence.permits(revision, at: next))
-		let r2 = evidence.record(usable: FrameQuality.isUsable(try makeSample(quality: 0, hasQualityMeasurement: true)), capturedAt: next)
+		let r2 = evidence.record(
+			usable: FrameQuality.isUsable(try makeSample(quality: 0, hasQualityMeasurement: true)), capturedAt: next)
 		#expect(r2)
 		#expect(!evidence.permits(revision, at: next))
 		let recovery = next.advanced(by: .milliseconds(100))
-		let r3 = evidence.record(usable: FrameQuality.isUsable(try makeSample(quality: 0, hasQualityMeasurement: false)), capturedAt: recovery)
+		let r3 = evidence.record(
+			usable: FrameQuality.isUsable(try makeSample(quality: 0, hasQualityMeasurement: false)),
+			capturedAt: recovery)
 		#expect(r3)
 		#expect(evidence.permits(evidence.revision, at: recovery))
 		let r4 = evidence.record(usable: true, capturedAt: start)
@@ -143,7 +149,8 @@ struct FrameGateTests {
 		let owner = UUID()
 		let h1 = hold.consume(faceID: owner, now: start, required: .milliseconds(300))
 		#expect(!h1)
-		let h2 = hold.consume(faceID: owner, now: recovery.advanced(by: .milliseconds(100)), required: .milliseconds(300))
+		let h2 = hold.consume(
+			faceID: owner, now: recovery.advanced(by: .milliseconds(100)), required: .milliseconds(300))
 		#expect(h2)
 		let h3 = hold.consume(faceID: UUID(), now: recovery, required: .milliseconds(300))
 		#expect(!h3)

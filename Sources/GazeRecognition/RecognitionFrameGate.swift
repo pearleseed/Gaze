@@ -34,9 +34,13 @@ package struct RecognitionRejectionHold: Sendable {
 	}
 
 	package mutating func consume(capturedAt: ContinuousClock.Instant, required: Duration) -> Bool {
-		guard required > .zero else { reset(); return false }
+		guard required > .zero else {
+			reset()
+			return false
+		}
 		if let previous = lastCapture,
-			capturedAt <= previous || previous.duration(to: capturedAt) > CameraEvidenceContinuity.maximumGap {
+			capturedAt <= previous || previous.duration(to: capturedAt) > CameraEvidenceContinuity.maximumGap
+		{
 			reset()
 		}
 		if since == nil { since = capturedAt }
@@ -69,7 +73,9 @@ package struct RecognitionFrameGate: Sendable {
 
 	package init(now: ContinuousClock.Instant = .now) { lastAdvance = now }
 
-	package mutating func observe(id: UInt64, capturedAt: ContinuousClock.Instant?, now: ContinuousClock.Instant) -> Result {
+	package mutating func observe(id: UInt64, capturedAt: ContinuousClock.Instant?, now: ContinuousClock.Instant)
+		-> Result
+	{
 		lastExaminedFrameID = id
 		let timeout = hasReceivedFrame ? Self.runningFrameTimeout : Self.firstFrameTimeout
 		guard !didStall, now >= lastAdvance, lastAdvance.duration(to: now) <= timeout else {
@@ -78,7 +84,8 @@ package struct RecognitionFrameGate: Sendable {
 		}
 		guard let capturedAt, capturedAt <= now,
 			capturedAt.duration(to: now) <= CameraFrameLease.maximumAge,
-			lastID != id, lastCapture.map({ capturedAt > $0 }) ?? true else {
+			lastID != id, lastCapture.map({ capturedAt > $0 }) ?? true
+		else {
 			return .waiting
 		}
 		let continuous = lastCapture.map { $0.duration(to: capturedAt) <= CameraEvidenceContinuity.maximumGap } ?? false

@@ -1,10 +1,10 @@
-import SwiftUI
 import AVFoundation
 import AppKit
 import GazeCamera
 import GazeDesign
 import GazeRecognition
 import GazeTourKit
+import SwiftUI
 
 /// One screen for the whole capture: permission, framing, and the two passes.
 ///
@@ -26,8 +26,8 @@ struct SetupCaptureStep: View {
 	let model: EnrollmentModel?
 	var onAuthorized: () -> Void
 	var onBack: (() -> Void)?
-	var onClose: (() -> Void)? = nil
-	var onRetry: (() -> Void)? = nil
+	var onClose: (() -> Void)?
+	var onRetry: (() -> Void)?
 
 	@State private var authorization = AVCaptureDevice.authorizationStatus(for: .video)
 	@State private var isRequesting = false
@@ -42,7 +42,8 @@ struct SetupCaptureStep: View {
 			if isAuthorized {
 				capture
 			} else {
-				SetupCameraAccessContent(position: position, authorization: authorization,
+				SetupCameraAccessContent(
+					position: position, authorization: authorization,
 					isRequesting: isRequesting, onRequest: requestAccess, onBack: onBack, onClose: onClose)
 			}
 		}
@@ -92,42 +93,42 @@ struct SetupCaptureStep: View {
 
 	private var scanFigure: some View {
 		ZStack {
-				if let model {
-					EnrollmentRing(
-						covered: model.covered,
-						currentAngle: model.currentAngle,
-						isEngaged: model.isEngaged,
-						targetSegment: model.targetSegment
-					)
+			if let model {
+				EnrollmentRing(
+					covered: model.covered,
+					currentAngle: model.currentAngle,
+					isEngaged: model.isEngaged,
+					targetSegment: model.targetSegment
+				)
+				.frame(width: ringSide, height: ringSide)
+			} else {
+				Circle()
+					.strokeBorder(Theme.tickEmpty, lineWidth: 2)
 					.frame(width: ringSide, height: ringSide)
-				} else {
-					Circle()
-						.strokeBorder(Theme.tickEmpty, lineWidth: 2)
-						.frame(width: ringSide, height: ringSide)
-				}
+			}
 
-				if isAuthorized {
-					CameraPreview(controller: camera)
-						.frame(width: previewSide, height: previewSide)
-						.clipShape(Circle())
-						.overlay {
-							// Dimmed while nobody is in frame. Looking away should be
-							// visible without a line of text appearing and vanishing
-							// each time someone glances at the trackpad.
-							Circle()
-								.fill(.black.opacity(camera.faceMissing ? 0.5 : 0))
-								.animation(reduceMotion ? nil : Theme.Motion.quick, value: camera.faceMissing)
-						}
-				} else {
-					Circle()
-						.fill(.white.opacity(0.06))
-						.frame(width: previewSide, height: previewSide)
-						.overlay {
-							Image(systemName: "video.slash.fill")
-								.font(.system(size: 38, weight: .medium))
-								.foregroundStyle(Theme.setupTertiary)
-						}
-				}
+			if isAuthorized {
+				CameraPreview(controller: camera)
+					.frame(width: previewSide, height: previewSide)
+					.clipShape(Circle())
+					.overlay {
+						// Dimmed while nobody is in frame. Looking away should be
+						// visible without a line of text appearing and vanishing
+						// each time someone glances at the trackpad.
+						Circle()
+							.fill(.black.opacity(camera.faceMissing ? 0.5 : 0))
+							.animation(reduceMotion ? nil : Theme.Motion.quick, value: camera.faceMissing)
+					}
+			} else {
+				Circle()
+					.fill(.white.opacity(0.06))
+					.frame(width: previewSide, height: previewSide)
+					.overlay {
+						Image(systemName: "video.slash.fill")
+							.font(.system(size: 38, weight: .medium))
+							.foregroundStyle(Theme.setupTertiary)
+					}
+			}
 		}
 	}
 
@@ -155,7 +156,8 @@ struct SetupCaptureStep: View {
 			if onBack != nil {
 				return "Make sure the built-in camera is available. Go back and try again. Your face hasn’t been saved."
 			}
-			return "Make sure the built-in camera is available and the lens is unobstructed. Your face hasn’t been saved."
+			return
+				"Make sure the built-in camera is available and the lens is unobstructed. Your face hasn’t been saved."
 		}
 		guard isAuthorized else {
 			return "Nothing is recorded until you enrol, and no images ever leave this Mac."
@@ -163,10 +165,14 @@ struct SetupCaptureStep: View {
 		guard let model else { return "Starting the camera…" }
 		if camera.faceMissing {
 			switch camera.absence {
-			case .multipleFaces: return "Gaze found more than one face. Only the person being enrolled should be in view."
-			case .analysisFailed: return "Your face was found, but its details couldn’t be measured. Face the camera in even light."
+			case .multipleFaces:
+				return "Gaze found more than one face. Only the person being enrolled should be in view."
+			case .analysisFailed:
+				return "Your face was found, but its details couldn’t be measured. Face the camera in even light."
 			case .detectionFailed:
-				if onBack != nil { return "Face analysis is unavailable for this frame. If it persists, go back and reopen capture." }
+				if onBack != nil {
+					return "Face analysis is unavailable for this frame. If it persists, go back and reopen capture."
+				}
 				return "Face analysis is unavailable for this frame. Check the camera and lighting, then continue."
 			default: return "Look at the camera and fill the circle."
 			}
@@ -261,7 +267,9 @@ struct SetupCameraAccessContent: View {
 			finishButtonTitle: "\(primaryTitle)",
 			onFinish: actionTitle != nil ? onRequest : onClose,
 			onClose: onClose,
-			pageMedia: { _ in AnyView(SetupShot(name: "setup-camera-prompt", aspectRatio: 516.0 / 562.0, cornerRadius: 26)) },
+			pageMedia: { _ in
+				AnyView(SetupShot(name: "setup-camera-prompt", aspectRatio: 516.0 / 562.0, cornerRadius: 26))
+			},
 			primaryEnabled: actionTitle != nil ? !isRequesting : true,
 			showsPrimaryButton: true,
 			footer: position.map { AnyView(SetupProgress(position: $0)) },

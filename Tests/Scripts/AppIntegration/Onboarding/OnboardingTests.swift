@@ -1,9 +1,10 @@
-import AppKit
 import AVFoundation
+import AppKit
+import SwiftUI
+
 @testable import GazeApp
 @testable import GazeDesign
 @testable import GazeTourKit
-import SwiftUI
 
 @main
 @MainActor
@@ -15,7 +16,8 @@ struct OnboardingTests {
 			app.applicationIconImage = NSImage(contentsOf: url)
 		}
 		if CommandLine.arguments.contains("--review") {
-			let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 880, height: 706),
+			let window = NSWindow(
+				contentRect: CGRect(x: 0, y: 0, width: 880, height: 706),
 				styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
 			window.title = "Gaze Onboarding — Design Review · No camera or credentials"
 			window.contentView = NSHostingView(rootView: OnboardingReview())
@@ -41,9 +43,16 @@ struct OnboardingTests {
 			print("SKIP: display-driven frame pacing requires an unlocked desktop")
 		} else {
 			let cadence = LessonMotionTests.run()
-			try JSONSerialization.data(withJSONObject: ["kind": "display_callback_cadence", "lessons": cadence,
-				"limitations": ["Render callbacks, not physical display scanout", "Camera and authentication services are test doubles"]],
-				options: [.prettyPrinted, .sortedKeys]).write(to: directory.appendingPathComponent("motion-cadence.json"))
+			try JSONSerialization.data(
+				withJSONObject: [
+					"kind": "display_callback_cadence", "lessons": cadence,
+					"limitations": [
+						"Render callbacks, not physical display scanout",
+						"Camera and authentication services are test doubles",
+					],
+				],
+				options: [.prettyPrinted, .sortedKeys]
+			).write(to: directory.appendingPathComponent("motion-cadence.json"))
 		}
 		for scheme in [ColorScheme.dark, .light] {
 			app.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
@@ -67,7 +76,8 @@ struct OnboardingTests {
 						.background(scheme == .dark ? Color(white: 0.09) : Color(white: 0.94))
 						.environment(\.colorScheme, scheme)
 						.environment(\.notchReduceMotion, true),
-					to: directory.appendingPathComponent("lesson-\(lesson.rawValue)-\(scheme == .dark ? "dark" : "light").png"))
+					to: directory.appendingPathComponent(
+						"lesson-\(lesson.rawValue)-\(scheme == .dark ? "dark" : "light").png"))
 			}
 		}
 		for scheme in [ColorScheme.dark, .light] {
@@ -90,14 +100,17 @@ struct OnboardingTests {
 					.environment(\.colorScheme, scheme).environment(\.notchReduceMotion, true),
 				to: directory.appendingPathComponent("lesson-scanning-one-\(suffix).png"))
 		}
-		print("PASS: first-use policy, request routing, add-face isolation, expression mappings, companion motion, permission policy and \(ReviewPage.allCases.count * 2 + GazeExpressionLesson.allCases.count * 2 + 6) light/dark offscreen screens")
+		print(
+			"PASS: first-use policy, request routing, add-face isolation, expression mappings, companion motion, permission policy and \(ReviewPage.allCases.count * 2 + GazeExpressionLesson.allCases.count * 2 + 6) light/dark offscreen screens"
+		)
 	}
 
 	static func checkShakeInterpolation() {
 		var shake = ShakeEffect(travel: 1)
 		for endpoint in [CGFloat(0), 1, 2] {
 			shake.animatableData = endpoint
-			precondition(abs(shake.effectValue(size: CGSize(width: 100, height: 40)).m31) < 0.001,
+			precondition(
+				abs(shake.effectValue(size: CGSize(width: 100, height: 40)).m31) < 0.001,
 				"A completed shake must return to its resting position")
 		}
 		shake.animatableData = 0.25
@@ -107,7 +120,8 @@ struct OnboardingTests {
 		let returning = shake.effectValue(size: CGSize(width: 100, height: 40)).m31
 		precondition(outward > 1 && returning < -1, "The error cue must visibly move in both directions")
 		shake.isEnabled = false
-		precondition(abs(shake.effectValue(size: CGSize(width: 100, height: 40)).m31) < 0.001,
+		precondition(
+			abs(shake.effectValue(size: CGSize(width: 100, height: 40)).m31) < 0.001,
 			"Reduce Motion must suppress an in-flight shake immediately")
 		print("PASS: shake interpolation retains fractional frames, settles at zero and respects Reduce Motion")
 	}
@@ -117,7 +131,8 @@ struct OnboardingTests {
 		precondition(ReviewPage.permission.advanced(by: 1) == .done)
 		precondition(ReviewPage.cameraRestricted.advanced(by: 1) == .password)
 		precondition(ReviewPage.done.advanced(by: 1) == .done)
-		precondition(Set(ReviewPage.walkthrough.map(\.rawValue)).isDisjoint(with: ReviewPage.diagnosticStates.map(\.rawValue)))
+		precondition(
+			Set(ReviewPage.walkthrough.map(\.rawValue)).isDisjoint(with: ReviewPage.diagnosticStates.map(\.rawValue)))
 		for hasPassword in [false, true] {
 			for hasPermission in [false, true] {
 				for forced in [nil] + SetupStep.allCases.map(Optional.some) {
@@ -139,8 +154,10 @@ struct OnboardingTests {
 					// The plan names the nearest earlier step; SetupFlow.backDestination skips a
 					// capture that has already completed, so Back never re-enrols a saved face.
 					precondition(plan.previous(before: .password) == .capture)
-					precondition(plan.previous(before: .permission) == (plan.steps.contains(.password) ? .password : .capture))
-					let addFace = SetupPlan(hasPassword: hasPassword, hasPermission: hasPermission, including: forced, purpose: .addFace)
+					precondition(
+						plan.previous(before: .permission) == (plan.steps.contains(.password) ? .password : .capture))
+					let addFace = SetupPlan(
+						hasPassword: hasPassword, hasPermission: hasPermission, including: forced, purpose: .addFace)
 					precondition(addFace.steps == [.capture])
 					precondition(addFace.next(after: .capture) == .done)
 					precondition(addFace.next(after: .done) == nil)
@@ -149,18 +166,25 @@ struct OnboardingTests {
 			}
 		}
 		let unenrolled = SetupPlan(hasPassword: false, hasPermission: false, hasEnrollment: false)
-		precondition(unenrolled.steps.prefix(3) == [.how, .meetGaze, .capture],
+		precondition(
+			unenrolled.steps.prefix(3) == [.how, .meetGaze, .capture],
 			"Unenrolled onboarding must still capture a face")
 		let enrolled = SetupPlan(hasPassword: false, hasPermission: false, hasEnrollment: true)
-		precondition(enrolled.steps.prefix(2) == [.how, .meetGaze],
+		precondition(
+			enrolled.steps.prefix(2) == [.how, .meetGaze],
 			"Enrolled onboarding must still explain the app")
-		precondition(!enrolled.steps.contains(.capture),
+		precondition(
+			!enrolled.steps.contains(.capture),
 			"Enrolled onboarding must not save another face")
-		let enrolledForced = SetupPlan(hasPassword: false, hasPermission: false, including: .capture, hasEnrollment: true)
-		precondition(enrolledForced.steps.contains(.capture),
+		let enrolledForced = SetupPlan(
+			hasPassword: false, hasPermission: false, including: .capture, hasEnrollment: true)
+		precondition(
+			enrolledForced.steps.contains(.capture),
 			"Explicitly forced capture must still capture when enrolled")
-		let enrolledAddFace = SetupPlan(hasPassword: false, hasPermission: false, purpose: .addFace, hasEnrollment: true)
-		precondition(enrolledAddFace.steps == [.capture],
+		let enrolledAddFace = SetupPlan(
+			hasPassword: false, hasPermission: false, purpose: .addFace, hasEnrollment: true)
+		precondition(
+			enrolledAddFace.steps == [.capture],
 			"Add-face must always capture, regardless of enrollment")
 	}
 
@@ -170,15 +194,20 @@ struct OnboardingTests {
 		for hasPassword in [false, true] {
 			for hasPermission in [false, true] {
 				for hasEnrollment in [false, true] {
-					let tour = SetupPlan(hasPassword: hasPassword, hasPermission: hasPermission, hasEnrollment: hasEnrollment, usesWelcomeTour: true)
-					precondition(!tour.steps.contains(.how) && !tour.steps.contains(.meetGaze),
+					let tour = SetupPlan(
+						hasPassword: hasPassword, hasPermission: hasPermission, hasEnrollment: hasEnrollment,
+						usesWelcomeTour: true)
+					precondition(
+						!tour.steps.contains(.how) && !tour.steps.contains(.meetGaze),
 						"Tour onboarding must not repeat the welcome tour's explanation or practice")
 					precondition(tour.steps.contains(.capture) == !hasEnrollment)
 					precondition(tour.steps.contains(.password) == !hasPassword)
 					precondition(tour.steps.contains(.permission) == !hasPermission)
-					precondition(tour.next(after: .welcome) == (tour.steps.first ?? .done),
+					precondition(
+						tour.next(after: .welcome) == (tour.steps.first ?? .done),
 						"Tour welcome must lead directly to the first required setup stage")
-					precondition(tour.previous(before: .capture) == .welcome,
+					precondition(
+						tour.previous(before: .capture) == .welcome,
 						"Back from capture must return to the tour when no guide was forced")
 					var traversed: [SetupStep] = []
 					var current = SetupStep.welcome
@@ -193,40 +222,53 @@ struct OnboardingTests {
 		}
 		// A new user goes straight from the tour into capture, password, permission.
 		let tour = SetupPlan(hasPassword: false, hasPermission: false, hasEnrollment: false, usesWelcomeTour: true)
-		precondition(tour.steps == [.capture, .password, .permission],
+		precondition(
+			tour.steps == [.capture, .password, .permission],
 			"Tour onboarding must capture, then ask for password and permission")
-		precondition(tour.next(after: .welcome) == .capture,
+		precondition(
+			tour.next(after: .welcome) == .capture,
 			"Tour welcome must lead directly into capture, not a separate practice")
-		precondition(tour.previous(before: .capture) == .welcome,
+		precondition(
+			tour.previous(before: .capture) == .welcome,
 			"Back from capture must return to the tour when no guide was forced")
 		// SetupFlow.backDestination skips the completed capture; the plan only names it.
 		precondition(tour.previous(before: .password) == .capture)
 		precondition(tour.previous(before: .permission) == .password)
 		// Enrolled users skip capture but still work through password and permission.
-		let tourEnrolled = SetupPlan(hasPassword: false, hasPermission: false, hasEnrollment: true, usesWelcomeTour: true)
-		precondition(tourEnrolled.steps == [.password, .permission],
+		let tourEnrolled = SetupPlan(
+			hasPassword: false, hasPermission: false, hasEnrollment: true, usesWelcomeTour: true)
+		precondition(
+			tourEnrolled.steps == [.password, .permission],
 			"Enrolled tour onboarding must skip capture")
 		precondition(tourEnrolled.next(after: .welcome) == .password)
 		// Fully configured users finish right after the tour.
-		let tourConfigured = SetupPlan(hasPassword: true, hasPermission: true, hasEnrollment: true, usesWelcomeTour: true)
-		precondition(tourConfigured.steps == [],
+		let tourConfigured = SetupPlan(
+			hasPassword: true, hasPermission: true, hasEnrollment: true, usesWelcomeTour: true)
+		precondition(
+			tourConfigured.steps == [],
 			"Fully configured tour onboarding must have no further setup stages")
 		precondition(tourConfigured.next(after: .welcome) == .done)
 		// An explicitly forced explanation screen is still honoured on the tour path.
-		let tourForcedHow = SetupPlan(hasPassword: false, hasPermission: false, including: .how, hasEnrollment: false, usesWelcomeTour: true)
-		precondition(tourForcedHow.steps == [.how, .capture, .password, .permission],
+		let tourForcedHow = SetupPlan(
+			hasPassword: false, hasPermission: false, including: .how, hasEnrollment: false, usesWelcomeTour: true)
+		precondition(
+			tourForcedHow.steps == [.how, .capture, .password, .permission],
 			"Forced .how must still open on the tour path without a separate practice")
 		precondition(tourForcedHow.next(after: .welcome) == .how)
 		precondition(tourForcedHow.previous(before: .how) == .welcome)
-		precondition(tourForcedHow.previous(before: .capture) == .how,
+		precondition(
+			tourForcedHow.previous(before: .capture) == .how,
 			"Back from capture must return to .how when it was forced open")
 		// An explicitly forced practice guide is still honoured on the tour path.
-		let tourForcedMeetGaze = SetupPlan(hasPassword: false, hasPermission: false, including: .meetGaze, hasEnrollment: false, usesWelcomeTour: true)
-		precondition(tourForcedMeetGaze.steps == [.meetGaze, .capture, .password, .permission],
+		let tourForcedMeetGaze = SetupPlan(
+			hasPassword: false, hasPermission: false, including: .meetGaze, hasEnrollment: false, usesWelcomeTour: true)
+		precondition(
+			tourForcedMeetGaze.steps == [.meetGaze, .capture, .password, .permission],
 			"Forced .meetGaze must still open on the tour path")
 		precondition(tourForcedMeetGaze.next(after: .welcome) == .meetGaze)
 		precondition(tourForcedMeetGaze.previous(before: .meetGaze) == .welcome)
-		precondition(tourForcedMeetGaze.previous(before: .capture) == .meetGaze,
+		precondition(
+			tourForcedMeetGaze.previous(before: .capture) == .meetGaze,
 			"Back from capture must return to .meetGaze when it was forced open")
 		// The legacy path without the welcome tour is unchanged: explanation and
 		// standalone practice still open before capture.
@@ -236,8 +278,10 @@ struct OnboardingTests {
 		precondition(legacy.previous(before: .meetGaze) == .how)
 		precondition(legacy.previous(before: .capture) == .meetGaze)
 		// The tour flag changes nothing for add-face: always one capture, no way back.
-		let tourAddFace = SetupPlan(hasPassword: false, hasPermission: false, purpose: .addFace, hasEnrollment: true, usesWelcomeTour: true)
-		precondition(tourAddFace.steps == [.capture],
+		let tourAddFace = SetupPlan(
+			hasPassword: false, hasPermission: false, purpose: .addFace, hasEnrollment: true, usesWelcomeTour: true)
+		precondition(
+			tourAddFace.steps == [.capture],
 			"Add-face must always capture, regardless of the tour flag")
 		precondition(tourAddFace.next(after: .capture) == .done)
 		for step in SetupStep.allCases { precondition(tourAddFace.previous(before: step) == nil) }
@@ -258,7 +302,8 @@ struct OnboardingTests {
 		for enrolled in [false, true] {
 			precondition(!OnboardingHistory.presentsSetup(isEnrolled: enrolled, arguments: [], defaults: defaults))
 			for arguments in [["--setup"], ["--capture-dataset"], ["--setup-step=meetGaze"]] {
-				precondition(OnboardingHistory.presentsSetup(isEnrolled: enrolled, arguments: arguments, defaults: defaults))
+				precondition(
+					OnboardingHistory.presentsSetup(isEnrolled: enrolled, arguments: arguments, defaults: defaults))
 			}
 		}
 		precondition(!OnboardingHistory.needsIntroduction(isEnrolled: false, defaults: UserDefaults(suiteName: suite)!))
@@ -284,7 +329,9 @@ struct OnboardingTests {
 	static func checkExpressions() {
 		precondition(GazeExpressionLesson.scanning.explanation(movementCount: 1).contains("one short movement."))
 		precondition(GazeExpressionLesson.scanning.explanation(movementCount: 2).contains("two short movements."))
-		let motions: [GazeFaceMotion] = [.resting, .scanning, .turnLeft, .turnRight, .nod, .blink, .openMouth, .resting, .accepted, .rejected]
+		let motions: [GazeFaceMotion] = [
+			.resting, .scanning, .turnLeft, .turnRight, .nod, .blink, .openMouth, .resting, .accepted, .rejected,
+		]
 		precondition(GazeExpressionLesson.allCases.map(\.motion) == motions)
 		precondition(GazeExpressionLesson.waiting.previous == nil)
 		precondition(GazeExpressionLesson.retry.next == nil)
@@ -307,7 +354,8 @@ struct OnboardingTests {
 		precondition(GazeCuriosityMotion.pose(at: 1.5).drift == 0, "Do not slide before noticing")
 		precondition(GazeCuriosityMotion.pose(at: 3.2).drift > 0, "Body follows the glance")
 		for time in [0.0, 7.0, 8.0, 12.9, GazeCuriosityMotion.duration, GazeCuriosityMotion.duration + 0.5] {
-			precondition(GazeCuriosityMotion.pose(at: time) == GazeCompanionPose(), "Curiosity includes real resting holds")
+			precondition(
+				GazeCuriosityMotion.pose(at: time) == GazeCompanionPose(), "Curiosity includes real resting holds")
 		}
 		for frame in 0..<2160 {
 			let pose = GazeCuriosityMotion.pose(at: Double(frame) / 120)
@@ -348,15 +396,23 @@ struct OnboardingTests {
 			for needsPassword in [false, true] {
 				for needsAccessibility in [false, true] {
 					for addingFace in [false, true] {
-						let unfinished = SetupUnfinished(needsPassword: needsPassword, needsAccessibility: needsAccessibility)
-						let title = SetupDoneStep.title(failed: failed, unfinished: unfinished, isAddingFace: addingFace)
-						precondition((title == "Enjoy a little less typing.") == (!failed && !addingFace && unfinished.isComplete))
+						let unfinished = SetupUnfinished(
+							needsPassword: needsPassword, needsAccessibility: needsAccessibility)
+						let title = SetupDoneStep.title(
+							failed: failed, unfinished: unfinished, isAddingFace: addingFace)
+						precondition(
+							(title == "Enjoy a little less typing.")
+								== (!failed && !addingFace && unfinished.isComplete))
 						precondition((title == "Face added") == (!failed && addingFace))
 						// The Settings route is only for partial first-run setups: never on
 						// failure, never for add-face, never when complete, never without an opener.
-						let offersSettings = SetupDoneStep.showsFinishInSettings(failed: failed, unfinished: unfinished, isAddingFace: addingFace, canOpenSettings: true)
+						let offersSettings = SetupDoneStep.showsFinishInSettings(
+							failed: failed, unfinished: unfinished, isAddingFace: addingFace, canOpenSettings: true)
 						precondition(offersSettings == (!failed && !addingFace && !unfinished.isComplete))
-						precondition(!SetupDoneStep.showsFinishInSettings(failed: failed, unfinished: unfinished, isAddingFace: addingFace, canOpenSettings: false))
+						precondition(
+							!SetupDoneStep.showsFinishInSettings(
+								failed: failed, unfinished: unfinished, isAddingFace: addingFace, canOpenSettings: false
+							))
 					}
 				}
 			}
@@ -366,8 +422,9 @@ struct OnboardingTests {
 	static func checkPermissions() {
 		for accessibility in [false, true] {
 			for keyboardEvents in [false, true] {
-				precondition(SetupPermissionStatus(accessibility: accessibility, keyboardEvents: keyboardEvents).isReady
-					== (accessibility && keyboardEvents))
+				precondition(
+					SetupPermissionStatus(accessibility: accessibility, keyboardEvents: keyboardEvents).isReady
+						== (accessibility && keyboardEvents))
 				let unfinished = SetupUnfinished(needsPassword: !accessibility, needsAccessibility: !keyboardEvents)
 				precondition(unfinished.isComplete == (accessibility && keyboardEvents))
 			}
@@ -380,9 +437,13 @@ struct OnboardingTests {
 }
 
 enum ReviewPage: String, CaseIterable, Identifiable {
-	case welcome, how, meetGaze, camera, cameraDenied, cameraRestricted, addFace, faceAdded, password, permission, permissionPending, permissionGranted, done, unfinished, failed
+	case welcome, how, meetGaze, camera, cameraDenied, cameraRestricted, addFace, faceAdded, password, permission,
+		permissionPending, permissionGranted, done, unfinished, failed
 	static let walkthrough: [Self] = [.welcome, .how, .meetGaze, .camera, .password, .permission, .done]
-	static let diagnosticStates: [Self] = [.cameraDenied, .cameraRestricted, .addFace, .faceAdded, .permissionPending, .permissionGranted, .unfinished, .failed]
+	static let diagnosticStates: [Self] = [
+		.cameraDenied, .cameraRestricted, .addFace, .faceAdded, .permissionPending, .permissionGranted, .unfinished,
+		.failed,
+	]
 	var walkthroughPage: Self {
 		switch self {
 		case .cameraDenied, .cameraRestricted, .addFace: .camera
@@ -436,17 +497,20 @@ struct ReviewPageView: View {
 		case .faceAdded:
 			SetupDoneStep(failure: nil, unfinished: .init(), isAddingFace: true, onDone: next, onRetry: previous)
 		case .camera, .cameraDenied, .cameraRestricted:
-			SetupCameraAccessContent(position: .init(index: 2, count: 5),
+			SetupCameraAccessContent(
+				position: .init(index: 2, count: 5),
 				authorization: page == .camera ? .notDetermined : page == .cameraDenied ? .denied : .restricted,
 				onRequest: next, onBack: previous)
 		case .password:
 			PasswordReviewPage(onContinue: next, onSkip: next, onBack: previous)
 		case .permission, .permissionPending, .permissionGranted:
-			SetupPermissionContent(position: .init(index: 4, count: 5),
+			SetupPermissionContent(
+				position: .init(index: 4, count: 5),
 				status: .init(accessibility: page != .permission, keyboardEvents: page == .permissionGranted),
 				onContinue: next, onSkip: next, onBack: previous, onOpenSettings: next, onRevealApp: {})
 		case .done, .unfinished, .failed:
-			SetupDoneStep(failure: page == .failed ? "Gaze couldn’t save your face. Nothing was changed. Please try again." : nil,
+			SetupDoneStep(
+				failure: page == .failed ? "Gaze couldn’t save your face. Nothing was changed. Please try again." : nil,
 				unfinished: .init(needsPassword: page == .unfinished, needsAccessibility: page == .unfinished),
 				onDone: next, onRetry: previous,
 				onOpenSettings: page == .unfinished ? {} : nil,
@@ -464,7 +528,8 @@ struct PasswordReviewPage: View {
 		SetupScaffold(
 			position: .init(index: 3, count: 5),
 			title: "Your login password",
-			message: "This is a design preview. Don’t enter your real password.\nIn Gaze, macOS checks your password before it is saved.",
+			message:
+				"This is a design preview. Don’t enter your real password.\nIn Gaze, macOS checks your password before it is saved.",
 			figureHeight: 132,
 			onBack: onBack
 		) {

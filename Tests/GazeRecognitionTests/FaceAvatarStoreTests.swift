@@ -75,7 +75,9 @@ struct FaceAvatarStoreTests {
 		#expect(store.portraitRevision == initialRevision &+ 1)
 		#expect(store.avatar(for: face.id).preset == preset)
 		#expect(store.portrait(for: face.id) == nil)
-		#expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(face.id.uuidString).avatar.json").path))
+		#expect(
+			FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(face.id.uuidString).avatar.json").path)
+		)
 
 		let reloaded = makeStore(portraitsDirectory: dir, initialFaces: [face])
 		#expect(reloaded.avatar(for: face.id).preset == preset)
@@ -185,8 +187,11 @@ struct FaceAvatarStoreTests {
 		store.setAvatarPreset(.emoji(symbol: "   ", color: .blue), for: facePhoto.id)
 		#expect(store.portraitRevision == revisionBeforeInvalid)
 		#expect(store.avatar(for: facePhoto.id).photo != nil)
-		#expect(FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(facePhoto.id.uuidString).png").path))
-		#expect(!FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(facePhoto.id.uuidString).avatar.json").path))
+		#expect(
+			FileManager.default.fileExists(atPath: dir.appendingPathComponent("\(facePhoto.id.uuidString).png").path))
+		#expect(
+			!FileManager.default.fileExists(
+				atPath: dir.appendingPathComponent("\(facePhoto.id.uuidString).avatar.json").path))
 
 		// Blank customText in monogram JSON normalizes to nil (auto-initials), not a blank circle.
 		let blankMonogramData = try JSONEncoder().encode(FaceAvatarPreset.monogram(customText: "   ", color: .blue))

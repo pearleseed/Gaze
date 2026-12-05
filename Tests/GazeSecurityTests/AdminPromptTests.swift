@@ -31,8 +31,11 @@ struct AdminPromptTests {
 
 	@Test func promptEvaluationAllowsApplePromptsAndRefusesInjections() {
 		let password = "Enter your password to allow this."
-		#expect(allowed(["Installer wants to make changes.", password, "User Name:", "Password:"])?.name == "Installer")
-		#expect(allowed(["Foo is trying to modify settings.", "Touch ID or enter your password to allow this."])?.name == "Foo")
+		#expect(
+			allowed(["Installer wants to make changes.", password, "User Name:", "Password:"])?.name == "Installer")
+		#expect(
+			allowed(["Foo is trying to modify settings.", "Touch ID or enter your password to allow this."])?.name
+				== "Foo")
 		#expect(allowed(["Evil wants to make changes.", "“Installer” needs to finish setup", password]) == nil)
 		#expect(allowed(["Evil wants to make changes.", "Please approve this update.", password]) == nil)
 		#expect(allowed(["“Installer” needs to finish setup", "Evil wants to make changes."]) == nil)
@@ -53,10 +56,12 @@ struct AdminPromptTests {
 		#expect(AdminPromptRules.pathRefusal("/Volumes/Foo/Foo.app", home: home) != nil)
 		#expect(AdminPromptRules.pathRefusal("/Applications/Foo.dmg/Foo.app", home: home) != nil)
 		#expect(AdminPromptRules.pathRefusal("/Applications/../tmp/Foo.app", home: home) != nil)
-		#expect(AdminPromptRules.pathRefusal("/private/var/folders/x/AppTranslocation/ABC/d/Foo.app", home: home) != nil)
+		#expect(
+			AdminPromptRules.pathRefusal("/private/var/folders/x/AppTranslocation/ABC/d/Foo.app", home: home) != nil)
 		#expect(AdminPromptRules.pathRefusal("/Users/other/Applications/Foo.app", home: home) != nil)
 		#expect(AdminPromptRules.pathRefusal("/Users/owen/ApplicationsX/Foo.app", home: home) != nil)
-		#expect(AdminPromptRules.abbreviated("/Users/owen/Applications/Foo.app", home: home) == "~/Applications/Foo.app")
+		#expect(
+			AdminPromptRules.abbreviated("/Users/owen/Applications/Foo.app", home: home) == "~/Applications/Foo.app")
 		#expect(AdminPromptRules.abbreviated("/Applications/Foo.app", home: home) == "/Applications/Foo.app")
 	}
 
@@ -94,14 +99,14 @@ struct AdminPromptTests {
 		defer { try? FileManager.default.removeItem(at: tempRoot) }
 
 		let plist = """
-		<?xml version="1.0" encoding="UTF-8"?>
-		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-		<plist version="1.0"><dict>
-			<key>CFBundleExecutable</key><string>Dummy</string>
-			<key>CFBundleIdentifier</key><string>com.example.dummy</string>
-			<key>CFBundlePackageType</key><string>APPL</string>
-		</dict></plist>
-		"""
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+			<plist version="1.0"><dict>
+				<key>CFBundleExecutable</key><string>Dummy</string>
+				<key>CFBundleIdentifier</key><string>com.example.dummy</string>
+				<key>CFBundlePackageType</key><string>APPL</string>
+			</dict></plist>
+			"""
 		try plist.write(
 			to: appURL.appendingPathComponent("Contents/Info.plist"),
 			atomically: true,

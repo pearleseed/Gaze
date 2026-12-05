@@ -44,13 +44,18 @@ package struct Faceprint: Codable, Sendable, Equatable {
 	/// `FaceEmbedder.similarity(_:_:)` via dynamic dispatch instead.
 	package func similarity(to other: Faceprint) -> Float {
 		if source.hasPrefix("landmark") || other.source.hasPrefix("landmark") {
-			assertionFailure("Use FaceEmbedder.similarity(_:_:) via dynamic dispatch — Faceprint.similarity(to:) is cosine-only and wrong for landmark prints.")
+			assertionFailure(
+				"Use FaceEmbedder.similarity(_:_:) via dynamic dispatch — Faceprint.similarity(to:) is cosine-only and wrong for landmark prints."
+			)
 			return 0
 		}
 		guard !source.isEmpty, source == other.source, !values.isEmpty,
-			values.count == other.values.count else { return 0 }
+			values.count == other.values.count
+		else { return 0 }
 		let count = vDSP_Length(values.count)
-		var dot: Float = 0, a: Float = 0, b: Float = 0
+		var dot: Float = 0
+		var a: Float = 0
+		var b: Float = 0
 		vDSP_dotpr(values, 1, other.values, 1, &dot, count)
 		vDSP_svesq(values, 1, &a, count)
 		vDSP_svesq(other.values, 1, &b, count)
@@ -93,7 +98,8 @@ extension FaceEmbedder {
 	package func embedUpperFace(_ sample: FaceSample) -> Faceprint? { nil }
 
 	package func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
-		-> (full: Faceprint?, upper: Faceprint?) {
+		-> (full: Faceprint?, upper: Faceprint?)
+	{
 		guard let full = embed(sample) else { return (nil, nil) }
 		return (full, shouldComputeUpper(full) ? embedUpperFace(sample) : nil)
 	}
@@ -172,9 +178,9 @@ package struct LandmarkEmbedder: FaceEmbedder {
 		// Anchor on the pupils. Everything is expressed relative to them, which cancels
 		// out distance from the camera, head tilt and where the face sits in frame.
 		guard
-			let lm = sample.landmarks,
-			let leftPupil = lm.leftPupil?.normalizedPoints.first,
-			let rightPupil = lm.rightPupil?.normalizedPoints.first
+			let landmarks = sample.landmarks,
+			let leftPupil = landmarks.leftPupil?.normalizedPoints.first,
+			let rightPupil = landmarks.rightPupil?.normalizedPoints.first
 		else { return nil }
 
 		let origin = CGPoint(
@@ -188,16 +194,17 @@ package struct LandmarkEmbedder: FaceEmbedder {
 		let cosT = axis.dx / interocular
 		let sinT = axis.dy / interocular
 
-		func canonical(_ p: CGPoint) -> (Float, Float) {
-			let dx = (p.x - origin.x) / interocular
-			let dy = (p.y - origin.y) / interocular
+		func canonical(_ point: CGPoint) -> (Float, Float) {
+			let dx = (point.x - origin.x) / interocular
+			let dy = (point.y - origin.y) / interocular
 			return (Float(dx * cosT + dy * sinT), Float(-dx * sinT + dy * cosT))
 		}
 
 		// Ordered so the same index always means the same facial position.
 		let regions: [VNFaceLandmarkRegion2D?] = [
-			lm.faceContour, lm.leftEye, lm.rightEye, lm.leftEyebrow, lm.rightEyebrow,
-			lm.nose, lm.noseCrest, lm.medianLine, lm.outerLips, lm.innerLips,
+			landmarks.faceContour, landmarks.leftEye, landmarks.rightEye, landmarks.leftEyebrow,
+			landmarks.rightEyebrow, landmarks.nose, landmarks.noseCrest, landmarks.medianLine,
+			landmarks.outerLips, landmarks.innerLips,
 		]
 
 		var values: [Float] = []
@@ -300,7 +307,8 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 
 	package func warmUp() {
 		slot.warmUpOnce { loaded in
-			guard let tensor = try? MLMultiArray(
+			guard
+				let tensor = try? MLMultiArray(
 					shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32),
 				let input = try? MLDictionaryFeatureProvider(
 					dictionary: [loaded.inputName: MLFeatureValue(multiArray: tensor)])
@@ -324,7 +332,8 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	}
 
 	package func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
-		-> (full: Faceprint?, upper: Faceprint?) {
+		-> (full: Faceprint?, upper: Faceprint?)
+	{
 		withPreparedTensor(for: sample) { tensor, loaded, input -> (full: Faceprint?, upper: Faceprint?)? in
 			guard let full = predict(loaded, from: input) else { return nil }
 			guard shouldComputeUpper(full) else { return (full, nil) }
@@ -367,7 +376,7 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 		let maskedFrom = Int(Double(side) * 0.55)
 		let plane = side * side
 		let maskedCount = vDSP_Length((side - maskedFrom) * side)
-		var neutral: Float = 0x1p-8 // (128 - 127.5) / 128
+		var neutral: Float = 0x1p-8  // (128 - 127.5) / 128
 		tensor.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
 			let firstMaskedRow = buffer.baseAddress! + maskedFrom * side
 			for channel in 0..<3 {
@@ -482,8 +491,10 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 				data: scratch.planar + planeIndex * plane,
 				height: vImagePixelCount(side), width: vImagePixelCount(side),
 				rowBytes: side)
-			guard vImageExtractChannel_ARGB8888(&src, &dest, channel, vImage_Flags(kvImageNoFlags))
-				== kvImageNoError else { return nil }
+			guard
+				vImageExtractChannel_ARGB8888(&src, &dest, channel, vImage_Flags(kvImageNoFlags))
+					== kvImageNoError
+			else { return nil }
 		}
 
 		// All three planes are contiguous in both buffers.
@@ -532,9 +543,11 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 
 		fileprivate func featureProvider(inputName: String) -> MLDictionaryFeatureProvider? {
 			if let inputFeature, inputFeature.name == inputName { return inputFeature.provider }
-			guard let provider = try? MLDictionaryFeatureProvider(
-				dictionary: [inputName: MLFeatureValue(multiArray: tensor)]
-			) else { return nil }
+			guard
+				let provider = try? MLDictionaryFeatureProvider(
+					dictionary: [inputName: MLFeatureValue(multiArray: tensor)]
+				)
+			else { return nil }
 			inputFeature = (inputName, provider)
 			return provider
 		}

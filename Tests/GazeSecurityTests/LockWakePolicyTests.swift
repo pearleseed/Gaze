@@ -73,93 +73,110 @@ struct LockWakePolicyTests {
 		let start = ContinuousClock.now
 
 		// Active attempt always suppresses duplicate wake events.
-		#expect(LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: nil, now: start, attemptActive: true, lastAttemptFailedCamera: true
-		))
+		#expect(
+			LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: nil, now: start, attemptActive: true, lastAttemptFailedCamera: true
+			))
 
 		// First wake is allowed.
-		#expect(!LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: nil, now: start, attemptActive: false, lastAttemptFailedCamera: false
-		))
+		#expect(
+			!LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: nil, now: start, attemptActive: false, lastAttemptFailedCamera: false
+			))
 
 		// Duplicate wake within 3s when previous attempt did not fail camera is suppressed.
-		#expect(LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: start,
-			now: start.advanced(by: .milliseconds(650)),
-			attemptActive: false,
-			lastAttemptFailedCamera: false
-		))
+		#expect(
+			LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: start,
+				now: start.advanced(by: .milliseconds(650)),
+				attemptActive: false,
+				lastAttemptFailedCamera: false
+			))
 
 		// Once debounce window elapses, a new wake is allowed.
-		#expect(!LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: start,
-			now: start.advanced(by: .seconds(3)),
-			attemptActive: false,
-			lastAttemptFailedCamera: false
-		))
+		#expect(
+			!LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: start,
+				now: start.advanced(by: .seconds(3)),
+				attemptActive: false,
+				lastAttemptFailedCamera: false
+			))
 
 		// Follow-up didWake right after a screensDidWake camera failure MUST NOT be dropped.
-		#expect(!LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: start,
-			now: start.advanced(by: .milliseconds(650)),
-			attemptActive: false,
-			lastAttemptFailedCamera: true
-		))
+		#expect(
+			!LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: start,
+				now: start.advanced(by: .milliseconds(650)),
+				attemptActive: false,
+				lastAttemptFailedCamera: true
+			))
 
 		// Clock reversal fails open rather than wedging debounce.
-		#expect(!LockWakePolicy.shouldDebounceWake(
-			lastWakeAt: start.advanced(by: .seconds(5)),
-			now: start,
-			attemptActive: false,
-			lastAttemptFailedCamera: false
-		))
+		#expect(
+			!LockWakePolicy.shouldDebounceWake(
+				lastWakeAt: start.advanced(by: .seconds(5)),
+				now: start,
+				attemptActive: false,
+				lastAttemptFailedCamera: false
+			))
 	}
 
 	@Test func screenSaverReconciliationClearsStaleFlagAfterMissedDidStop() {
 		let start = ContinuousClock.now
 
 		// Live ScreenSaverEngine process always counts as running.
-		#expect(LockWakePolicy.reconciledScreenSaverRunning(
-			cachedRunning: false, processRunning: true, startedAt: nil, now: start
-		))
+		#expect(
+			LockWakePolicy.reconciledScreenSaverRunning(
+				cachedRunning: false, processRunning: true, startedAt: nil, now: start
+			))
 
 		// Idle state stays false.
-		#expect(!LockWakePolicy.reconciledScreenSaverRunning(
-			cachedRunning: false, processRunning: false, startedAt: nil, now: start
-		))
+		#expect(
+			!LockWakePolicy.reconciledScreenSaverRunning(
+				cachedRunning: false, processRunning: false, startedAt: nil, now: start
+			))
 
 		// Freshly-started screen saver gets a brief launch grace before process appears.
-		#expect(LockWakePolicy.reconciledScreenSaverRunning(
-			cachedRunning: true,
-			processRunning: false,
-			startedAt: start,
-			now: start.advanced(by: .milliseconds(500))
-		))
+		#expect(
+			LockWakePolicy.reconciledScreenSaverRunning(
+				cachedRunning: true,
+				processRunning: false,
+				startedAt: start,
+				now: start.advanced(by: .milliseconds(500))
+			))
 
 		// Stale cached flag after missed didstop across Sleep is cleared once grace expires.
-		#expect(!LockWakePolicy.reconciledScreenSaverRunning(
-			cachedRunning: true,
-			processRunning: false,
-			startedAt: start,
-			now: start.advanced(by: .milliseconds(1500))
-		))
-		#expect(!LockWakePolicy.reconciledScreenSaverRunning(
-			cachedRunning: true,
-			processRunning: false,
-			startedAt: nil,
-			now: start
-		))
+		#expect(
+			!LockWakePolicy.reconciledScreenSaverRunning(
+				cachedRunning: true,
+				processRunning: false,
+				startedAt: start,
+				now: start.advanced(by: .milliseconds(1500))
+			))
+		#expect(
+			!LockWakePolicy.reconciledScreenSaverRunning(
+				cachedRunning: true,
+				processRunning: false,
+				startedAt: nil,
+				now: start
+			))
 	}
 
 	@Test func cameraRetryFitsWithinTheOriginalStartupWindow() {
 		let start = ContinuousClock.now
 		let deadline = start.advanced(by: .milliseconds(3500))
-		#expect(LockWakePolicy.cameraRetryDelay(after: 1, startupDeadline: deadline,
-			now: start.advanced(by: .milliseconds(500))) == .milliseconds(500))
-		#expect(LockWakePolicy.cameraRetryDelay(after: 1, startupDeadline: deadline,
-			now: start.advanced(by: .milliseconds(3000))) == nil)
-		#expect(LockWakePolicy.cameraRetryDelay(after: 2, startupDeadline: deadline,
-			now: start.advanced(by: .milliseconds(2700))) == nil)
+		#expect(
+			LockWakePolicy.cameraRetryDelay(
+				after: 1, startupDeadline: deadline,
+				now: start.advanced(by: .milliseconds(500))) == .milliseconds(500))
+		#expect(
+			LockWakePolicy.cameraRetryDelay(
+				after: 1, startupDeadline: deadline,
+				now: start.advanced(by: .milliseconds(3000))) == nil)
+		#expect(
+			LockWakePolicy.cameraRetryDelay(
+				after: 2, startupDeadline: deadline,
+				now: start.advanced(by: .milliseconds(2700))) == nil)
 	}
 
 	@Test func aStreamThatAlreadyDeliveredFramesStillGetsBoundedRecovery() {
@@ -204,7 +221,9 @@ struct LockWakePolicyTests {
 
 	@MainActor @Test func lockWatcherGatesLastFacePixelBufferOnPhotoPolicyAndClearsOnSleep() async throws {
 		var pixelBuffer: CVPixelBuffer?
-		#expect(CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer) == kCVReturnSuccess)
+		#expect(
+			CVPixelBufferCreate(kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer)
+				== kCVReturnSuccess)
 		let buffer = try #require(pixelBuffer)
 
 		let dir = FileManager.default.temporaryDirectory

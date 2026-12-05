@@ -1,8 +1,8 @@
-import Foundation
 import CoreFoundation
+import Foundation
+import Observation
 import Security
 import SwiftUI
-import Observation
 
 /// User-facing feature switches.
 ///
@@ -173,7 +173,8 @@ package final class Preferences {
 		package static func resolve(stored: Any?) -> UnlockMovementCount {
 			guard let number = stored as? NSNumber,
 				CFGetTypeID(number) != CFBooleanGetTypeID(),
-				let count = Int(exactly: number.doubleValue) else { return .two }
+				let count = Int(exactly: number.doubleValue)
+			else { return .two }
 			return UnlockMovementCount(rawValue: count) ?? .two
 		}
 	}
@@ -211,7 +212,6 @@ package final class Preferences {
 			}
 		}
 	}
-
 
 	private enum Key {
 		static let appTheme = "appTheme"
@@ -317,17 +317,6 @@ package final class Preferences {
 		pausedUntil = Date().addingTimeInterval(duration)
 	}
 
-	/// Anti-spoof checking on captured frames: always on.
-	///
-	/// It used to be a switch, off by default. Turning off the check that stops a photo
-	/// from unlocking the Mac is not a preference anyone should be offered, and the
-	/// model now ships with the app. Kept as a property so callers and the unlock
-	/// readiness check read one place; setting it does nothing.
-	package var livenessEnabled: Bool {
-		get { true }
-		set {}
-	}
-
 	/// Use Touch ID to authorise changes inside the app — un-enrolling, storing a
 	/// password. Separate from lock-screen Touch ID.
 	package var touchIDFallback: Bool {
@@ -377,9 +366,11 @@ package final class Preferences {
 	/// Same service and accessibility as `Keychain`; written directly here so this
 	/// file still builds on its own in the settings tests.
 	private static var adminPromptQuery: [String: Any] {
-		[kSecClass as String: kSecClassGenericPassword,
-		 kSecAttrService as String: AppIdentity.keychainService,
-		 kSecAttrAccount as String: adminPromptAccount]
+		[
+			kSecClass as String: kSecClassGenericPassword,
+			kSecAttrService as String: AppIdentity.keychainService,
+			kSecAttrAccount as String: adminPromptAccount,
+		]
 	}
 
 	/// Whether the keychain holds Gaze's enabled marker. Any error reads as off.
@@ -389,7 +380,8 @@ package final class Preferences {
 		query[kSecMatchLimit as String] = kSecMatchLimitOne
 		var item: CFTypeRef?
 		guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-			let data = item as? Data else { return false }
+			let data = item as? Data
+		else { return false }
 		return data == adminPromptMarker
 	}
 
@@ -550,8 +542,9 @@ package final class Preferences {
 		unlockMovementCount = UnlockMovementCount.resolve(
 			stored: defaults.object(forKey: Key.unlockMovementCount))
 		lookMovement = defaults.object(forKey: Key.lookMovement) as? Bool ?? true
-		disabledMovements = Set(defaults.stringArray(forKey: Key.disabledMovements)
-			?? (defaults.object(forKey: Key.lookMovement) as? Bool == false ? ["followLight"] : []))
+		disabledMovements = Set(
+			defaults.stringArray(forKey: Key.disabledMovements)
+				?? (defaults.object(forKey: Key.lookMovement) as? Bool == false ? ["followLight"] : []))
 		recognitionSensitivity =
 			defaults.string(forKey: Key.recognitionSensitivity)
 			.flatMap(RecognitionSensitivity.init(rawValue:)) ?? .standard
@@ -566,7 +559,6 @@ package final class Preferences {
 		screenGlowInDark = defaults.object(forKey: Key.screenGlowInDark) as? Bool ?? true
 		unlockWithMask = defaults.object(forKey: Key.unlockWithMask) as? Bool ?? false
 
-
 		notchStyle =
 			defaults.string(forKey: Key.notchStyle)
 			.flatMap(NotchStyle.init(rawValue:)) ?? .normal
@@ -580,7 +572,8 @@ package final class Preferences {
 		// has simply never been written, which would silently switch the animation off
 		// for every installation that predates the setting.
 		if let storedNative = defaults.object(forKey: Key.nativeUnlockAnimation) as? NSNumber,
-			CFGetTypeID(storedNative) == CFBooleanGetTypeID() {
+			CFGetTypeID(storedNative) == CFBooleanGetTypeID()
+		{
 			nativeUnlockAnimation = storedNative.boolValue
 		} else {
 			nativeUnlockAnimation = true
@@ -593,7 +586,8 @@ package final class Preferences {
 			.flatMap(AppTheme.init(rawValue:)) ?? .system
 		notchTransparency = defaults.object(forKey: Key.notchTransparency) as? Double ?? 0.3
 		if let storedCaptions = defaults.object(forKey: Key.showNotchCaptions) as? NSNumber,
-			CFGetTypeID(storedCaptions) == CFBooleanGetTypeID() {
+			CFGetTypeID(storedCaptions) == CFBooleanGetTypeID()
+		{
 			showNotchCaptions = storedCaptions.boolValue
 		} else {
 			showNotchCaptions = true

@@ -1,7 +1,8 @@
 import GazeCore
-@testable import GazeLockScreen
 import SwiftUI
 import Testing
+
+@testable import GazeLockScreen
 
 @MainActor
 struct LockScreenPlayerTests {

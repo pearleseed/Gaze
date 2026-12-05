@@ -1,20 +1,23 @@
-import ServiceManagement
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeSecurity
+import ServiceManagement
+import SwiftUI
 
 struct SettingsBehaviourSection: View {
 	@Bindable var settings: Preferences
 	@Binding var loginItem: SettingsLoginItemState
 
 	var body: some View {
-		SettingsSection(title: "This Mac",
+		SettingsSection(
+			title: "This Mac",
 			footer: behaviourFooter,
-			info: behaviourFooter) {
+			info: behaviourFooter
+		) {
 			SettingToggle(
 				title: "Open at login",
-				detail: loginItem.needsApproval ? "Waiting for approval in System Settings."
+				detail: loginItem.needsApproval
+					? "Waiting for approval in System Settings."
 					: "Starts Gaze when you sign in so face unlock is ready.",
 				// Grey, like Login Items in System Settings — and because `Theme.faceID` is
 				// documented as Gaze identity only. A power button is not Gaze.
@@ -70,7 +73,8 @@ struct SettingsLoginItemState {
 	mutating func setEnabled(_ requested: Bool) {
 		let succeeded = LoginItem.setEnabled(requested)
 		failedRequest = succeeded ? nil : requested
-		error = succeeded ? nil : "Couldn’t change Open at login. Review Login Items in System Settings, then try again."
+		error =
+			succeeded ? nil : "Couldn’t change Open at login. Review Login Items in System Settings, then try again."
 		refresh()
 	}
 
@@ -78,7 +82,8 @@ struct SettingsLoginItemState {
 		isEnabled = LoginItem.isEnabled
 		needsApproval = LoginItem.needsApproval
 		if let requested = failedRequest,
-			requested == (isEnabled || needsApproval) {
+			requested == (isEnabled || needsApproval)
+		{
 			error = nil
 			failedRequest = nil
 		}

@@ -35,7 +35,8 @@ package final class AppUpdater {
 	/// Returns the HTTPS GitHub Releases appcast feed URL for the given CPU architecture.
 	package static func feedURL(for architecture: String = currentHostArchitecture) -> URL {
 		let arch = architecture == "x86_64" ? "x86_64" : "arm64"
-		return URL(string: "https://github.com/\(AppIdentity.repositorySlug)/releases/latest/download/appcast-\(arch).xml")!
+		return URL(
+			string: "https://github.com/\(AppIdentity.repositorySlug)/releases/latest/download/appcast-\(arch).xml")!
 	}
 
 	/// Validates that a feed URL points strictly to this repository's HTTPS Sparkle appcast.
@@ -117,13 +118,16 @@ package final class AppUpdater {
 		automaticallyDownloadsUpdates = updater.automaticallyDownloadsUpdates
 		lastUpdateCheckDate = updater.lastUpdateCheckDate
 
-		canCheckObservation = updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, change in
+		canCheckObservation = updater.observe(\.canCheckForUpdates, options: [.initial, .new]) {
+			[weak self] _, change in
 			let canCheck = change.newValue ?? false
 			Task { @MainActor [weak self] in
 				self?.canCheckForUpdates = canCheck
 			}
 		}
-		Self.logger.notice("Sparkle 2 updater started (feed: \(Self.feedURL(for: self.hostArchitecture).absoluteString, privacy: .public))")
+		Self.logger.notice(
+			"Sparkle 2 updater started (feed: \(Self.feedURL(for: self.hostArchitecture).absoluteString, privacy: .public))"
+		)
 	}
 
 	/// Initiates a user-driven update check and brings Sparkle's UI to the foreground.

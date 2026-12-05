@@ -31,13 +31,19 @@ package struct FaceTemplateMatcher: Sendable {
 		usesCosine = embedder.usesCosineSimilarity
 		var valid = true
 		self.templates = templates.map { prints in
-			guard !prints.isEmpty, prints.count <= 128 else { valid = false; return [] }
+			guard !prints.isEmpty, prints.count <= 128 else {
+				valid = false
+				return []
+			}
 			let dimension = prints[0].values.count
 			return prints.compactMap { print in
 				guard print.source == embedder.identifier,
 					(1...4096).contains(dimension), print.values.count == dimension,
 					let normalized = Faceprint.normalized(print.values, source: print.source)
-				else { valid = false; return nil }
+				else {
+					valid = false
+					return nil
+				}
 				return embedder.usesCosineSimilarity ? normalized : print
 			}
 		}
@@ -63,7 +69,8 @@ package struct FaceTemplateMatcher: Sendable {
 				let score: Float
 				if usesCosine {
 					var dot: Float = 0
-					vDSP_dotpr(print.values, 1, normalized.values, 1, &dot,
+					vDSP_dotpr(
+						print.values, 1, normalized.values, 1, &dot,
 						vDSP_Length(normalized.values.count))
 					score = dot
 				} else {
@@ -74,8 +81,12 @@ package struct FaceTemplateMatcher: Sendable {
 				}
 				let bounded = min(1, max(-1, score))
 				if position < originals { bestOriginal = max(bestOriginal, bounded) }
-				if bounded > first { second = first; first = bounded }
-				else if bounded > second { second = bounded }
+				if bounded > first {
+					second = first
+					first = bounded
+				} else if bounded > second {
+					second = bounded
+				}
 			}
 			// A single unusually high template cannot authorize a multi-print enrollment.
 			// Never pool support across different enrolled identities.

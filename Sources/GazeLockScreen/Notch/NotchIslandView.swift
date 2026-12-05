@@ -430,8 +430,10 @@ extension NotchCapsule {
 	}
 
 	internal var content: some View {
-		NotchFaceMark(phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
-			colour: model.animationColour, active: model.isExpanded && !isCompactPhase)
-			.frame(width: glyphSide, height: glyphSide)
+		NotchFaceMark(
+			phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
+			colour: model.animationColour, active: model.isExpanded && !isCompactPhase
+		)
+		.frame(width: glyphSide, height: glyphSide)
 	}
 }

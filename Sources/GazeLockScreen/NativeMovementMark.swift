@@ -26,7 +26,8 @@ package enum NativeMovementAssets {
 	/// mark drawn here does have eyes, so it can show the movement itself.
 	package static func lookDirection(for phase: NotchCapsuleModel.Phase) -> CGFloat? {
 		guard case .challenge(_, let symbol, let horizontal, _, _, _) = phase,
-			symbol == "eye.fill", horizontal != 0 else { return nil }
+			symbol == "eye.fill", horizontal != 0
+		else { return nil }
 		return horizontal < 0 ? -1 : 1
 	}
 }
@@ -87,7 +88,8 @@ package struct NativeGlyph: View {
 			context.translateBy(x: face.turn * 0.02, y: face.nod * 0.06)
 
 			// Features move further than the head does, and the gaze further again.
-			let featureShift = CGAffineTransform(translationX: face.turn * 0.055 + face.gaze * 0.012,
+			let featureShift = CGAffineTransform(
+				translationX: face.turn * 0.055 + face.gaze * 0.012,
 				y: face.nod * 0.03)
 			drawNose(context: context, shift: featureShift, stroke: stroke)
 			drawMouth(context: context, shift: featureShift, stroke: stroke)
@@ -114,7 +116,8 @@ package struct NativeGlyph: View {
 			var path = Path()
 			path.move(to: CGPoint(x: x, y: 0.3715 - reach))
 			path.addLine(to: CGPoint(x: x, y: 0.3715 + reach))
-			context.stroke(path.applying(shift), with: .color(tint.opacity(1 - closed * 0.9)),
+			context.stroke(
+				path.applying(shift), with: .color(tint.opacity(1 - closed * 0.9)),
 				style: StrokeStyle(lineWidth: Self.eyeWidth, lineCap: .round))
 		}
 	}
@@ -139,7 +142,8 @@ package struct NativeGlyph: View {
 		}
 		if open > 0.01 {
 			let mouth = CGRect(x: 0.400, y: 0.600, width: 0.215, height: 0.115 + 0.10 * open)
-			context.stroke(Ellipse().path(in: mouth).applying(shift),
+			context.stroke(
+				Ellipse().path(in: mouth).applying(shift),
 				with: .color(tint.opacity(open)), style: stroke)
 		}
 	}
@@ -211,8 +215,11 @@ package struct NativeMovementMark: View {
 		.scaleEffect(Self.overscale)
 		.task(id: key) {
 			let time = Date.timeIntervalSinceReferenceDate
-			if playback != nil { playback?.retarget(to: motion, at: time) }
-			else { playback = GazeCompanionPlayback(motion: motion, at: time, presentation: .notch) }
+			if playback != nil {
+				playback?.retarget(to: motion, at: time)
+			} else {
+				playback = GazeCompanionPlayback(motion: motion, at: time, presentation: .notch)
+			}
 		}
 		.accessibilityElement(children: .ignore)
 		.accessibilityHidden(false)

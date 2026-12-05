@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 /// A full-row navigation entry inside a settings group.
 ///

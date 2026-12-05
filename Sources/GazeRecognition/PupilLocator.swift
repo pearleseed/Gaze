@@ -14,7 +14,8 @@ package enum PupilLocator {
 		guard let landmarks = sample.landmarks else { return nil }
 		let width = Double(CVPixelBufferGetWidth(sample.pixelBuffer))
 		let widths = [landmarks.leftEye, landmarks.rightEye].compactMap { region -> Double? in
-			guard let xs = region?.normalizedPoints.map(\.x), let lo = xs.min(), let hi = xs.max() else { return nil }
+			guard let xValues = region?.normalizedPoints.map(\.x), let lo = xValues.min(), let hi = xValues.max()
+			else { return nil }
 			return Double(hi - lo) * Double(sample.boundingBox.width) * width
 		}
 		return widths.isEmpty ? nil : widths.reduce(0, +) / Double(widths.count)
@@ -24,8 +25,10 @@ package enum PupilLocator {
 	package static func gaze(_ sample: FaceSample) -> Gaze? {
 		guard let landmarks = sample.landmarks else { return nil }
 		if let iris = IrisLocator.gaze(sample) { return (iris.x, iris.y) }
-		return horizontalOffset(pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
-			landmarks: landmarks).map { ($0, nil) }
+		return horizontalOffset(
+			pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
+			landmarks: landmarks
+		).map { ($0, nil) }
 	}
 
 	@concurrent
@@ -37,20 +40,26 @@ package enum PupilLocator {
 	/// MediaPipe Iris when its model is bundled, else the pixel search below.
 	package static func horizontalOffset(_ sample: FaceSample) -> Double? {
 		guard let landmarks = sample.landmarks else { return nil }
-		return IrisLocator.horizontalOffset(sample) ?? horizontalOffset(pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
-			landmarks: landmarks)
+		return IrisLocator.horizontalOffset(sample)
+			?? horizontalOffset(
+				pixelBuffer: sample.pixelBuffer, faceBox: sample.boundingBox,
+				landmarks: landmarks)
 	}
 
-	package static func horizontalOffset(pixelBuffer: CVPixelBuffer, faceBox: CGRect,
-		landmarks: VNFaceLandmarks2D) -> Double? {
-		let size = CGSize(width: CVPixelBufferGetWidth(pixelBuffer),
+	package static func horizontalOffset(
+		pixelBuffer: CVPixelBuffer, faceBox: CGRect,
+		landmarks: VNFaceLandmarks2D
+	) -> Double? {
+		let size = CGSize(
+			width: CVPixelBufferGetWidth(pixelBuffer),
 			height: CVPixelBufferGetHeight(pixelBuffer))
 		guard size.width > 0, size.height > 0 else { return nil }
 		let eyes = [landmarks.leftEye?.normalizedPoints, landmarks.rightEye?.normalizedPoints]
 			.compactMap { $0 }
 		let offsets = eyes.compactMap { outline -> Double? in
 			guard outline.count >= 3 else { return nil }
-			return offset(inEye: outline.map { Self.pixelPoint($0, faceBox: faceBox, size: size) },
+			return offset(
+				inEye: outline.map { Self.pixelPoint($0, faceBox: faceBox, size: size) },
 				pixelBuffer: pixelBuffer)
 		}
 		guard !offsets.isEmpty else { return nil }
@@ -73,13 +82,15 @@ package enum PupilLocator {
 		}
 		let width = CVPixelBufferGetWidth(pixelBuffer)
 		let height = CVPixelBufferGetHeight(pixelBuffer)
-		var minX = CGFloat.greatestFiniteMagnitude, maxX = -CGFloat.greatestFiniteMagnitude
-		var minY = CGFloat.greatestFiniteMagnitude, maxY = -CGFloat.greatestFiniteMagnitude
-		for p in outline {
-			minX = min(minX, p.x)
-			maxX = max(maxX, p.x)
-			minY = min(minY, p.y)
-			maxY = max(maxY, p.y)
+		var minX = CGFloat.greatestFiniteMagnitude
+		var maxX = -CGFloat.greatestFiniteMagnitude
+		var minY = CGFloat.greatestFiniteMagnitude
+		var maxY = -CGFloat.greatestFiniteMagnitude
+		for point in outline {
+			minX = min(minX, point.x)
+			maxX = max(maxX, point.x)
+			minY = min(minY, point.y)
+			maxY = max(maxY, point.y)
 		}
 		// Shrink vertically: lid rows and lashes are dark and would pull the centroid.
 		let midY = (minY + maxY) / 2
@@ -90,11 +101,17 @@ package enum PupilLocator {
 		let maxRow = min(CGFloat(height - 1), (midY + halfH).rounded(.up))
 		guard minRow <= maxRow else { return nil }
 		let spans = scanlineSpans(outline, rows: Int(minRow)...Int(maxRow), width: width)
-		guard !spans.isEmpty, CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else { return nil }
+		guard !spans.isEmpty, CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly) == kCVReturnSuccess else {
+			return nil
+		}
 		defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
-		guard let base = planar ? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
-			: CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
-		let rowBytes = planar ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0) : CVPixelBufferGetBytesPerRow(pixelBuffer)
+		guard
+			let base = planar
+				? CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
+				: CVPixelBufferGetBaseAddress(pixelBuffer)
+		else { return nil }
+		let rowBytes =
+			planar ? CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0) : CVPixelBufferGetBytesPerRow(pixelBuffer)
 		let pixels = base.assumingMemoryBound(to: UInt8.self)
 
 		func luminance(x: Int, row: UnsafePointer<UInt8>) -> Int {
@@ -123,7 +140,8 @@ package enum PupilLocator {
 				}
 			}
 			// Second pass: weighted centroid of the dark pixels, darker weighing more.
-			var sumX = 0.0, sumW = 0.0
+			var sumX = 0.0
+			var sumW = 0.0
 			for (y, columns) in spans {
 				let row = pixels + y * rowBytes
 				for x in columns {
@@ -141,9 +159,10 @@ package enum PupilLocator {
 
 	/// Vision normalized point (relative to faceBox, origin bottom-left) to pixel
 	/// coords (top-left origin).
-	private static func pixelPoint(_ p: CGPoint, faceBox: CGRect, size: CGSize) -> CGPoint {
-		CGPoint(x: (faceBox.minX + p.x * faceBox.width) * size.width,
-			y: (1 - (faceBox.minY + p.y * faceBox.height)) * size.height)
+	private static func pixelPoint(_ point: CGPoint, faceBox: CGRect, size: CGSize) -> CGPoint {
+		CGPoint(
+			x: (faceBox.minX + point.x * faceBox.width) * size.width,
+			y: (1 - (faceBox.minY + point.y * faceBox.height)) * size.height)
 	}
 
 	/// Each crossing pair is one even-odd span. Include pixel centers on its left

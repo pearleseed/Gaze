@@ -4,11 +4,11 @@ import GazeCamera
 extension LivenessChallenge {
 
 	// How far counts. Radians for pose; landmark ratios for eyes and mouth.
-	internal static let turnDelta = 0.30      // head clearly turned from where it started
+	internal static let turnDelta = 0.30  // head clearly turned from where it started
 	// A natural nod drops the chin 10 to 20 degrees. 0.18 rad (10.3 degrees) missed the
 	// gentle end of that; 0.13 rad (7.4 degrees), held for two frames, still rules out
 	// pose noise, which stays within a couple of degrees.
-	internal static let nodDelta = 0.13       // chin dropped from where it started
+	internal static let nodDelta = 0.13  // chin dropped from where it started
 	/// How close to the starting pitch counts as back. Fixed rather than a third of
 	/// `nodDelta`, so lowering the entry left the hysteresis gap unchanged.
 	internal static let nodReturn = 0.06
@@ -31,7 +31,9 @@ extension LivenessChallenge {
 	/// Source-aware diagnostics. Returns nil across estimators: an offset from a Vision
 	/// baseline to a landmark excursion (or involving an unavailable axis) is not a
 	/// movement reading.
-	package func poseMeasurement(yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource) -> PoseMeasurement? {
+	package func poseMeasurement(
+		yaw: Double, pitch: Double, yawSource: FacePose.AxisSource, pitchSource: FacePose.AxisSource
+	) -> PoseMeasurement? {
 		guard isBaselineReady, yaw.isFinite, pitch.isFinite else { return nil }
 		let baseline: Double?
 		let baselineSource: FacePose.AxisSource?
@@ -56,8 +58,10 @@ extension LivenessChallenge {
 		}
 		guard let baseline, let baselineSource,
 			baselineSource != .unavailable, valueSource != .unavailable,
-			baselineSource == valueSource else { return nil }
-		return PoseMeasurement(offset: value - baseline, target: target,
+			baselineSource == valueSource
+		else { return nil }
+		return PoseMeasurement(
+			offset: value - baseline, target: target,
 			returnTolerance: action == .nod ? Self.nodReturn : abs(target) / 3)
 	}
 
@@ -67,8 +71,11 @@ extension LivenessChallenge {
 	/// one that scores low because it is someone else. False for actions without a
 	/// pose baseline and across estimators.
 	package func isMovingAsAsked(_ pose: FacePose) -> Bool {
-		guard !isComplete, let measured = poseMeasurement(yaw: pose.yaw, pitch: pose.pitch,
-			yawSource: pose.yawSource, pitchSource: pose.pitchSource) else { return false }
+		guard !isComplete,
+			let measured = poseMeasurement(
+				yaw: pose.yaw, pitch: pose.pitch,
+				yawSource: pose.yawSource, pitchSource: pose.pitchSource)
+		else { return false }
 		return measured.offset * measured.target > 0 && abs(measured.offset) > measured.returnTolerance
 	}
 
@@ -97,24 +104,33 @@ extension LivenessChallenge {
 		let previous: Double?
 		let previousSource: FacePose.AxisSource?
 		switch axis {
-		case .yaw: previous = baseYaw; previousSource = baseYawSource
-		case .pitch: previous = basePitch; previousSource = basePitchSource
+		case .yaw:
+			previous = baseYaw
+			previousSource = baseYawSource
+		case .pitch:
+			previous = basePitch
+			previousSource = basePitchSource
 		}
 		if let previous, let previousSource,
-			previousSource == source, abs(value - previous) <= 0.05 {
+			previousSource == source, abs(value - previous) <= 0.05
+		{
 			baselineSamples = min(3, baselineSamples + 1)
 		} else {
 			switch axis {
-			case .yaw: baseYaw = value; baseYawSource = source
-			case .pitch: basePitch = value; basePitchSource = source
+			case .yaw:
+				baseYaw = value
+				baseYawSource = source
+			case .pitch:
+				basePitch = value
+				basePitchSource = source
 			}
 			baselineSamples = 1
 		}
 	}
 
 	internal func prepareBlinkBaseline(eyes: Float?) {
-		if let e = eyes, e.isFinite, e >= 0, e > 0 {
-			baselineEyeOpenness = baselineSamples == 0 ? e : max(baselineEyeOpenness, e)
+		if let eyes, eyes.isFinite, eyes > 0 {
+			baselineEyeOpenness = baselineSamples == 0 ? eyes : max(baselineEyeOpenness, eyes)
 			baselineSamples = min(3, baselineSamples + 1)
 		} else {
 			baselineSamples = 0
@@ -127,7 +143,10 @@ extension LivenessChallenge {
 		mouthWasClosed = isBaselineReady
 	}
 
-	internal func consumeDirectional(_ value: Double, source: FacePose.AxisSource, axis: PoseAxis, threshold: Double, returnTolerance: Double, direction: Double, eyes: Float?, mouth: Float?) -> ConsumeResult {
+	internal func consumeDirectional(
+		_ value: Double, source: FacePose.AxisSource, axis: PoseAxis, threshold: Double, returnTolerance: Double,
+		direction: Double, eyes: Float?, mouth: Float?
+	) -> ConsumeResult {
 		switch axis {
 		case .yaw:
 			guard value.isFinite, source != .unavailable else {
@@ -143,18 +162,24 @@ extension LivenessChallenge {
 			}
 		}
 		guard eyes.map({ $0.isFinite && $0 >= 0 }) ?? true,
-			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true else {
+			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true
+		else {
 			invalidatePoseEvidence()
 			return ConsumeResult()
 		}
-		return consumePose(value, source: source, axis: axis,
+		return consumePose(
+			value, source: source, axis: axis,
 			threshold: threshold, returnTolerance: returnTolerance, direction: direction)
 	}
 
 	internal func consumeBlink(eyes: Float?, mouth: Float?) -> ConsumeResult {
 		guard eyes.map({ $0.isFinite && $0 >= 0 }) ?? true,
 			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true,
-			let eyes else { reset(); return ConsumeResult() }
+			let eyes
+		else {
+			reset()
+			return ConsumeResult()
+		}
 		if !eyesWereOpen {
 			if eyes > 0 {
 				baselineEyeOpenness = baselineSamples == 0 ? eyes : max(baselineEyeOpenness, eyes)
@@ -166,7 +191,8 @@ extension LivenessChallenge {
 		} else if !observedMovement, eyes > baselineEyeOpenness {
 			baselineEyeOpenness = eyes
 		} else if eyes < baselineEyeOpenness * Self.blinkShutFraction,
-			baselineEyeOpenness - eyes >= Self.blinkDropFloor {
+			baselineEyeOpenness - eyes >= Self.blinkDropFloor
+		{
 			observedMovement = true
 		} else if observedMovement, eyes > baselineEyeOpenness * Self.blinkOpenFraction {
 			isComplete = true
@@ -177,7 +203,11 @@ extension LivenessChallenge {
 	internal func consumeOpenMouth(eyes: Float?, mouth: Float?) -> ConsumeResult {
 		guard eyes.map({ $0.isFinite && $0 >= 0 }) ?? true,
 			mouth.map({ $0.isFinite && $0 >= 0 }) ?? true,
-			let mouth else { reset(); return ConsumeResult() }
+			let mouth
+		else {
+			reset()
+			return ConsumeResult()
+		}
 		if !mouthWasClosed {
 			baselineSamples = mouth < Self.mouthClosed ? baselineSamples + 1 : 0
 			mouthWasClosed = baselineSamples >= 3
@@ -190,23 +220,35 @@ extension LivenessChallenge {
 		return ConsumeResult()
 	}
 
-	private func consumePose(_ value: Double, source: FacePose.AxisSource, axis: PoseAxis, threshold: Double, returnTolerance: Double, direction: Double) -> ConsumeResult {
+	private func consumePose(
+		_ value: Double, source: FacePose.AxisSource, axis: PoseAxis, threshold: Double, returnTolerance: Double,
+		direction: Double
+	) -> ConsumeResult {
 		let previous: Double?
 		let previousSource: FacePose.AxisSource?
 		switch axis {
-		case .yaw: previous = baseYaw; previousSource = baseYawSource
-		case .pitch: previous = basePitch; previousSource = basePitchSource
+		case .yaw:
+			previous = baseYaw
+			previousSource = baseYawSource
+		case .pitch:
+			previous = basePitch
+			previousSource = basePitchSource
 		}
 		if baselineSamples < 3 {
 			if let previous, let previousSource,
-				previousSource == source, abs(value - previous) <= 0.05 {
+				previousSource == source, abs(value - previous) <= 0.05
+			{
 				baselineSamples += 1
 			} else {
 				let hadPartial = previous != nil || baselineSamples > 0
 				let sourceChanged = previousSource != nil && previousSource != source
 				switch axis {
-				case .yaw: baseYaw = value; baseYawSource = source
-				case .pitch: basePitch = value; basePitchSource = source
+				case .yaw:
+					baseYaw = value
+					baseYawSource = source
+				case .pitch:
+					basePitch = value
+					basePitchSource = source
 				}
 				baselineSamples = 1
 				if hadPartial && sourceChanged { return ConsumeResult(poseSourceInvalidated: true) }
@@ -216,8 +258,12 @@ extension LivenessChallenge {
 		guard let current = previous, let currentSource = previousSource else { return ConsumeResult() }
 		guard currentSource == source else {
 			switch axis {
-			case .yaw: baseYaw = value; baseYawSource = source
-			case .pitch: basePitch = value; basePitchSource = source
+			case .yaw:
+				baseYaw = value
+				baseYawSource = source
+			case .pitch:
+				basePitch = value
+				basePitchSource = source
 			}
 			baselineSamples = 1
 			movementSamples = 0

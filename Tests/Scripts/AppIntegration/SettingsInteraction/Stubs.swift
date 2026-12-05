@@ -9,8 +9,16 @@ enum PasswordVault {
 }
 
 @Observable @MainActor final class CameraController {
-	enum State: Equatable { case idle, denied, failed(String), running }
-	enum Absence { case noFace, multipleFaces(Int), analysisFailed, detectionFailed }
+	enum State: Equatable {
+		case idle, denied
+		case failed(String)
+		case running
+	}
+	enum Absence {
+		case noFace
+		case multipleFaces(Int)
+		case analysisFailed, detectionFailed
+	}
 	var state: State = .idle
 	var faceMissing = true
 	var absence: Absence? = .noFace

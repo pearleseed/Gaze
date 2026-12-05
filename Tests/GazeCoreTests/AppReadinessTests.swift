@@ -1,6 +1,7 @@
 import Foundation
 import GazeCore
 import Testing
+
 @testable import GazeApp
 
 @Suite("App Readiness — Wallpaper Load Gate")

@@ -1,6 +1,7 @@
 import Foundation
 import GazeCore
 import Testing
+
 @testable import GazeUpdates
 
 @Suite("Sparkle 2 Updates — Feed Policy, Info.plist Invariants & State")

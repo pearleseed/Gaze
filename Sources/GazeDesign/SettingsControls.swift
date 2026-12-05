@@ -75,8 +75,7 @@ package struct SettingRow<Trailing: View>: View {
 				// icons are squircles — circling them crops the artwork its designer chose.
 				Image(nsImage: portrait)
 					.resizable()
-					.interpolation(.high)
-					.aspectRatio(contentMode: .fill)
+					.interpolation(.high).scaledToFill()
 					.frame(width: 26, height: 26)
 					.clipShape(.rect(cornerRadius: 6, style: .continuous))
 					.opacity(isEnabled ? 1 : 0.45)
@@ -440,9 +439,10 @@ package struct SettingsStepSlider<Value: Hashable>: View {
 			Slider(
 				value: Binding(get: { Double(index) }, set: { select(Int($0.rounded())) }),
 				in: 0...Double(max(1, values.count - 1)),
-				step: 1)
-				.controlSize(.small)
-				.tint(Theme.label.opacity(0.85))
+				step: 1
+			)
+			.controlSize(.small)
+			.tint(Theme.label.opacity(0.85))
 			HStack(spacing: 0) {
 				ForEach(values.indices, id: \.self) { i in
 					if i > 0 { Spacer(minLength: 4) }
@@ -571,19 +571,25 @@ package struct InfoButton<Content: View>: View {
 		.task(id: buttonHovered || popoverHovered) {
 			guard opensOnHover else { return }
 			let hovering = buttonHovered || popoverHovered
-			do { try await Task.sleep(for: .milliseconds(hovering ? 350 : 250)) }
-			catch { return }
+			do { try await Task.sleep(for: .milliseconds(hovering ? 350 : 250)) } catch { return }
 			guard !pinned else { return }
 			isShowing = hovering
 		}
 		.onChange(of: isShowing) { _, shown in
 			// Escape and outside-clicks dismiss via the binding, so focus is restored here rather than in key handling.
-			if shown { popoverFocused = true; popoverVoiceOverFocused = true } else {
+			if shown {
+				popoverFocused = true
+				popoverVoiceOverFocused = true
+			} else {
 				let hadFocus = popoverFocused
-				pinned = false; popoverHovered = false
+				pinned = false
+				popoverHovered = false
 				if hadFocus { buttonFocused = true }
 			}
 		}
-		.onDisappear { isShowing = false; pinned = false }
+		.onDisappear {
+			isShowing = false
+			pinned = false
+		}
 	}
 }

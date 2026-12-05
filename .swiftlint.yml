@@ -1,0 +1,148 @@
+# Layout (indentation, wrapping, trailing commas, import order) is owned by
+# swift-format (.swift-format). SwiftLint covers the semantic rules.
+included:
+  - Sources
+  - Tests
+  - Tools
+  - Package.swift
+
+excluded:
+  - .build
+  - build
+  - ThirdParty
+  - .worktrees
+  - "**/.build"
+
+disabled_rules:
+  # swift-format wraps long capture lists onto the next line.
+  - closure_parameter_position
+
+opt_in_rules:
+  - closure_spacing
+  - contains_over_filter_count
+  - contains_over_filter_is_empty
+  - contains_over_first_not_nil
+  - contains_over_range_nil_comparison
+  - explicit_init
+  - first_where
+  - last_where
+  - modifier_order
+  - private_swiftui_state
+  - redundant_nil_coalescing
+  - shorthand_optional_binding
+  - toggle_bool
+  - unhandled_throwing_task
+
+# Must agree with swift-format's `multiElementCollectionTrailingCommas`.
+trailing_comma:
+  mandatory_comma: true
+
+# swift-format breaks multi-line conditions before the brace.
+opening_brace:
+  ignore_multiline_statement_conditions: true
+  ignore_multiline_type_headers: true
+  ignore_multiline_function_signatures: true
+
+# Domain-standard coordinates, math variables, and Unix terms are exempted;
+# general identifiers follow Swift API Design Guidelines (clarity over brevity).
+identifier_name:
+  min_length:
+    warning: 3
+    error: 2
+  max_length:
+    warning: 50
+    error: 60
+  excluded:
+    - id
+    - x
+    - y
+    - z
+    - w
+    - h
+    - t
+    - u
+    - v
+    - i
+    - j
+    - k
+    - r
+    - g
+    - b
+    - a
+    - n
+    - dx
+    - dy
+    - ex
+    - ey
+    - gx
+    - gy
+    - qx
+    - qy
+    - qw
+    - qh
+    - x0
+    - x1
+    - t0
+    - t1
+    - t2
+    - cx
+    - fd
+    - ok
+    - to
+    - at
+    - on
+    - up
+    - ms
+    - lo
+    - hi
+
+# swift-format cannot wrap string literals (and wrapping user-facing copy would
+# change LocalizedStringKey lookups), so lines dominated by a long literal and
+# comments are exempt; every other line must fit in 120 columns.
+line_length:
+  warning: 120
+  error: 200
+  ignores_urls: true
+  ignores_comments: true
+  excluded_lines_patterns:
+    - '"(?:[^"\\]|\\.){50,}"'
+    - '#".{50,}"#'
+
+# CodingKeys inside a nested private type is idiomatic Codable.
+nesting:
+  type_level:
+    warning: 2
+
+# `let _ = observed` is how SwiftUI bodies subscribe to an @Observable property.
+redundant_discardable_let:
+  ignore_swiftui_view_bodies: true
+
+# Metrics are calibrated to this codebase: SwiftUI bodies and exhaustive
+# switches over enums are long by nature. Tests use a looser child config.
+function_body_length:
+  warning: 100
+  error: 250
+
+cyclomatic_complexity:
+  warning: 20
+  error: 40
+  ignores_case_statements: true
+
+file_length:
+  warning: 600
+  error: 1000
+  ignore_comment_only_lines: true
+
+type_body_length:
+  warning: 400
+  error: 800
+
+# Pure policy predicates take one labelled flag per input (see LaunchWarmUpPolicy).
+function_parameter_count:
+  warning: 10
+  error: 14
+
+# Local lookup tables and private return values use small labelled tuples.
+large_tuple:
+  warning: 4
+  error: 5

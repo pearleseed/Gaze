@@ -147,7 +147,10 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "browser-connection",
 			title: "Browser Connection",
 			subtitle: "Connect Chrome, Edge, Brave, Arc, Vivaldi, or Opera",
-			keywords: ["chrome", "edge", "brave", "arc", "vivaldi", "opera", "extension", "browser", "companion", "totp", "2fa", "autofill"],
+			keywords: [
+				"chrome", "edge", "brave", "arc", "vivaldi", "opera", "extension", "browser", "companion", "totp",
+				"2fa", "autofill",
+			],
 			pane: "security",
 			section: "browserConnectionSection"
 		),
@@ -155,7 +158,10 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "website-lock",
 			title: "Locked Websites",
 			subtitle: "Require your face to view selected websites in connected browsers",
-			keywords: ["website", "websites", "site", "sites", "lock", "locked", "shield", "browser", "domain", "privacy", "relock", "boss key"],
+			keywords: [
+				"website", "websites", "site", "sites", "lock", "locked", "shield", "browser", "domain", "privacy",
+				"relock", "boss key",
+			],
 			pane: "apps",
 			section: "websiteLockSection"
 		),
@@ -243,7 +249,10 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "faces",
 			title: "Enrolled faces",
 			subtitle: "Add, rename or remove the faces that unlock this Mac",
-			keywords: ["face", "faces", "enroll", "enrol", "enrollment", "enrolment", "add", "remove", "rename", "portrait", "avatar", "emoji", "monogram"],
+			keywords: [
+				"face", "faces", "enroll", "enrol", "enrollment", "enrolment", "add", "remove", "rename", "portrait",
+				"avatar", "emoji", "monogram",
+			],
 			pane: "face",
 			section: "hero"
 		),
@@ -299,7 +308,9 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "notch",
 			title: "Notch panel",
 			subtitle: "How the panel under the notch looks",
-			keywords: ["notch", "panel", "style", "dynamic island", "island", "capsule", "caption", "captions", "instructions"],
+			keywords: [
+				"notch", "panel", "style", "dynamic island", "island", "capsule", "caption", "captions", "instructions",
+			],
 			pane: "notch",
 			section: "NotchSettingsSection"
 		),
@@ -307,7 +318,10 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "unlock-animation",
 			title: "Native unlock animation",
 			subtitle: "The Face ID mark that scans and ticks, and its colour",
-			keywords: ["animation", "unlock animation", "native", "face id", "faceid", "tick", "colour", "color", "blue", "green", "mark", "glyph"],
+			keywords: [
+				"animation", "unlock animation", "native", "face id", "faceid", "tick", "colour", "color", "blue",
+				"green", "mark", "glyph",
+			],
 			pane: "notch",
 			section: "NotchSettingsSection"
 		),
@@ -315,7 +329,10 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 			id: "about",
 			title: "About Gaze",
 			subtitle: "What this app is, and what it isn't",
-			keywords: ["about", "version", "model", "website", "release notes", "support", "face id", "source", "source folder", "checkout", "rebuild", "repository"],
+			keywords: [
+				"about", "version", "model", "website", "release notes", "support", "face id", "source",
+				"source folder", "checkout", "rebuild", "repository",
+			],
 			pane: "about",
 			section: "aboutSection"
 		),

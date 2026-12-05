@@ -47,8 +47,11 @@ struct SettingsBrowserConnectionSection: View {
 
 	var body: some View {
 		let folder = BrowserPasswordConnection.extensionFolder
-		return SettingsSection(title: "Browser Connection",
-			info: "Choose which browsers can use Gaze Browser Companion to fill passwords, generate 2FA codes, and protect sites.") {
+		return SettingsSection(
+			title: "Browser Connection",
+			info:
+				"Choose which browsers can use Gaze Browser Companion to fill passwords, generate 2FA codes, and protect sites."
+		) {
 			ForEach(installedBrowsers) { browser in
 				browserRow(browser, folderAvailable: folder != nil)
 				RowDivider()
@@ -66,10 +69,13 @@ struct SettingsBrowserConnectionSection: View {
 				.settingsDisclosureRow()
 				RowDivider()
 			}
-			SettingRow(title: "Browser Extension", detail: folder == nil
-				? "The extension is missing from this build."
-				: "1. Open \(primaryBrowser.extensionsPageURL) and turn on Developer mode.\n2. Click Load unpacked and select the BrowserExtension folder.\n3. Connect your browser above to verify Gaze.",
-				symbol: "puzzlepiece.extension", symbolTint: folder == nil ? Theme.warning : nil) {
+			SettingRow(
+				title: "Browser Extension",
+				detail: folder == nil
+					? "The extension is missing from this build."
+					: "1. Open \(primaryBrowser.extensionsPageURL) and turn on Developer mode.\n2. Click Load unpacked and select the BrowserExtension folder.\n3. Connect your browser above to verify Gaze.",
+				symbol: "puzzlepiece.extension", symbolTint: folder == nil ? Theme.warning : nil
+			) {
 				HStack(spacing: 6) {
 					Button("Copy Extensions URL") {
 						let url = primaryBrowser.extensionsPageURL
@@ -92,9 +98,11 @@ struct SettingsBrowserConnectionSection: View {
 				StatusLine(kind: .ok, message: copiedURLMessage)
 			}
 			RowDivider()
-			SettingRow(title: "Connection Health", detail: healthSummaryDetail,
+			SettingRow(
+				title: "Connection Health", detail: healthSummaryDetail,
 				symbol: health?.isReady == true ? "checkmark.shield" : "stethoscope",
-				symbolTint: health?.isReady == true ? Theme.faceID : nil) {
+				symbolTint: health?.isReady == true ? Theme.faceID : nil
+			) {
 				Button("Check Connection") {
 					showHealthDetails = true
 					refreshHealth()
@@ -140,12 +148,15 @@ struct SettingsBrowserConnectionSection: View {
 			}
 			if let message {
 				RowDivider()
-				SettingRow(title: "Couldn’t Update Connection", detail: message,
-					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) { EmptyView() }
+				SettingRow(
+					title: "Couldn’t Update Connection", detail: message,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning
+				) { EmptyView() }
 			}
 		}
 		.onAppear(perform: reload)
-		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
+		}
 		.onChange(of: cameraGranted) { _, _ in
 			if showHealthDetails { refreshHealth() }
 		}
@@ -196,8 +207,11 @@ struct SettingsBrowserConnectionSection: View {
 			defer { pending = false }
 			guard await BiometricGate.require(.configureBrowserFill) else { return }
 			do {
-				if connected.contains(browser) { try BrowserPasswordConnection.unregister(browser) }
-				else { try BrowserPasswordConnection.register(browser) }
+				if connected.contains(browser) {
+					try BrowserPasswordConnection.unregister(browser)
+				} else {
+					try BrowserPasswordConnection.register(browser)
+				}
 				message = nil
 				reload()
 			} catch { message = error.localizedDescription }
@@ -219,11 +233,17 @@ struct SettingsVaultPasswordsSection: View {
 	private var activeFaces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 
 	var body: some View {
-		SettingsSection(title: "Desktop Vault Passwords",
-			info: "Choose an empty password field in a supported desktop app. Press \(VaultPasswordFill.shortcut), then verify your face.") {
-			SettingRow(title: "Vault Password Shortcut", detail: accessibilityGranted
-				? "Use \(VaultPasswordFill.shortcut) in 1Password or Bitwarden."
-				: "Allow Gaze in macOS Accessibility before using the shortcut.", symbol: "keyboard") {
+		SettingsSection(
+			title: "Desktop Vault Passwords",
+			info:
+				"Choose an empty password field in a supported desktop app. Press \(VaultPasswordFill.shortcut), then verify your face."
+		) {
+			SettingRow(
+				title: "Vault Password Shortcut",
+				detail: accessibilityGranted
+					? "Use \(VaultPasswordFill.shortcut) in 1Password or Bitwarden."
+					: "Allow Gaze in macOS Accessibility before using the shortcut.", symbol: "keyboard"
+			) {
 				Toggle("Vault Password Shortcut", isOn: Binding(get: { enabled }, set: setEnabled))
 					.labelsHidden().toggleStyle(.switch).disabled(pending)
 			}
@@ -232,25 +252,35 @@ struct SettingsVaultPasswordsSection: View {
 				vaultRow(target)
 			}
 			RowDivider(inset: 0)
-			SettingRow(title: "Apple Passwords", detail: "Use the macOS authentication prompt to unlock.",
-				symbol: "lock.shield") { EmptyView() }
+			SettingRow(
+				title: "Apple Passwords", detail: "Use the macOS authentication prompt to unlock.",
+				symbol: "lock.shield"
+			) { EmptyView() }
 			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
 		}
 		.onAppear(perform: reload)
-		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
+		}
 		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
 		.sheet(item: $draft) { draft in
 			VaultPasswordEditor(draft: draft, faces: activeFaces) { password, faceID in
 				guard await BiometricGate.require(.saveVaultPassword) else { throw CancellationError() }
-				guard let face = activeFaces.first(where: { $0.id == faceID }) else { throw WebsitePasswordError.faceUnavailable }
-				try storage.save(target: draft.target.rawValue, username: draft.target.title, password: password,
+				guard let face = activeFaces.first(where: { $0.id == faceID }) else {
+					throw WebsitePasswordError.faceUnavailable
+				}
+				try storage.save(
+					target: draft.target.rawValue, username: draft.target.title, password: password,
 					face: face, replacing: draft.account)
 				message = nil
 				reload()
 			}
 		}
-		.confirmationDialog("Delete this vault password?", isPresented: Binding(get: { deletion != nil },
-			set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion) { account in
+		.confirmationDialog(
+			"Delete this vault password?",
+			isPresented: Binding(
+				get: { deletion != nil },
+				set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion
+		) { account in
 			Button("Delete Password", role: .destructive) { remove(account) }
 		} message: { account in
 			Text("This removes the copy saved in Gaze for \(account.username).")
@@ -260,7 +290,8 @@ struct SettingsVaultPasswordsSection: View {
 	private func vaultRow(_ target: AppFillTargets.Vault) -> some View {
 		let item = accounts.first { $0.account.host == target.rawValue }
 		let face = item.flatMap { listing in activeFaces.first(where: { $0.id == listing.account.faceID }) }
-		let detail = item.map { ($0.canFill ? face?.name : nil) ?? "Face needs reassignment" } ?? "No password saved in Gaze."
+		let detail =
+			item.map { ($0.canFill ? face?.name : nil) ?? "Face needs reassignment" } ?? "No password saved in Gaze."
 		return SettingRow(title: target.title, detail: detail, symbol: "lock") {
 			Button(item == nil ? "Add Password…" : "Edit…") { draft = .init(target: target, account: item?.account) }
 				.gazeButton().disabled(activeFaces.isEmpty || pending)
@@ -271,8 +302,10 @@ struct SettingsVaultPasswordsSection: View {
 	}
 
 	private func reload() {
-		do { accounts = try storage.list() }
-		catch { accounts = []; message = error.localizedDescription }
+		do { accounts = try storage.list() } catch {
+			accounts = []
+			message = error.localizedDescription
+		}
 	}
 
 	private func setEnabled(_ value: Bool) {
@@ -282,8 +315,9 @@ struct SettingsVaultPasswordsSection: View {
 			defer { pending = false }
 			guard await BiometricGate.require(.configureVaultFill) else { return }
 			enabled = value
-			if AppServices.shared.syncVaultPasswordFill() { message = nil }
-			else {
+			if AppServices.shared.syncVaultPasswordFill() {
+				message = nil
+			} else {
 				enabled = false
 				message = "Gaze could not register \(VaultPasswordFill.shortcut)."
 			}
@@ -299,7 +333,10 @@ struct SettingsVaultPasswordsSection: View {
 				try storage.remove(account)
 				message = nil
 				reload()
-			} catch { message = error.localizedDescription; reload() }
+			} catch {
+				message = error.localizedDescription
+				reload()
+			}
 		}
 	}
 }
@@ -324,8 +361,10 @@ private struct VaultPasswordEditor: View {
 		VStack(alignment: .leading, spacing: 13) {
 			Text("\(draft.target.title) Vault Password").font(.title2.weight(.semibold))
 			Text("Gaze stores an encrypted copy of the password you enter on this Mac.").foregroundStyle(.secondary)
-			SecureField(draft.account == nil ? "Vault password" : "Leave blank to keep the saved password", text: $password)
-				.accessibilityLabel("Vault password")
+			SecureField(
+				draft.account == nil ? "Vault password" : "Leave blank to keep the saved password", text: $password
+			)
+			.accessibilityLabel("Vault password")
 			Picker("Face", selection: $faceID) {
 				Text("Select a face").tag(nil as UUID?)
 				ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
@@ -336,7 +375,9 @@ private struct VaultPasswordEditor: View {
 				Spacer()
 				Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction).disabled(saving)
 				Button("Save", action: submit).keyboardShortcut(.defaultAction)
-					.disabled(saving || !faces.contains(where: { $0.id == faceID }) || (draft.account == nil && password.isEmpty))
+					.disabled(
+						saving || !faces.contains(where: { $0.id == faceID })
+							|| (draft.account == nil && password.isEmpty))
 			}
 		}
 		.textFieldStyle(.roundedBorder)
@@ -356,8 +397,9 @@ private struct VaultPasswordEditor: View {
 				try await save(entered, faceID)
 				password = ""
 				dismiss()
-			} catch is CancellationError { message = "Owner verification was canceled." }
-			catch { message = error.localizedDescription }
+			} catch is CancellationError { message = "Owner verification was canceled." } catch {
+				message = error.localizedDescription
+			}
 		}
 	}
 }

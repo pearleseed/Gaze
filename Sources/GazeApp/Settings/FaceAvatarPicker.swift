@@ -1,35 +1,37 @@
 import AppKit
-import SwiftUI
 import GazeDesign
 import GazeRecognition
+import SwiftUI
 
 /// Colour definitions for native Emoji pastel backdrops and Monogram gradients.
 enum FaceAvatarPalette {
 	static func emojiGradient(for color: FaceAvatarColor) -> LinearGradient {
-		let pair: (Color, Color) = switch color {
-		case .slate: (Color(red: 0.90, green: 0.92, blue: 0.95), Color(red: 0.80, green: 0.84, blue: 0.90))
-		case .blue: (Color(red: 0.86, green: 0.92, blue: 1.00), Color(red: 0.74, green: 0.85, blue: 0.99))
-		case .indigo: (Color(red: 0.88, green: 0.90, blue: 1.00), Color(red: 0.78, green: 0.81, blue: 0.98))
-		case .purple: (Color(red: 0.93, green: 0.90, blue: 1.00), Color(red: 0.85, green: 0.80, blue: 0.98))
-		case .pink: (Color(red: 0.99, green: 0.90, blue: 0.95), Color(red: 0.97, green: 0.79, blue: 0.89))
-		case .coral: (Color(red: 1.00, green: 0.91, blue: 0.87), Color(red: 0.99, green: 0.81, blue: 0.73))
-		case .amber: (Color(red: 1.00, green: 0.95, blue: 0.80), Color(red: 0.99, green: 0.88, blue: 0.62))
-		case .teal: (Color(red: 0.84, green: 0.96, blue: 0.96), Color(red: 0.70, green: 0.90, blue: 0.91))
-		}
+		let pair: (Color, Color) =
+			switch color {
+			case .slate: (Color(red: 0.90, green: 0.92, blue: 0.95), Color(red: 0.80, green: 0.84, blue: 0.90))
+			case .blue: (Color(red: 0.86, green: 0.92, blue: 1.00), Color(red: 0.74, green: 0.85, blue: 0.99))
+			case .indigo: (Color(red: 0.88, green: 0.90, blue: 1.00), Color(red: 0.78, green: 0.81, blue: 0.98))
+			case .purple: (Color(red: 0.93, green: 0.90, blue: 1.00), Color(red: 0.85, green: 0.80, blue: 0.98))
+			case .pink: (Color(red: 0.99, green: 0.90, blue: 0.95), Color(red: 0.97, green: 0.79, blue: 0.89))
+			case .coral: (Color(red: 1.00, green: 0.91, blue: 0.87), Color(red: 0.99, green: 0.81, blue: 0.73))
+			case .amber: (Color(red: 1.00, green: 0.95, blue: 0.80), Color(red: 0.99, green: 0.88, blue: 0.62))
+			case .teal: (Color(red: 0.84, green: 0.96, blue: 0.96), Color(red: 0.70, green: 0.90, blue: 0.91))
+			}
 		return LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
 	}
 
 	static func monogramGradient(for color: FaceAvatarColor) -> LinearGradient {
-		let pair: (Color, Color) = switch color {
-		case .slate: (Color(red: 0.47, green: 0.52, blue: 0.59), Color(red: 0.31, green: 0.36, blue: 0.43))
-		case .blue: (Color(red: 0.24, green: 0.55, blue: 0.98), Color(red: 0.13, green: 0.38, blue: 0.86))
-		case .indigo: (Color(red: 0.42, green: 0.43, blue: 0.96), Color(red: 0.29, green: 0.28, blue: 0.82))
-		case .purple: (Color(red: 0.62, green: 0.40, blue: 0.96), Color(red: 0.48, green: 0.24, blue: 0.82))
-		case .pink: (Color(red: 0.94, green: 0.34, blue: 0.62), Color(red: 0.79, green: 0.18, blue: 0.48))
-		case .coral: (Color(red: 0.96, green: 0.44, blue: 0.34), Color(red: 0.83, green: 0.26, blue: 0.21))
-		case .amber: (Color(red: 0.96, green: 0.66, blue: 0.14), Color(red: 0.83, green: 0.48, blue: 0.05))
-		case .teal: (Color(red: 0.14, green: 0.68, blue: 0.75), Color(red: 0.07, green: 0.51, blue: 0.60))
-		}
+		let pair: (Color, Color) =
+			switch color {
+			case .slate: (Color(red: 0.47, green: 0.52, blue: 0.59), Color(red: 0.31, green: 0.36, blue: 0.43))
+			case .blue: (Color(red: 0.24, green: 0.55, blue: 0.98), Color(red: 0.13, green: 0.38, blue: 0.86))
+			case .indigo: (Color(red: 0.42, green: 0.43, blue: 0.96), Color(red: 0.29, green: 0.28, blue: 0.82))
+			case .purple: (Color(red: 0.62, green: 0.40, blue: 0.96), Color(red: 0.48, green: 0.24, blue: 0.82))
+			case .pink: (Color(red: 0.94, green: 0.34, blue: 0.62), Color(red: 0.79, green: 0.18, blue: 0.48))
+			case .coral: (Color(red: 0.96, green: 0.44, blue: 0.34), Color(red: 0.83, green: 0.26, blue: 0.21))
+			case .amber: (Color(red: 0.96, green: 0.66, blue: 0.14), Color(red: 0.83, green: 0.48, blue: 0.05))
+			case .teal: (Color(red: 0.14, green: 0.68, blue: 0.75), Color(red: 0.07, green: 0.51, blue: 0.60))
+			}
 		return LinearGradient(colors: [pair.0, pair.1], startPoint: .topLeading, endPoint: .bottomTrailing)
 	}
 }
@@ -48,8 +50,7 @@ struct FaceAvatarView: View {
 			case .photo(let image):
 				Image(nsImage: image)
 					.resizable()
-					.interpolation(.high)
-					.aspectRatio(contentMode: .fill)
+					.interpolation(.high).scaledToFill()
 					.frame(width: size, height: size)
 					.clipShape(.circle)
 
@@ -64,7 +65,8 @@ struct FaceAvatarView: View {
 					}
 
 			case .preset(.monogram(let customText, let color)):
-				let label = customText.flatMap(FaceAvatarText.sanitizedMonogram) ?? FaceAvatarText.initials(for: faceName)
+				let label =
+					customText.flatMap(FaceAvatarText.sanitizedMonogram) ?? FaceAvatarText.initials(for: faceName)
 				Circle()
 					.fill(FaceAvatarPalette.monogramGradient(for: color))
 					.overlay {

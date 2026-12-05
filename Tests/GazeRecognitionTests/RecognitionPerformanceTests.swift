@@ -5,11 +5,12 @@ import CoreVideo
 import Foundation
 import GazeCamera
 import GazeCore
-@testable import GazeRecognition
 import IOSurface
 import Synchronization
 import Testing
 import Vision
+
+@testable import GazeRecognition
 
 private struct StubEmbedder: FaceEmbedder {
 	let identifier = "coreml:test"
@@ -49,7 +50,8 @@ private final class ConditionalStubEmbedder: FaceEmbedder {
 	}
 
 	func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
-		-> (full: Faceprint?, upper: Faceprint?) {
+		-> (full: Faceprint?, upper: Faceprint?)
+	{
 		calls.withLock { $0.append(.combinedFull) }
 		guard shouldComputeUpper(full) else { return (full, nil) }
 		calls.withLock { $0.append(.combinedUpper) }
@@ -94,7 +96,8 @@ private func makeStubLandmarks(pixelBuffer: CVPixelBuffer, boundingBox: CGRect) 
 }
 
 private func makeNeutralCameraBuffers(luma: UInt8) throws -> (bgra: CVPixelBuffer, yuv: CVPixelBuffer) {
-	let width = 640, height = 480
+	let width = 640
+	let height = 480
 	let bgra = try makePixelBuffer(width: width, height: height, fillByte: luma, ioSurfaceBacked: true)
 	try #require(CVPixelBufferLockBaseAddress(bgra, []) == kCVReturnSuccess)
 	defer { CVPixelBufferUnlockBaseAddress(bgra, []) }
@@ -107,9 +110,11 @@ private func makeNeutralCameraBuffers(luma: UInt8) throws -> (bgra: CVPixelBuffe
 	}
 
 	var planarBuffer: CVPixelBuffer?
-	try #require(CVPixelBufferCreate(kCFAllocatorDefault, width, height,
-		kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
-		[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
+	try #require(
+		CVPixelBufferCreate(
+			kCFAllocatorDefault, width, height,
+			kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+			[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
 	let yuv = try #require(planarBuffer)
 	CVBufferSetAttachment(yuv, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
 	try #require(CVPixelBufferLockBaseAddress(yuv, []) == kCVReturnSuccess)
@@ -222,7 +227,8 @@ struct FaceAlignerRenderingTests {
 		let landmarks = try makeStubLandmarks(pixelBuffer: bgra, boundingBox: box)
 		let side = 112
 		func crop(_ buffer: CVPixelBuffer) throws -> [UInt8] {
-			let sample = FaceSample(landmarks: landmarks, boundingBox: box, pose: .zero,
+			let sample = FaceSample(
+				landmarks: landmarks, boundingBox: box, pose: .zero,
 				quality: 1, hasQualityMeasurement: true, pixelBuffer: buffer)
 			let aligned = try #require(FaceAligner.alignedCrop(sample, side: side))
 			try #require(CVPixelBufferGetPixelFormatType(aligned) == kCVPixelFormatType_32BGRA)
@@ -317,17 +323,22 @@ struct FaceAlignerRenderingTests {
 struct RecognitionPerformanceTests {
 	@Test(arguments: [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
 	func pupilLocatorMatchesPackedLumaOnConcaveOutline(format: OSType) throws {
-		let width = 62, height = 48
+		let width = 62
+		let height = 48
 		let bgra = try makePixelBuffer(width: width, height: height)
 		var planarBuffer: CVPixelBuffer?
-		try #require(CVPixelBufferCreate(kCFAllocatorDefault, width, height, format,
-			[kCVPixelBufferBytesPerRowAlignmentKey: 128] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
+		try #require(
+			CVPixelBufferCreate(
+				kCFAllocatorDefault, width, height, format,
+				[kCVPixelBufferBytesPerRowAlignmentKey: 128] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
 		let planar = try #require(planarBuffer)
 		func fill(_ buffer: CVPixelBuffer, isPlanar: Bool) throws {
 			try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
 			defer { CVPixelBufferUnlockBaseAddress(buffer, []) }
-			let address = try #require(isPlanar ? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
-				: CVPixelBufferGetBaseAddress(buffer))
+			let address = try #require(
+				isPlanar
+					? CVPixelBufferGetBaseAddressOfPlane(buffer, 0)
+					: CVPixelBufferGetBaseAddress(buffer))
 			let stride = isPlanar ? CVPixelBufferGetBytesPerRowOfPlane(buffer, 0) : CVPixelBufferGetBytesPerRow(buffer)
 			let channels = isPlanar ? 1 : 4
 			for y in 0..<height {
@@ -459,7 +470,10 @@ struct RecognitionPerformanceTests {
 			([1, 0], [0, 1]),
 			([1, 0], [-1, 0]),
 			((0..<128).map { Float(sin(Double($0) * 0.37)) }, (0..<128).map { Float(cos(Double($0) * 0.21)) }),
-			((0..<512).map { Float(sin(Double($0 * 13 + 5)) * 2.5) }, (0..<512).map { Float(cos(Double($0 * 7 + 1)) * 0.4) }),
+			(
+				(0..<512).map { Float(sin(Double($0 * 13 + 5)) * 2.5) },
+				(0..<512).map { Float(cos(Double($0 * 7 + 1)) * 0.4) }
+			),
 		]
 
 		for (lhs, rhs) in pairs {
@@ -578,9 +592,11 @@ struct RecognitionPerformanceTests {
 		let base = ConditionalStubEmbedder(full: full, upper: upper)
 		// The 0.5 full score misses the adjusted threshold of 0.55.
 		let embedder = AdjustedThresholdEmbedder(base: base, offset: 0.1)
-		let face = FaceEnrollment(name: "Owner", prints: [owner], upperPrints: [upper],
+		let face = FaceEnrollment(
+			name: "Owner", prints: [owner], upperPrints: [upper],
 			embedder: owner.source, cameraID: "cam")
-		let evaluator = UnlockFrameEvaluator(embedder: embedder, faces: [face], antiSpoof: nil,
+		let evaluator = UnlockFrameEvaluator(
+			embedder: embedder, faces: [face], antiSpoof: nil,
 			allowsMaskUnlock: true)
 
 		let result = await evaluator.evaluate(sample)
@@ -588,7 +604,8 @@ struct RecognitionPerformanceTests {
 		#expect(result.matched)
 		#expect(result.viaUpperFace == !fullMatches)
 		#expect(result.matchedPrint == (fullMatches ? full : upper))
-		let expectedCalls: [ConditionalStubEmbedder.Call] = fullMatches
+		let expectedCalls: [ConditionalStubEmbedder.Call] =
+			fullMatches
 			? [.combinedFull, .similarity]
 			: [.combinedFull, .similarity, .combinedUpper, .similarity]
 		#expect(base.calls.withLock { $0 } == expectedCalls)
@@ -675,7 +692,8 @@ struct RecognitionPerformanceTests {
 		if case .suspect(let score)? = spoofResult.spoofDecision {
 			#expect(score == 0.95)
 		} else {
-			Issue.record("Expected .suspect(0.95) on first spoof frame, got \(String(describing: spoofResult.spoofDecision))")
+			Issue.record(
+				"Expected .suspect(0.95) on first spoof frame, got \(String(describing: spoofResult.spoofDecision))")
 		}
 		#expect(cropCalls.withLock { $0 } == 1)
 	}
@@ -683,7 +701,8 @@ struct RecognitionPerformanceTests {
 	@Test func coreMLEmbedderDefersModelLoadAndFailsClosedOnInvalidBundleDirectory() throws {
 		#expect(CoreMLEmbedder(modelURL: URL(fileURLWithPath: "/nonexistent-\(UUID().uuidString).mlmodelc")) == nil)
 
-		let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("fake-face-embedding-\(UUID().uuidString).mlmodelc")
+		let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+			"fake-face-embedding-\(UUID().uuidString).mlmodelc")
 		try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: tempDir) }
 
@@ -746,7 +765,8 @@ struct RecognitionPerformanceTests {
 		let frame = try makeDeviceBezelTestCrop(side: 480)
 		let box = CGRect(x: 0.25, y: 0.25, width: 0.50, height: 0.50)
 		let landmarks = try makeStubLandmarks(pixelBuffer: frame, boundingBox: box)
-		let sample = FaceSample(landmarks: landmarks, boundingBox: box, pose: .zero,
+		let sample = FaceSample(
+			landmarks: landmarks, boundingBox: box, pose: .zero,
 			quality: 0.85, hasQualityMeasurement: true, pixelBuffer: frame)
 		let nativeCrop = try #require(FaceAligner.contextCrop(sample, side: 360))
 		let nativeScore = try #require(detector.spoofConfidence(preRenderedCrop: nativeCrop))

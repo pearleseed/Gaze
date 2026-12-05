@@ -69,27 +69,29 @@ package final class SpaceKeyMonitor {
 		// Capture-less C callback; self rides the context pointer. passUnretained is safe:
 		// LockWatcher owns this and always stops (unregistering) before it can go away.
 		let context = Unmanaged.passUnretained(self).toOpaque()
-		IOHIDManagerRegisterInputValueCallback(manager, { context, _, _, value in
-			guard let context else { return }
-			let element = IOHIDValueGetElement(value)
-			guard IOHIDElementGetUsagePage(element) == SpaceKeyMonitor.spaceUsagePage,
-				IOHIDValueGetIntegerValue(value) == 1
-			else { return }
-			let usage = IOHIDElementGetUsage(element)
-			let monitor = Unmanaged<SpaceKeyMonitor>.fromOpaque(context).takeUnretainedValue()
-			// Below 0x04 are rollover/error codes, not keys.
-			MainActor.assumeIsolated { monitor.keyDownsSeen += 1 }
-			guard usage == SpaceKeyMonitor.spaceUsage else {
-				// Letters, digits and symbols only. Modifiers (0xE0...0xE7) are not
-				// typing: a Shift or Command tap stopped the scan as if it were.
-				if (0x04...0xDF).contains(usage) {
-					MainActor.assumeIsolated { monitor.otherKeyDowns += 1 }
+		IOHIDManagerRegisterInputValueCallback(
+			manager,
+			{ context, _, _, value in
+				guard let context else { return }
+				let element = IOHIDValueGetElement(value)
+				guard IOHIDElementGetUsagePage(element) == SpaceKeyMonitor.spaceUsagePage,
+					IOHIDValueGetIntegerValue(value) == 1
+				else { return }
+				let usage = IOHIDElementGetUsage(element)
+				let monitor = Unmanaged<SpaceKeyMonitor>.fromOpaque(context).takeUnretainedValue()
+				// Below 0x04 are rollover/error codes, not keys.
+				MainActor.assumeIsolated { monitor.keyDownsSeen += 1 }
+				guard usage == SpaceKeyMonitor.spaceUsage else {
+					// Letters, digits and symbols only. Modifiers (0xE0...0xE7) are not
+					// typing: a Shift or Command tap stopped the scan as if it were.
+					if (0x04...0xDF).contains(usage) {
+						MainActor.assumeIsolated { monitor.otherKeyDowns += 1 }
+					}
+					return
 				}
-				return
-			}
-			SpaceKeyMonitor.logger.notice("Space pressed.")
-			MainActor.assumeIsolated { monitor.onSpaceKeyDown?() }
-		}, context)
+				SpaceKeyMonitor.logger.notice("Space pressed.")
+				MainActor.assumeIsolated { monitor.onSpaceKeyDown?() }
+			}, context)
 
 		IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
 		guard IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone)) == kIOReturnSuccess else {

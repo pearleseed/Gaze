@@ -16,7 +16,9 @@ struct SettingsUXInvariantTests {
 		.filter { $0.pathExtension == "swift" }
 		.sorted { $0.lastPathComponent < $1.lastPathComponent }
 		#expect(!files.isEmpty)
-		return try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+		// Collapse whitespace so formatter line wrapping never breaks structural assertions.
+		let joined = try files.map { try String(contentsOf: $0, encoding: .utf8) }.joined(separator: "\n")
+		return joined.split(whereSeparator: \.isWhitespace).joined(separator: " ")
 	}
 
 	@Test func recognitionOnlyModeRetainedPasswordAndNoVaultRead() throws {

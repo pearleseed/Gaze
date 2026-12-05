@@ -50,23 +50,29 @@ package final class AutofillSessionLease {
 	private var lastLiveCheck: ContinuousClock.Instant?
 	package var onInvalidation: (() -> Void)?
 
-	package init(current: @escaping () -> AutofillConsoleSession? = AutofillConsoleSession.current,
+	package init(
+		current: @escaping () -> AutofillConsoleSession? = AutofillConsoleSession.current,
 		workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
-		distributed: NotificationCenter = DistributedNotificationCenter.default()) {
+		distributed: NotificationCenter = DistributedNotificationCenter.default()
+	) {
 		self.current = current
 		self.original = current()
 		self.workspace = workspace
 		self.distributed = distributed
-		for name in [NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
-			NSWorkspace.sessionDidResignActiveNotification] {
-			workspaceObservers.append(workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-				MainActor.assumeIsolated { self?.invalidate() }
-			})
+		for name in [
+			NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+			NSWorkspace.sessionDidResignActiveNotification,
+		] {
+			workspaceObservers.append(
+				workspace.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+					MainActor.assumeIsolated { self?.invalidate() }
+				})
 		}
 		for name in ["com.apple.screenIsLocked", "com.apple.screenIsUnlocked"] {
-			distributedObservers.append(distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
-				MainActor.assumeIsolated { self?.invalidate() }
-			})
+			distributedObservers.append(
+				distributed.addObserver(forName: Notification.Name(name), object: nil, queue: .main) { [weak self] _ in
+					MainActor.assumeIsolated { self?.invalidate() }
+				})
 		}
 	}
 
@@ -83,7 +89,10 @@ package final class AutofillSessionLease {
 			return false
 		}
 		if whileScanning, let lastLiveCheck, now >= lastLiveCheck,
-			lastLiveCheck.duration(to: now) < .milliseconds(150) { return true }
+			lastLiveCheck.duration(to: now) < .milliseconds(150)
+		{
+			return true
+		}
 		guard current() == original else {
 			invalidate()
 			return false
@@ -131,7 +140,10 @@ package final class AutofillAttemptBudget {
 			guard (0..<Self.limit).contains(state.attempts) else { return false }
 			let next = State(attempts: state.attempts + 1)
 			try save(next)
-			guard try load() == next else { storageFailed = true; return false }
+			guard try load() == next else {
+				storageFailed = true
+				return false
+			}
 			return true
 		} catch {
 			storageFailed = true
@@ -143,7 +155,10 @@ package final class AutofillAttemptBudget {
 		do {
 			let next = State(attempts: 0)
 			try save(next)
-			guard try load() == next else { storageFailed = true; return false }
+			guard try load() == next else {
+				storageFailed = true
+				return false
+			}
 			storageFailed = false
 			return true
 		} catch {
@@ -182,8 +197,10 @@ package enum AutofillReleaseGate {
 		case filled, ownerRejected, stale, budgetUnavailable, noPassword, fieldNotWritable
 	}
 
-	package static func release(isCurrent: () -> Bool, approve: () async -> Bool,
-		resetBudget: () -> Bool, read: () throws -> String?, write: (String) -> Bool) async -> Result {
+	package static func release(
+		isCurrent: () -> Bool, approve: () async -> Bool,
+		resetBudget: () -> Bool, read: () throws -> String?, write: (String) -> Bool
+	) async -> Result {
 		guard !Task.isCancelled, isCurrent() else { return .stale }
 		guard await approve() else { return .ownerRejected }
 		guard !Task.isCancelled, isCurrent() else { return .stale }

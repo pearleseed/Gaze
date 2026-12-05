@@ -42,12 +42,16 @@ package struct NotchPreviewCanvas: View {
 						.frame(width: geometry.size.width, height: geometry.size.height)
 						.clipped()
 				}
-				NotchCapsule(model: model, width: panelSize.width,
+				NotchCapsule(
+					model: model, width: panelSize.width,
 					height: panelSize.height,
-					notchInset: 32, cutoutWidth: 180, hasNotch: hasNotch)
-					.onGeometryChange(for: CGRect.self) { $0.frame(in: .named("notchPreview")) } action: {
-						panelFrame = $0
-					}
+					notchInset: 32, cutoutWidth: 180, hasNotch: hasNotch
+				)
+				.onGeometryChange(for: CGRect.self) {
+					$0.frame(in: .named("notchPreview"))
+				} action: {
+					panelFrame = $0
+				}
 				if hasNotch {
 					UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9)
 						.fill(.black)
@@ -60,7 +64,8 @@ package struct NotchPreviewCanvas: View {
 			// The lock screen draws its glass from the wallpaper (WallpaperGlass); give the
 			// preview the same backdrop, cut from the wallpaper shown here, so it matches.
 			.task(id: "\(geometry.size)|\(panelFrame)|\(wallpaper.map { ObjectIdentifier($0).hashValue } ?? 0)") {
-				model.backdrop = panelFrame.isEmpty ? nil : Self.backdrop(wallpaper, canvas: geometry.size, panel: panelFrame)
+				model.backdrop =
+					panelFrame.isEmpty ? nil : Self.backdrop(wallpaper, canvas: geometry.size, panel: panelFrame)
 			}
 		}
 	}

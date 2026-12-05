@@ -1,11 +1,11 @@
 import AppKit
 import FinderSync
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeRecognition
 import GazeSecurity
 import GazeUpdates
+import SwiftUI
 
 /// Coalesces rapid bursts of external state refreshes (e.g. `.onAppear` followed immediately
 /// by `NSApplication.didBecomeActiveNotification`) within a short time window.
@@ -199,7 +199,8 @@ struct SettingsView: View {
 		// glass reaches its edges.
 		.frame(
 			minWidth: 660, idealWidth: 720, maxWidth: .infinity,
-			minHeight: 480, idealHeight: 600, maxHeight: .infinity)
+			minHeight: 480, idealHeight: 600, maxHeight: .infinity
+		)
 		// One sheet of glass, dense at the top and thinning as it falls.
 		//
 		// No divider between panes and no separate scrim on each: a hairline with two
@@ -232,7 +233,9 @@ struct SettingsView: View {
 		// Nil for "follow system", which is what following the system means — forcing a
 		// scheme is the thing this setting exists to make optional.
 		.preferredColorScheme(settings.appTheme.colorScheme)
-		.environment(\.settingsGroupFill, settings.appTheme == .glass ? Theme.settingsGlassGroupFill : Theme.settingsGroupFill)
+		.environment(
+			\.settingsGroupFill, settings.appTheme == .glass ? Theme.settingsGlassGroupFill : Theme.settingsGroupFill
+		)
 		.onAppear {
 			AppActivation.bringToFront()
 			refreshExternalState()
@@ -250,8 +253,7 @@ struct SettingsView: View {
 		}
 		.task(id: settings.pausedUntil) {
 			guard let until = settings.pausedUntil, until > Date() else { return }
-			do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) }
-			catch { return }
+			do { try await Task.sleep(for: .seconds(max(0, until.timeIntervalSinceNow))) } catch { return }
 			// Pause expiry changes with time, without changing the stored preference.
 			pauseExpiryRevision &+= 1
 		}
@@ -306,7 +308,8 @@ struct SettingsView: View {
 							highlightedSection: highlightedSection,
 							reviewAccessibility: { openSetup(at: .permission) })
 					case .attempts:
-						UnlockAttemptsSection().settingsDestination("unlockAttemptsSection", highlightedSection: highlightedSection)
+						UnlockAttemptsSection().settingsDestination(
+							"unlockAttemptsSection", highlightedSection: highlightedSection)
 					// Its own pane, like Screen Time or Passwords in System Settings: a switch,
 					// the list it governs, then its options. As a group at the bottom of Unlock
 					// it was hard to find, and its list sat above its own heading.
@@ -325,14 +328,19 @@ struct SettingsView: View {
 							.settingsDestination("updatesSection", highlightedSection: highlightedSection)
 						SettingsBehaviourSection(settings: settings, loginItem: $loginItem)
 							.settingsDestination("behaviourSection", highlightedSection: highlightedSection)
-						appearanceSection.settingsDestination("appearanceSection", highlightedSection: highlightedSection)
-						onboardingSection.settingsDestination("onboardingSection", highlightedSection: highlightedSection)
+						appearanceSection.settingsDestination(
+							"appearanceSection", highlightedSection: highlightedSection)
+						onboardingSection.settingsDestination(
+							"onboardingSection", highlightedSection: highlightedSection)
 					case .notch:
-						NotchSettingsSection(settings: settings).settingsDestination("NotchSettingsSection", highlightedSection: highlightedSection)
+						NotchSettingsSection(settings: settings).settingsDestination(
+							"NotchSettingsSection", highlightedSection: highlightedSection)
 					case .credits:
-						SettingsCreditsPane().settingsDestination("creditsSection", highlightedSection: highlightedSection)
+						SettingsCreditsPane().settingsDestination(
+							"creditsSection", highlightedSection: highlightedSection)
 					case .about:
-						SettingsAboutPane(store: store, updates: updates).settingsDestination("aboutSection", highlightedSection: highlightedSection)
+						SettingsAboutPane(store: store, updates: updates).settingsDestination(
+							"aboutSection", highlightedSection: highlightedSection)
 						DisclosureGroup {
 							SettingsCreditsPane()
 						} label: {
@@ -403,11 +411,13 @@ struct SettingsView: View {
 						highlightedSearchSection = nil
 						highlightToken = nil
 					}
-						.gazeButton()
-						.padding(.horizontal, Theme.rowInset)
+					.gazeButton()
+					.padding(.horizontal, Theme.rowInset)
 				} else {
 					ForEach(matches) { item in
-						Button { selectSearchResult(item) } label: {
+						Button {
+							selectSearchResult(item)
+						} label: {
 							VStack(alignment: .leading, spacing: 3) {
 								Text(item.title)
 									.font(Typography.control)

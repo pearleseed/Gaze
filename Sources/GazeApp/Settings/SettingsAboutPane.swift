@@ -1,9 +1,9 @@
 import AppKit
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeRecognition
 import GazeUpdates
+import SwiftUI
 
 /// The About pane: version facts, links out, and the plain-language disclaimer.
 ///
@@ -36,7 +36,11 @@ struct SettingsAboutPane: View {
 						.foregroundStyle(Theme.secondaryLabel)
 				}
 				RowDivider(inset: Theme.rowInset)
-				SettingRow(title: "Diagnostics", detail: "Saves a report to your Desktop to send when something isn’t working. It never includes your password or photos.") {
+				SettingRow(
+					title: "Diagnostics",
+					detail:
+						"Saves a report to your Desktop to send when something isn’t working. It never includes your password or photos."
+				) {
 					Button(savingDiagnostics ? "Saving…" : "Save Diagnostics") {
 						savingDiagnostics = true
 						Task {

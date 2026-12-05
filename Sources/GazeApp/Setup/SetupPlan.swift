@@ -10,7 +10,10 @@ struct SetupPlan {
 	let steps: [SetupStep]
 	let purpose: SetupPurpose
 
-	init(hasPassword: Bool, hasPermission: Bool, including forced: SetupStep? = nil, purpose: SetupPurpose = .onboarding, hasEnrollment: Bool = false, usesWelcomeTour: Bool = false) {
+	init(
+		hasPassword: Bool, hasPermission: Bool, including forced: SetupStep? = nil, purpose: SetupPurpose = .onboarding,
+		hasEnrollment: Bool = false, usesWelcomeTour: Bool = false
+	) {
 		self.purpose = purpose
 		guard purpose == .onboarding else {
 			steps = [.capture]
@@ -37,8 +40,14 @@ struct SetupPlan {
 		case .how: .welcome
 		case .meetGaze: steps.contains(.how) ? .how : .welcome
 		case .capture: steps.contains(.meetGaze) ? .meetGaze : (steps.contains(.how) ? .how : .welcome)
-		case .password: steps.contains(.capture) ? .capture : (steps.contains(.meetGaze) ? .meetGaze : (steps.contains(.how) ? .how : .welcome))
-		case .permission: steps.contains(.password) ? .password : (steps.contains(.capture) ? .capture : (steps.contains(.meetGaze) ? .meetGaze : (steps.contains(.how) ? .how : .welcome)))
+		case .password:
+			steps.contains(.capture)
+				? .capture : (steps.contains(.meetGaze) ? .meetGaze : (steps.contains(.how) ? .how : .welcome))
+		case .permission:
+			steps.contains(.password)
+				? .password
+				: (steps.contains(.capture)
+					? .capture : (steps.contains(.meetGaze) ? .meetGaze : (steps.contains(.how) ? .how : .welcome)))
 		default: nil
 		}
 	}

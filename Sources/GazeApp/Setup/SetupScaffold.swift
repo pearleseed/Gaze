@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeDesign
 import GazeTourKit
+import SwiftUI
 
 struct SetupScaffold<Figure: View, Detail: View, Actions: View>: View {
 	var position: SetupPosition?
@@ -43,9 +43,9 @@ struct SetupScaffold<Figure: View, Detail: View, Actions: View>: View {
 			VStack(spacing: 12) {
 				actions
 			}
-		.frame(maxWidth: .infinity)
-		.frame(minHeight: 80, alignment: .top)
-		.padding(.top, 16)
+			.frame(maxWidth: .infinity)
+			.frame(minHeight: 80, alignment: .top)
+			.padding(.top, 16)
 			Group {
 				if let position {
 					SetupProgress(position: position)

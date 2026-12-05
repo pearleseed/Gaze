@@ -129,7 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 			appLockEnabled: AppServices.shared.appLockStore.isEnabled,
 			approveAdminPrompts: Preferences.shared.approveAdminPrompts,
 			sudoInstalled: SudoApproval.isInstalled,
-			hasConnectedBrowser: AppFillTargets.Browser.allCases.contains(where: BrowserPasswordConnection.isRegistered),
+			hasConnectedBrowser: AppFillTargets.Browser.allCases.contains(
+				where: BrowserPasswordConnection.isRegistered),
 			vaultPasswordFillEnabled: UserDefaults.standard.bool(forKey: VaultPasswordFill.enabledKey)
 		) {
 			let embedder = AppServices.shared.store.embedder

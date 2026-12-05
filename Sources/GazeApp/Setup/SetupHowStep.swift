@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeTourKit
+import SwiftUI
 
 /// What Gaze actually does, before it asks for anything.
 ///
@@ -9,7 +9,7 @@ struct SetupHowStep: View {
 	var position: SetupPosition?
 	var onContinue: () -> Void
 	var onBack: (() -> Void)?
-	var onClose: (() -> Void)? = nil
+	var onClose: (() -> Void)?
 	var movementCount = 2
 
 	private var message: String {

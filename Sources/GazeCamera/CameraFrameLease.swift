@@ -14,7 +14,11 @@ package struct CameraFrameLease: Sendable {
 
 	package mutating func stop() { generation = nil }
 
-	package func accepts(_ identifier: UUID, capturedAt: ContinuousClock.Instant, now: ContinuousClock.Instant) -> Bool {
+	package func accepts(
+		_ identifier: UUID,
+		capturedAt: ContinuousClock.Instant,
+		now: ContinuousClock.Instant
+	) -> Bool {
 		generation == identifier && capturedAt <= now && capturedAt.duration(to: now) <= Self.maximumAge
 	}
 }

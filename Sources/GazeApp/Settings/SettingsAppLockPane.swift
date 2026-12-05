@@ -1,9 +1,9 @@
 import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
 import GazeCore
 import GazeDesign
 import GazeRecognition
+import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsAppLockPane: View {
 	let appLock: AppLockStore
@@ -27,7 +27,9 @@ struct SettingsAppLockPane: View {
 	/// Apps that need your face to open, modelled on iOS 18's "Require Face ID".
 	private var appLockSection: some View {
 		SettingsSection(
-			footer: "App Lock keeps apps private from people using your Mac. It doesn’t encrypt them. Turning it off or removing an app asks for Touch ID or your password.") {
+			footer:
+				"App Lock keeps apps private from people using your Mac. It doesn’t encrypt them. Turning it off or removing an app asks for Touch ID or your password."
+		) {
 			// The same header card the Unlock pane opens with: Gaze's icon, where things
 			// stand in one line, and the one control that matters.
 			HStack(spacing: 14) {
@@ -56,18 +58,25 @@ struct SettingsAppLockPane: View {
 						.fixedSize(horizontal: false, vertical: true)
 				}
 				Spacer(minLength: 8)
-				Toggle("App Lock", isOn: Binding(get: { appLockEnabled },
-					set: { newValue in
-						// Turning it on only adds protection; turning it off asks first.
-						guard !newValue else { setAppLockEnabled(true); return }
-						Task {
-							guard await BiometricGate.require(.changeAppLock) else { return }
-							setAppLockEnabled(false)
-						}
-					}))
-					.toggleStyle(.switch)
-					.labelsHidden()
-					.accessibilityLabel("App Lock")
+				Toggle(
+					"App Lock",
+					isOn: Binding(
+						get: { appLockEnabled },
+						set: { newValue in
+							// Turning it on only adds protection; turning it off asks first.
+							guard !newValue else {
+								setAppLockEnabled(true)
+								return
+							}
+							Task {
+								guard await BiometricGate.require(.changeAppLock) else { return }
+								setAppLockEnabled(false)
+							}
+						})
+				)
+				.toggleStyle(.switch)
+				.labelsHidden()
+				.accessibilityLabel("App Lock")
 			}
 			.padding(.horizontal, Theme.rowInset)
 			.padding(.vertical, 16)
@@ -137,28 +146,35 @@ struct SettingsAppLockPane: View {
 			} else {
 				ForEach(Array(lockedApps.enumerated()), id: \.element) { index, bundleID in
 					if index > 0 { RowDivider() }
-					TrackpadSwipeToRemove(onRemove: { removeLockedApp(bundleID) }) {
-						SettingRow(title: Self.appName(for: bundleID), portrait: Self.appIcon(for: bundleID)) {
-							Button {
-								removeLockedApp(bundleID)
-							} label: {
-								Label("Remove", systemImage: "minus.circle.fill")
-									.labelStyle(.iconOnly)
-									.font(.system(size: 16))
-									.foregroundStyle(Theme.secondaryLabel)
-									.contentShape(Circle())
+					TrackpadSwipeToRemove(
+						onRemove: { removeLockedApp(bundleID) },
+						content: {
+							SettingRow(title: Self.appName(for: bundleID), portrait: Self.appIcon(for: bundleID)) {
+								Button {
+									removeLockedApp(bundleID)
+								} label: {
+									Label("Remove", systemImage: "minus.circle.fill")
+										.labelStyle(.iconOnly)
+										.font(.system(size: 16))
+										.foregroundStyle(Theme.secondaryLabel)
+										.contentShape(Circle())
+								}
+								.buttonStyle(.plain)
+								.help("Remove \(Self.appName(for: bundleID))")
+								.accessibilityLabel("Remove \(Self.appName(for: bundleID))")
 							}
-							.buttonStyle(.plain)
-							.help("Remove \(Self.appName(for: bundleID))")
-							.accessibilityLabel("Remove \(Self.appName(for: bundleID))")
 						}
-					}
+					)
 					.contextMenu {
-						Button("Remove \(Self.appName(for: bundleID))", role: .destructive) { removeLockedApp(bundleID) }
+						Button("Remove \(Self.appName(for: bundleID))", role: .destructive) {
+							removeLockedApp(bundleID)
+						}
 					}
 				}
 				RowDivider()
-				Button { addLockedApp() } label: {
+				Button {
+					addLockedApp()
+				} label: {
 					Label("Add App…", systemImage: "plus")
 						.font(.body)
 						.frame(maxWidth: .infinity, alignment: .leading)
@@ -186,7 +202,9 @@ struct SettingsAppLockPane: View {
 					.foregroundStyle(Theme.secondaryLabel)
 				HStack(spacing: 8) {
 					ForEach(suggestedApps, id: \.self) { bundleID in
-						Button { lockSuggestedApp(bundleID) } label: {
+						Button {
+							lockSuggestedApp(bundleID)
+						} label: {
 							HStack(spacing: 6) {
 								if let icon = Self.appIcon(for: bundleID) {
 									Image(nsImage: icon).resizable().interpolation(.high).frame(width: 18, height: 18)
@@ -214,22 +232,30 @@ struct SettingsAppLockPane: View {
 	private var appLockOptionsSection: some View {
 		SettingsSection(title: "Options") {
 			SettingRow(title: "Lock again", symbol: "timer") {
-				SettingsChoiceMenu(title: "Lock again",
+				SettingsChoiceMenu(
+					title: "Lock again",
 					valueLabel: Self.relockTitle(for: relockPolicy),
-					selection: Binding(get: { relockPolicy },
+					selection: Binding(
+						get: { relockPolicy },
 						set: { newValue in
 							// Stricter needs nothing; looser asks first.
-							let strictness: [AppLockRelockPolicy: Int] = [.afterQuit: 0, .afterFiveMinutesInBackground: 1, .everyTime: 2]
+							let strictness: [AppLockRelockPolicy: Int] = [
+								.afterQuit: 0, .afterFiveMinutesInBackground: 1, .everyTime: 2,
+							]
 							let apply = {
 								appLock.relockPolicy = newValue
 								relockPolicy = newValue
 							}
-							guard strictness[newValue, default: 0] < strictness[relockPolicy, default: 0] else { apply(); return }
+							guard strictness[newValue, default: 0] < strictness[relockPolicy, default: 0] else {
+								apply()
+								return
+							}
 							Task {
 								guard await BiometricGate.require(.changeAppLock) else { return }
 								apply()
 							}
-						})) {
+						})
+				) {
 					ForEach(AppLockRelockPolicy.allCases, id: \.self) { policy in
 						Text(Self.relockTitle(for: policy)).tag(policy)
 					}

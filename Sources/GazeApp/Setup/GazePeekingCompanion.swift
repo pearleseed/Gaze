@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 struct GazePeekSample {
 	let reveal: Double
@@ -26,25 +26,28 @@ struct GazePeekingCompanion: View {
 
 	var body: some View {
 		GeometryReader { geometry in
-				let startedAt = start
-				let isPlaying = playing
-				let sample: (TimeInterval) -> GazeCompanionPose = { time in
-					isPlaying ? GazeCuriosityMotion.pose(at: time - startedAt) : GazeCompanionPose()
+			let startedAt = start
+			let isPlaying = playing
+			let sample: (TimeInterval) -> GazeCompanionPose = { time in
+				isPlaying ? GazeCuriosityMotion.pose(at: time - startedAt) : GazeCompanionPose()
+			}
+			let material: GazeCompanionMaterial = colorScheme == .dark ? .ink : .charcoal
+			Group {
+				if rendererFailed {
+					GazeFaceDrawing(pose: GazeFacePose(), motion: .resting, material: material)
+				} else {
+					GazeCompanionRenderer(
+						pose: sample, running: playing, material: material,
+						opacity: reduceTransparency ? 1 : 0.68, failure: { _ in rendererFailed = true })
 				}
-				let material: GazeCompanionMaterial = colorScheme == .dark ? .ink : .charcoal
-				Group {
-					if rendererFailed {
-						GazeFaceDrawing(pose: GazeFacePose(), motion: .resting, material: material)
-					} else {
-						GazeCompanionRenderer(pose: sample, running: playing, material: material,
-							opacity: reduceTransparency ? 1 : 0.68, failure: { _ in rendererFailed = true })
-					}
-				}
-				.frame(width: diameter, height: diameter)
-				.position(x: diameter * 0.70,
-					y: geometry.size.height - diameter * 0.9)
-				.opacity(isActive ? 1 : 0)
-				.animation(reduceMotion || previewReduceMotion ? nil : .easeOut(duration: 0.18), value: isActive)
+			}
+			.frame(width: diameter, height: diameter)
+			.position(
+				x: diameter * 0.70,
+				y: geometry.size.height - diameter * 0.9
+			)
+			.opacity(isActive ? 1 : 0)
+			.animation(reduceMotion || previewReduceMotion ? nil : .easeOut(duration: 0.18), value: isActive)
 		}
 		.clipped()
 		.allowsHitTesting(false)

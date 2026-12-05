@@ -34,7 +34,12 @@ package struct SettingsSection<Content: View>: View {
 	package var info: String?
 	@ViewBuilder package var content: Content
 
-	package init(title: String? = nil, footer: String? = nil, info: String? = nil, @ViewBuilder content: () -> Content) {
+	package init(
+		title: String? = nil,
+		footer: String? = nil,
+		info: String? = nil,
+		@ViewBuilder content: () -> Content
+	) {
 		self.title = title
 		self.footer = footer
 		self.info = info
@@ -106,11 +111,11 @@ package struct RowDivider: View {
 
 	package var body: some View {
 		if !nativeForm {
-		Rectangle()
-			.fill(Theme.separator)
-			.frame(height: 1)
-			.padding(.leading, inset)
-			.accessibilityHidden(true)
+			Rectangle()
+				.fill(Theme.separator)
+				.frame(height: 1)
+				.padding(.leading, inset)
+				.accessibilityHidden(true)
 		}
 	}
 }

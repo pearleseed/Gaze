@@ -20,7 +20,7 @@ package actor UnlockFrameEvaluator {
 		/// True when the match came from the upper face alone (the mask path). The
 		/// caller must require the movement challenge on this path, always.
 		package var viaUpperFace: Bool
-		package var spoofConfidence: Float? = nil
+		package var spoofConfidence: Float?
 		package var didRunSpoofClassifier: Bool = false
 
 		package init(
@@ -48,11 +48,13 @@ package actor UnlockFrameEvaluator {
 		}
 
 		package func permitsMatchHold(requiresAntiSpoof: Bool) -> Bool {
-			failure == nil && comparedIdentity && matched && face != nil && (requiresAntiSpoof ? spoofDecision == .live : spoofDecision == nil || spoofDecision == .live)
+			failure == nil && comparedIdentity && matched && face != nil
+				&& (requiresAntiSpoof ? spoofDecision == .live : spoofDecision == nil || spoofDecision == .live)
 		}
 
 		package static func rejected(_ failure: Failure) -> Self {
-			Self(matched: false, score: 0, face: nil, spoofDecision: nil,
+			Self(
+				matched: false, score: 0, face: nil, spoofDecision: nil,
 				comparedIdentity: false, failure: failure)
 		}
 	}
@@ -102,11 +104,13 @@ package actor UnlockFrameEvaluator {
 		self.makeContextCrop = makeContextCrop
 		// Learned prints match alongside the originals, so the face the Mac sees
 		// improves with use — but the originals alone anchor the drift guard.
-		self.matcher = FaceTemplateMatcher(templates: faces.map { $0.prints + $0.learnedPrints },
+		self.matcher = FaceTemplateMatcher(
+			templates: faces.map { $0.prints + $0.learnedPrints },
 			originalCounts: faces.map(\.prints.count), embedder: embedder)
 		let withUpper = faces.enumerated().filter { !$0.element.upperPrints.isEmpty }
 		self.upperFaceIndices = withUpper.map(\.offset)
-		self.upperMatcher = withUpper.isEmpty
+		self.upperMatcher =
+			withUpper.isEmpty
 			? nil
 			: FaceTemplateMatcher(templates: withUpper.map(\.element.upperPrints), embedder: embedder)
 	}
@@ -129,12 +133,15 @@ package actor UnlockFrameEvaluator {
 			return .rejected(.invalidConfiguration)
 		}
 		var fullMatch: Swift.Result<FaceTemplateMatcher.Match?, any Error> = .success(nil)
-		let (full, upper) = embedder.embed(sample, alsoUpperIf: { candidate in
-			fullMatch = Swift.Result { try matcher.bestMatch(to: candidate) }
-			guard allowsMaskUnlock, upperMatcher != nil, !Task.isCancelled,
-				case .success(let best?) = fullMatch else { return false }
-			return best.score < threshold
-		})
+		let (full, upper) = embedder.embed(
+			sample,
+			alsoUpperIf: { candidate in
+				fullMatch = Swift.Result { try matcher.bestMatch(to: candidate) }
+				guard allowsMaskUnlock, upperMatcher != nil, !Task.isCancelled,
+					case .success(let best?) = fullMatch
+				else { return false }
+				return best.score < threshold
+			})
 		guard let candidate = full else { return .rejected(.embeddingUnavailable) }
 		guard case .success(let best) = fullMatch else { return .rejected(.invalidSimilarity) }
 		guard !Task.isCancelled else { return .rejected(.cancelled) }
@@ -142,7 +149,8 @@ package actor UnlockFrameEvaluator {
 		if best.score >= threshold {
 			let deny = denyChecked(sample, settlingExposure: settlingExposure)
 			guard !Task.isCancelled else { return .rejected(.cancelled) }
-			return Result(matched: true, score: best.score, face: faces[best.index],
+			return Result(
+				matched: true, score: best.score, face: faces[best.index],
 				spoofDecision: deny.decision, matchedPrint: candidate,
 				spoofConfidence: deny.confidence, didRunSpoofClassifier: deny.didRunClassifier)
 		}
@@ -153,10 +161,12 @@ package actor UnlockFrameEvaluator {
 		if allowsMaskUnlock, let upperMatcher, let upper,
 			let upperBest = try? upperMatcher.bestMatch(to: upper),
 			upperBest.index < upperFaceIndices.count,
-			upperBest.score >= threshold + 0.05 {
+			upperBest.score >= threshold + 0.05
+		{
 			let deny = denyChecked(sample, settlingExposure: settlingExposure)
 			guard !Task.isCancelled else { return .rejected(.cancelled) }
-			return Result(matched: true, score: upperBest.score, face: faces[upperFaceIndices[upperBest.index]],
+			return Result(
+				matched: true, score: upperBest.score, face: faces[upperFaceIndices[upperBest.index]],
 				spoofDecision: deny.decision, matchedPrint: upper, viaUpperFace: true,
 				spoofConfidence: deny.confidence, didRunSpoofClassifier: deny.didRunClassifier)
 		}
@@ -185,7 +195,8 @@ package actor UnlockFrameEvaluator {
 		case .shared:
 			guard let context = makePassiveCrop(sample) else { return (.unavailable, nil, false) }
 			sharedCrop = context
-			sharedHandler = antiSpoof.usesVisionClassifier
+			sharedHandler =
+				antiSpoof.usesVisionClassifier
 				? VNImageRequestHandler(cvPixelBuffer: context.crop, orientation: .up)
 				: nil
 		case .separate:
@@ -203,7 +214,8 @@ package actor UnlockFrameEvaluator {
 				return (.suspect(score: score), confidence, true)
 			}
 			classifierSpoofFrames += 1
-			let decision: AntiSpoofGate.Decision = classifierSpoofFrames >= Self.classifierFireFrames ? rawDecision : .suspect(score: score)
+			let decision: AntiSpoofGate.Decision =
+				classifierSpoofFrames >= Self.classifierFireFrames ? rawDecision : .suspect(score: score)
 			return (decision, confidence, true)
 		}
 		guard case .live = rawDecision else { return (rawDecision, confidence, true) }
@@ -213,18 +225,24 @@ package actor UnlockFrameEvaluator {
 		guard let (crop, rect) = sharedCrop ?? makePassiveCrop(sample), let faceRect = rect
 		else { return (rawDecision, confidence, true) }
 		let cropSize = CGSize(width: CVPixelBufferGetWidth(crop), height: CVPixelBufferGetHeight(crop))
-		if bezelCue.fired || bezelCue.record(
-			on: sharedHandler ?? VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up),
-			request: bezelRequest, cropSize: cropSize, faceRect: faceRect
-		) {
-			return (.spoof(
-				reason: "device-bezel cue fired (face coverage \(bezelCue.level))",
-				score: bezelCue.level), confidence, true)
+		if bezelCue.fired
+			|| bezelCue.record(
+				on: sharedHandler ?? VNImageRequestHandler(cvPixelBuffer: crop, orientation: .up),
+				request: bezelRequest, cropSize: cropSize, faceRect: faceRect
+			)
+		{
+			return (
+				.spoof(
+					reason: "device-bezel cue fired (face coverage \(bezelCue.level))",
+					score: bezelCue.level), confidence, true
+			)
 		}
 		if glareCue.record(frame: crop, faceRect: faceRect) {
-			return (.spoof(
-				reason: "glare cue fired (level \(glareCue.level))",
-				score: glareCue.level), confidence, true)
+			return (
+				.spoof(
+					reason: "glare cue fired (level \(glareCue.level))",
+					score: glareCue.level), confidence, true
+			)
 		}
 		return (rawDecision, confidence, true)
 	}

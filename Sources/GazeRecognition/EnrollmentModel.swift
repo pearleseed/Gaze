@@ -58,7 +58,8 @@ package final class EnrollmentModel {
 	package private(set) var captureStatus: CaptureStatus = .noFace
 
 	package enum CaptureStatus: Equatable, Sendable {
-		case noFace, tooSmall, lowQuality, invalidMeasurements, embeddingUnavailable, inconsistentFace, multipleFaces, steady, turning
+		case noFace, tooSmall, lowQuality, invalidMeasurements, embeddingUnavailable, inconsistentFace, multipleFaces,
+			steady, turning
 	}
 
 	/// The gap to aim at: the nearest uncovered segment to where the head is, held until
@@ -84,9 +85,8 @@ package final class EnrollmentModel {
 	private func nearestUncovered(to index: Int) -> Int? {
 		let count = Self.segmentCount
 		for distance in 0...(count / 2) {
-			for candidate in [(index + distance) % count, (index - distance + count) % count] where !covered[candidate] {
-				return candidate
-			}
+			let neighbours = [(index + distance) % count, (index - distance + count) % count]
+			if let candidate = neighbours.first(where: { !covered[$0] }) { return candidate }
 		}
 		return nil
 	}
@@ -133,7 +133,8 @@ package final class EnrollmentModel {
 			case .tooSmall: return "Move a little closer to the camera."
 			case .lowQuality: return "Face a light and hold still for a moment."
 			case .invalidMeasurements: return "Look straight ahead for a moment."
-			case .embeddingUnavailable: return "Gaze can see you but couldn’t save this angle. Hold still in even light."
+			case .embeddingUnavailable:
+				return "Gaze can see you but couldn’t save this angle. Hold still in even light."
 			case .inconsistentFace: return "Look straight at the camera, then turn slowly."
 			case .steady, .turning: break
 			}
@@ -176,7 +177,8 @@ package final class EnrollmentModel {
 	package func consume(_ sample: FaceSample?, multipleFaces: Bool = false) {
 		consume(sample, multipleFaces: multipleFaces) { sample, capture in
 			guard embeddingTask == nil else { return }
-			applyCapture(capture, yaw: sample.pose.yaw, full: embedder.embed(sample), upper: embedder.embedUpperFace(sample))
+			applyCapture(
+				capture, yaw: sample.pose.yaw, full: embedder.embed(sample), upper: embedder.embedUpperFace(sample))
 		}
 	}
 
@@ -198,7 +200,8 @@ package final class EnrollmentModel {
 		if case .capturing = phase,
 			now().timeIntervalSince(lastCoverageAdvance) >= Self.stallCompletionAfter,
 			pass == 2, progress >= Self.stallCompletionCoverage, hasAngleDiversity,
-			prints.count >= Self.minimumPrints {
+			prints.count >= Self.minimumPrints
+		{
 			cancelPendingEmbedding()
 			phase = .complete
 			// A finished scan reads as a full ring, even when the stall rule filled the last gap.
@@ -226,7 +229,8 @@ package final class EnrollmentModel {
 				sample.pose.yaw.isFinite, sample.pose.pitch.isFinite,
 				sample.pose.yawSource != .unavailable, sample.pose.pitchSource != .unavailable
 			else { return .invalidMeasurements }
-			if qualityRejection == .tooBlurred || (sample.hasQualityMeasurement && sample.quality < Self.minimumQuality) {
+			let belowMinimumQuality = sample.hasQualityMeasurement && sample.quality < Self.minimumQuality
+			if qualityRejection == .tooBlurred || belowMinimumQuality {
 				return .lowQuality
 			}
 			return nil
@@ -300,8 +304,10 @@ package final class EnrollmentModel {
 
 		// Widen slightly either side. Head movement is continuous but frames are not, so
 		// exact-segment filling leaves gaps the user cannot deliberately aim at.
-		let neighbours = [index, (index + 1) % Self.segmentCount,
-			(index + Self.segmentCount - 1) % Self.segmentCount]
+		let neighbours = [
+			index, (index + 1) % Self.segmentCount,
+			(index + Self.segmentCount - 1) % Self.segmentCount,
+		]
 
 		// One print per newly covered direction, rather than per frame, or the enrolment
 		// set fills with near-identical frontal prints and matching gets slower for
@@ -318,10 +324,12 @@ package final class EnrollmentModel {
 		let generation = embeddingGeneration
 		let expectedPhase = phase
 		embeddingTask = Task.detached(priority: .userInitiated) { [weak self, embedder] in
-			let result: (full: Faceprint?, upper: Faceprint?) = Task.isCancelled
+			let result: (full: Faceprint?, upper: Faceprint?) =
+				Task.isCancelled
 				? (nil, nil)
 				: embedder.embedBoth(sample)
-			await self?.finishEmbedding(result, capture: capture, pose: sample.pose, phase: expectedPhase, generation: generation)
+			await self?.finishEmbedding(
+				result, capture: capture, pose: sample.pose, phase: expectedPhase, generation: generation)
 		}
 	}
 
@@ -385,7 +393,8 @@ package final class EnrollmentModel {
 		// pitch angles users never present at the lock screen.
 		// Always two passes, like Face ID: the early finish only applies on the second.
 		if pass == 2, progress >= Self.earlyCompletionCoverage, hasAngleDiversity,
-			prints.count >= Self.minimumPrints {
+			prints.count >= Self.minimumPrints
+		{
 			phase = .complete
 			// A finished scan reads as a full ring, even when the stall rule filled the last gap.
 			covered = Array(repeating: true, count: Self.segmentCount)
@@ -400,7 +409,8 @@ package final class EnrollmentModel {
 		}
 		if ringFilledAt == nil { ringFilledAt = now() }
 		if let filled = ringFilledAt, now().timeIntervalSince(filled) >= Self.widerTurnGrace,
-			hasFrontalPrint, prints.count >= Self.minimumPrints {
+			hasFrontalPrint, prints.count >= Self.minimumPrints
+		{
 			phase = .complete
 		}
 	}
@@ -412,7 +422,8 @@ package final class EnrollmentModel {
 		guard let candidate, candidate.source == embedder.identifier,
 			(1...4096).contains(candidate.values.count),
 			prints.first.map({ $0.values.count == candidate.values.count }) ?? true,
-			Faceprint.normalized(candidate.values, source: candidate.source) != nil else {
+			Faceprint.normalized(candidate.values, source: candidate.source) != nil
+		else {
 			captureStatus = .embeddingUnavailable
 			return nil
 		}
@@ -453,7 +464,8 @@ package final class EnrollmentModel {
 			lastCoverageAdvance = now()
 			phase = .capturing(pass: 2)
 		} else {
-			phase = prints.count >= Self.minimumPrints
+			phase =
+				prints.count >= Self.minimumPrints
 				? .complete
 				: .failed("Not enough of your face was captured. Choose Try Again and use brighter, even light.")
 		}

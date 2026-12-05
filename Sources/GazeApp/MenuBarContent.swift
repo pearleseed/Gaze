@@ -1,5 +1,5 @@
-import AppKit
 import AVFoundation
+import AppKit
 import GazeCore
 import GazeRecognition
 import GazeSecurity
@@ -166,10 +166,11 @@ struct MenuBarContent: View {
 			passwordReplayEnabled: PasswordReplaySafety.isEnabled,
 			unlockBackend: preferences.unlockBackend,
 			readiness: {
-				let backend: UnlockBackend = switch preferences.unlockBackend {
-				case .none: NoUnlockBackend()
-				case .keystroke: KeystrokeUnlockBackend()
-				}
+				let backend: UnlockBackend =
+					switch preferences.unlockBackend {
+					case .none: NoUnlockBackend()
+					case .keystroke: KeystrokeUnlockBackend()
+					}
 				return backend.readiness()
 			}
 		)

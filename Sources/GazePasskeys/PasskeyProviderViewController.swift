@@ -17,7 +17,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 	private var configuring = false
 	private var finished = false
 
-	public override func loadView() {
+	override public func loadView() {
 		let view = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 220))
 		self.view = view
 		preferredContentSize = view.frame.size
@@ -51,7 +51,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		])
 	}
 
-	public override func prepareInterfaceForExtensionConfiguration() {
+	override public func prepareInterfaceForExtensionConfiguration() {
 		reset()
 		configuring = true
 		titleLabel.stringValue = "Set up Gaze AutoFill"
@@ -60,11 +60,11 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		actionButton.isEnabled = true
 	}
 
-	public override func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
+	override public func prepareInterface(forPasskeyRegistration registrationRequest: any ASCredentialRequest) {
 		prepare { try $0.registration(from: registrationRequest) }
 	}
 
-	public override func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
+	override public func prepareInterfaceToProvideCredential(for credentialRequest: any ASCredentialRequest) {
 		guard credentialRequest is ASPasskeyCredentialRequest else {
 			// A direct password request reports the selected identity, without the page URL.
 			fail(.credentialIdentityNotFound)
@@ -73,7 +73,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		prepare { try $0.assertion(from: credentialRequest) }
 	}
 
-	public override func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
+	override public func provideCredentialWithoutUserInteraction(for credentialRequest: any ASCredentialRequest) {
 		if credentialRequest is ASPasskeyCredentialRequest {
 			fail(.userInteractionRequired)
 		} else {
@@ -81,7 +81,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		}
 	}
 
-	public override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
+	override public func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier]) {
 		prepareChoices {
 			let passwords = try $0.matchingPasswords(for: serviceIdentifiers)
 			guard !passwords.isEmpty else { throw WebsitePasswordError.noAccounts }
@@ -89,8 +89,10 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		}
 	}
 
-	public override func prepareCredentialList(for serviceIdentifiers: [ASCredentialServiceIdentifier],
-		requestParameters: ASPasskeyCredentialRequestParameters) {
+	override public func prepareCredentialList(
+		for serviceIdentifiers: [ASCredentialServiceIdentifier],
+		requestParameters: ASPasskeyCredentialRequestParameters
+	) {
 		prepareChoices { service in
 			let passkeys = (try? service.matchingPasskeys(for: requestParameters)) ?? []
 			let passwords = (try? service.matchingPasswords(for: serviceIdentifiers)) ?? []
@@ -108,8 +110,8 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 			for (index, entry) in candidates.enumerated() {
 				let label: String
 				switch entry {
-				case let .assert(credential, _): label = "\(accountLabel(credential.username)) · Passkey"
-				case let .password(account, _): label = "\(accountLabel(account.username)) · Password"
+				case .assert(let credential, _): label = "\(accountLabel(credential.username)) · Passkey"
+				case .password(let account, _): label = "\(accountLabel(account.username)) · Password"
 				case .register: continue
 				}
 				let item = NSMenuItem(title: label, action: nil, keyEquivalent: "")
@@ -122,7 +124,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		} catch { show(error.localizedDescription) }
 	}
 
-	public override func viewWillDisappear() {
+	override public func viewWillDisappear() {
 		job?.cancel()
 		generation = UUID()
 		super.viewWillDisappear()
@@ -166,15 +168,15 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		let site: String
 		let username: String
 		switch operation {
-		case let .register(_, identity):
+		case .register(_, let identity):
 			titleLabel.stringValue = "Create a passkey"
 			site = identity.relyingPartyIdentifier
 			username = identity.user
-		case let .assert(credential, _):
+		case .assert(let credential, _):
 			titleLabel.stringValue = "Sign in with a passkey"
 			site = credential.relyingParty
 			username = credential.username
-		case let .password(credential, host):
+		case .password(let credential, let host):
 			titleLabel.stringValue = "Fill a website password"
 			site = host
 			username = credential.username
@@ -217,22 +219,25 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 				}
 			}
 			do {
-				let response = try await service.perform(operation, isCurrent: {
-					self.generation == requestID && !self.finished && self.view.window != nil
-				}, progress: { self.show($0) })
+				let response = try await service.perform(
+					operation,
+					isCurrent: {
+						self.generation == requestID && !self.finished && self.view.window != nil
+					}, progress: { self.show($0) })
 				guard self.generation == requestID, !Task.isCancelled, view.window != nil else {
-					if case let .registration(credential, _) = response { try? PasskeyStore().remove(credential) }
+					if case .registration(let credential, _) = response { try? PasskeyStore().remove(credential) }
 					return
 				}
 				finished = true
 				switch response {
-				case let .registration(credential, response):
-					ASCredentialIdentityStore.shared.saveCredentialIdentities([credential.identity()] as [any ASCredentialIdentity],
+				case .registration(let credential, let response):
+					ASCredentialIdentityStore.shared.saveCredentialIdentities(
+						[credential.identity()] as [any ASCredentialIdentity],
 						completion: nil)
 					extensionContext.completeRegistrationRequest(using: response, completionHandler: nil)
-				case let .assertion(response):
+				case .assertion(let response):
 					extensionContext.completeAssertionRequest(using: response, completionHandler: nil)
-				case let .password(response):
+				case .password(let response):
 					extensionContext.completeRequest(withSelectedCredential: response, completionHandler: nil)
 				}
 			} catch is CancellationError {

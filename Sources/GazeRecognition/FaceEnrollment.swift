@@ -307,7 +307,9 @@ package final class FaceEnrollmentStore {
 
 	/// Adds a newly captured face.
 	@discardableResult
-	package func add(prints: [Faceprint], upperPrints: [Faceprint] = [], cameraID: String, name: String? = nil) async throws -> FaceEnrollment {
+	package func add(prints: [Faceprint], upperPrints: [Faceprint] = [], cameraID: String, name: String? = nil)
+		async throws -> FaceEnrollment
+	{
 		try Task.checkCancellation()
 		guard !isAddingFace else { throw EnrollmentError.busy }
 		guard canAddFace else { throw EnrollmentError.full }
@@ -400,12 +402,17 @@ package final class FaceEnrollmentStore {
 		let learnedKey = "lastLearned.\(faceID.uuidString)"
 		let interval = learnIntervalOverride ?? Self.learnInterval
 		if let last = defaults.object(forKey: learnedKey) as? Date,
-			Date().timeIntervalSince(last) < interval { return }
+			Date().timeIntervalSince(last) < interval
+		{
+			return
+		}
 		// Anchored to the standard threshold, not the sensitivity-adjusted one, so a
 		// Relaxed setting can never teach Gaze a weaker print of the face.
 		let anchor = max(baseEmbedder.matchThreshold, embedder.matchThreshold) + 0.05
-		guard let original = try? FaceTemplateMatcher(templates: [faces[index].prints], embedder: baseEmbedder)
-			.bestMatch(to: print), original.score >= anchor else { return }
+		guard
+			let original = try? FaceTemplateMatcher(templates: [faces[index].prints], embedder: baseEmbedder)
+				.bestMatch(to: print), original.score >= anchor
+		else { return }
 		guard !faces[index].learnedPrints.contains(where: { embedder.similarity(print, $0) > 0.97 }) else { return }
 		var updated = faces[index]
 		updated.learnedPrints.append(print)
@@ -452,7 +459,9 @@ package final class FaceEnrollmentStore {
 	/// Only faces switched on are scored. When every face is off the result is a
 	/// miss carrying `allFacesOffMessage`, so a caller with somewhere to show it
 	/// (Settings, the recognition test) can say why instead of just failing.
-	package func matches(_ sample: FaceSample) -> (matched: Bool, score: Float, face: FaceEnrollment?, reason: String?) {
+	package func matches(
+		_ sample: FaceSample
+	) -> (matched: Bool, score: Float, face: FaceEnrollment?, reason: String?) {
 		let enabled = faces.filter(\.isEnabled)
 		guard !enabled.isEmpty else {
 			return (false, 0, nil, faces.isEmpty ? nil : Self.allFacesOffMessage)
@@ -466,7 +475,8 @@ package final class FaceEnrollmentStore {
 		// compared at match time below, so a sensitivity change applies to the next
 		// scan with no cache to clear.
 		if cachedMatcher == nil {
-			cachedMatcher = FaceTemplateMatcher(templates: enabled.map { $0.prints + $0.learnedPrints },
+			cachedMatcher = FaceTemplateMatcher(
+				templates: enabled.map { $0.prints + $0.learnedPrints },
 				originalCounts: enabled.map(\.prints.count), embedder: baseEmbedder)
 		}
 		guard let best = try? cachedMatcher?.bestMatch(to: candidate) else { return (false, 0, nil, nil) }

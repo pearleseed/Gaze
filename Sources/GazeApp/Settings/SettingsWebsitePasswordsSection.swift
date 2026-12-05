@@ -28,17 +28,25 @@ struct SettingsWebsitePasswordsSection: View {
 	}
 
 	var body: some View {
-		SettingsSection(title: "Website Passwords", footer: footer,
-			info: "Choose which enrolled face can fill each website account.") {
+		SettingsSection(
+			title: "Website Passwords", footer: footer,
+			info: "Choose which enrolled face can fill each website account."
+		) {
 			if let loadError {
-				SettingRow(title: "Couldn’t Load Passwords", detail: loadError,
-					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) {
+				SettingRow(
+					title: "Couldn’t Load Passwords", detail: loadError,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning
+				) {
 					Button("Try Again", action: reload).gazeButton()
 				}
 			} else if accounts.isEmpty {
-				SettingRow(title: "No Saved Accounts",
-					detail: activeFaces.isEmpty ? "Enroll a face to add a website password." : "Add a website account and choose a face to fill it.",
-					symbol: "key.horizontal") { addButton }
+				SettingRow(
+					title: "No Saved Accounts",
+					detail: activeFaces.isEmpty
+						? "Enroll a face to add a website password."
+						: "Add a website account and choose a face to fill it.",
+					symbol: "key.horizontal"
+				) { addButton }
 			} else {
 				controls
 				let results = filteredAccounts
@@ -56,36 +64,48 @@ struct SettingsWebsitePasswordsSection: View {
 				SettingRow(title: "macOS AutoFill", symbol: "key.horizontal") {
 					Button("Open Settings") {
 						Task {
-							do { try await ASSettingsHelper.openCredentialProviderAppSettings() }
-							catch { message = error.localizedDescription }
+							do { try await ASSettingsHelper.openCredentialProviderAppSettings() } catch {
+								message = error.localizedDescription
+							}
 						}
 					}.gazeButton()
 				}
 			}
 			if let message {
 				RowDivider()
-				SettingRow(title: "Couldn’t Complete the Action", detail: message,
-					symbol: "exclamationmark.triangle", symbolTint: Theme.warning) { EmptyView() }
+				SettingRow(
+					title: "Couldn’t Complete the Action", detail: message,
+					symbol: "exclamationmark.triangle", symbolTint: Theme.warning
+				) { EmptyView() }
 			}
 		}
 		.onAppear(perform: reload)
-		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload() }
+		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
+		}
 		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
 		.sheet(item: $editor) { draft in
 			WebsitePasswordEditor(draft: draft, faces: activeFaces) { website, username, password, totp, faceID in
 				guard await BiometricGate.require(.saveWebsitePassword) else { throw CancellationError() }
-				guard let face = activeFaces.first(where: { $0.id == faceID }) else { throw WebsitePasswordError.faceUnavailable }
-				try storage.save(website: website, username: username, password: password, totp: totp, face: face, replacing: draft.account)
+				guard let face = activeFaces.first(where: { $0.id == faceID }) else {
+					throw WebsitePasswordError.faceUnavailable
+				}
+				try storage.save(
+					website: website, username: username, password: password, totp: totp, face: face,
+					replacing: draft.account)
 				message = nil
 				reload()
 			}
 		}
-		.confirmationDialog("Delete this website password?", isPresented: Binding(get: { deletion != nil },
-			set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion) { account in
-				Button("Delete Password", role: .destructive) { remove(account) }
-			} message: { account in
-				Text("Gaze will stop offering \(account.username) for \(account.host).")
-			}
+		.confirmationDialog(
+			"Delete this website password?",
+			isPresented: Binding(
+				get: { deletion != nil },
+				set: { if !$0 { deletion = nil } }), titleVisibility: .visible, presenting: deletion
+		) { account in
+			Button("Delete Password", role: .destructive) { remove(account) }
+		} message: { account in
+			Text("Gaze will stop offering \(account.username) for \(account.host).")
+		}
 	}
 
 	private var footer: String? {
@@ -126,8 +146,11 @@ struct SettingsWebsitePasswordsSection: View {
 		let account = listing.account
 		let faceName = listing.canFill ? enrollment.faces.first { $0.id == account.faceID && $0.isEnabled }?.name : nil
 		let totpSuffix = account.hasTOTP ? " · 2FA" : ""
-		return SettingRow(title: account.host, detail: "\(account.username) · \(faceName ?? "Face needs reassignment")\(totpSuffix)",
-			symbol: faceName == nil ? "exclamationmark.triangle" : "globe", symbolTint: faceName == nil ? Theme.warning : nil) {
+		return SettingRow(
+			title: account.host, detail: "\(account.username) · \(faceName ?? "Face needs reassignment")\(totpSuffix)",
+			symbol: faceName == nil ? "exclamationmark.triangle" : "globe",
+			symbolTint: faceName == nil ? Theme.warning : nil
+		) {
 			Menu {
 				Button("Edit…", systemImage: "pencil") { editor = .init(account: account) }
 					.disabled(!enrollment.anyEnabled)
@@ -193,7 +216,10 @@ private struct WebsitePasswordEditor: View {
 	@State private var message: String?
 	@State private var saving = false
 
-	init(draft: Draft, faces: [FaceEnrollment], save: @escaping (String, String, String?, TOTPUpdate, UUID) async throws -> Void) {
+	init(
+		draft: Draft, faces: [FaceEnrollment],
+		save: @escaping (String, String, String?, TOTPUpdate, UUID) async throws -> Void
+	) {
 		self.draft = draft
 		self.faces = faces
 		self.save = save
@@ -254,8 +280,11 @@ private struct WebsitePasswordEditor: View {
 	}
 
 	private var accountFields: some View {
-		SettingsSection(title: "Account",
-			footer: host.map { "Gaze offers this account only on \($0)." } ?? "Enter the sign-in domain, such as login.example.com.") {
+		SettingsSection(
+			title: "Account",
+			footer: host.map { "Gaze offers this account only on \($0)." }
+				?? "Enter the sign-in domain, such as login.example.com."
+		) {
 			SettingRow(title: "Website", symbol: "globe") {
 				SettingsField(placeholder: "login.example.com", text: $website, isSecure: false)
 					.focused($focusedField, equals: .website)
@@ -307,8 +336,10 @@ private struct WebsitePasswordEditor: View {
 	private var faceField: some View {
 		SettingsSection(title: "Face Verification") {
 			SettingRow(title: "Assigned Face", symbol: "faceid") {
-				SettingsChoiceMenu(title: "Assigned Face",
-					valueLabel: faces.first { $0.id == faceID }?.name ?? "Choose a Face", selection: $faceID) {
+				SettingsChoiceMenu(
+					title: "Assigned Face",
+					valueLabel: faces.first { $0.id == faceID }?.name ?? "Choose a Face", selection: $faceID
+				) {
 					Text("Choose a Face").tag(nil as UUID?)
 					ForEach(faces) { face in Text(face.name).tag(Optional(face.id)) }
 				}

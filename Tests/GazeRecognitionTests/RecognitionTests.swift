@@ -94,10 +94,12 @@ struct RecognitionTests {
 		let supported = try #require(try index([[printAt(0.9), printAt(0.8), printAt(0.1)]]).bestMatch(to: candidate))
 		#expect(abs(supported.score - 0.8) < 0.00001)
 
-		let separate = try #require(try index([[candidate, printAt(0.1)], [candidate, printAt(0.2)]]).bestMatch(to: candidate))
+		let separate = try #require(
+			try index([[candidate, printAt(0.1)], [candidate, printAt(0.2)]]).bestMatch(to: candidate))
 		#expect(separate.score < embedder.matchThreshold)
 
-		let selected = try #require(try index([[candidate, printAt(0.1)], [printAt(0.8), printAt(0.7)]]).bestMatch(to: candidate))
+		let selected = try #require(
+			try index([[candidate, printAt(0.1)], [printAt(0.8), printAt(0.7)]]).bestMatch(to: candidate))
 		#expect(selected.index == 1)
 
 		#expect(rejects(index([[candidate]]), printAt(1, source: "wrong")))
@@ -142,9 +144,13 @@ struct RecognitionTests {
 		let baseSample = try makeSample(pixelBuffer: buffer)
 
 		#expect(FrameQuality.isUsable(baseSample))
-		#expect(FrameQuality.rejection(try makeSample(pixelBuffer: buffer, quality: 0, hasQualityMeasurement: true)) == .tooBlurred)
+		#expect(
+			FrameQuality.rejection(try makeSample(pixelBuffer: buffer, quality: 0, hasQualityMeasurement: true))
+				== .tooBlurred)
 		#expect(FrameQuality.isUsable(try makeSample(pixelBuffer: buffer, quality: 0, hasQualityMeasurement: false)))
-		#expect(FrameQuality.rejection(try makeSample(pixelBuffer: buffer, quality: .nan, hasQualityMeasurement: true)) == .invalidMeasurements)
+		#expect(
+			FrameQuality.rejection(try makeSample(pixelBuffer: buffer, quality: .nan, hasQualityMeasurement: true))
+				== .invalidMeasurements)
 
 		let face = FaceEnrollment(
 			name: "Owner",
@@ -222,7 +228,8 @@ struct RecognitionTests {
 			#expect(!result.permitsMatchHold(requiresAntiSpoof: true))
 			#expect(!result.permitsMatchHold(requiresAntiSpoof: false))
 			guard case .suspect = result.spoofDecision else {
-				Issue.record("Expected .suspect during exposure settle, got \(String(describing: result.spoofDecision))")
+				Issue.record(
+					"Expected .suspect during exposure settle, got \(String(describing: result.spoofDecision))")
 				return
 			}
 		}
@@ -233,12 +240,15 @@ struct RecognitionTests {
 			#expect(!result.permitsMatchHold(requiresAntiSpoof: true))
 			if index < UnlockFrameEvaluator.classifierFireFrames {
 				guard case .suspect = result.spoofDecision else {
-					Issue.record("Expected .suspect before classifierFireFrames, got \(String(describing: result.spoofDecision))")
+					Issue.record(
+						"Expected .suspect before classifierFireFrames, got \(String(describing: result.spoofDecision))"
+					)
 					return
 				}
 			} else {
 				guard case .spoof = result.spoofDecision else {
-					Issue.record("Expected .spoof at classifierFireFrames, got \(String(describing: result.spoofDecision))")
+					Issue.record(
+						"Expected .spoof at classifierFireFrames, got \(String(describing: result.spoofDecision))")
 					return
 				}
 			}

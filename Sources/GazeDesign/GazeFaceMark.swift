@@ -56,8 +56,10 @@ package struct GazeFacePose: Equatable, Sendable {
 	package var gaze = 0.0
 	package var expression = 0.0
 
-	package init(turn: Double = 0.0, nod: Double = 0.0, eyesOpen: Double = 1.0,
-		mouthOpen: Double = 0.0, breath: Double = 0.0, gaze: Double = 0.0, expression: Double = 0.0) {
+	package init(
+		turn: Double = 0.0, nod: Double = 0.0, eyesOpen: Double = 1.0,
+		mouthOpen: Double = 0.0, breath: Double = 0.0, gaze: Double = 0.0, expression: Double = 0.0
+	) {
 		self.turn = turn
 		self.nod = nod
 		self.eyesOpen = eyesOpen
@@ -69,9 +71,11 @@ package struct GazeFacePose: Equatable, Sendable {
 
 	package func blended(to target: Self, progress: Double) -> Self {
 		func blend(_ start: Double, _ end: Double) -> Double { start + (end - start) * progress }
-		return Self(turn: blend(turn, target.turn), nod: blend(nod, target.nod),
+		return Self(
+			turn: blend(turn, target.turn), nod: blend(nod, target.nod),
 			eyesOpen: blend(eyesOpen, target.eyesOpen), mouthOpen: blend(mouthOpen, target.mouthOpen),
-			breath: blend(breath, target.breath), gaze: blend(gaze, target.gaze), expression: blend(expression, target.expression))
+			breath: blend(breath, target.breath), gaze: blend(gaze, target.gaze),
+			expression: blend(expression, target.expression))
 	}
 }
 
@@ -105,8 +109,10 @@ package struct GazeFaceDrawing: View {
 	package var material: GazeCompanionMaterial
 	package var bodyOpacity: Double
 
-	package init(pose: GazeFacePose, motion: GazeFaceMotion,
-		material: GazeCompanionMaterial = .charcoal, bodyOpacity: Double = 1.0) {
+	package init(
+		pose: GazeFacePose, motion: GazeFaceMotion,
+		material: GazeCompanionMaterial = .charcoal, bodyOpacity: Double = 1.0
+	) {
 		self.pose = pose
 		self.motion = motion
 		self.material = material
@@ -125,9 +131,11 @@ package struct GazeFaceDrawing: View {
 			let shell = RoundedRectangle(cornerRadius: side * 0.36, style: .continuous)
 			ZStack {
 				shell
-					.fill(LinearGradient(colors:
-						[Color(white: 0.06), Color(white: 0.03), Color(white: 0.05)],
-						startPoint: .topLeading, endPoint: .bottomTrailing))
+					.fill(
+						LinearGradient(
+							colors: [Color(white: 0.06), Color(white: 0.03), Color(white: 0.05)],
+							startPoint: .topLeading, endPoint: .bottomTrailing)
+					)
 					.padding(side * 0.045)
 					.opacity(resolvedBodyOpacity)
 				shell
@@ -143,10 +151,16 @@ package struct GazeFaceDrawing: View {
 					eye(side: side, trailing: false)
 					eye(side: side, trailing: true)
 				}
-				.offset(x: side * 0.10 * (pose.turn + pose.gaze), y: side * (0.09 + pose.nod * 0.045 - pose.mouthOpen * 0.09))
+				.offset(
+					x: side * 0.10 * (pose.turn + pose.gaze),
+					y: side * (0.09 + pose.nod * 0.045 - pose.mouthOpen * 0.09)
+				)
 				.opacity(1 - successMarkOpacity * 0.6)
 				GazeExpressionCurve(curvature: pose.expression)
-					.stroke(featureColor, style: StrokeStyle(lineWidth: side * (pose.expression > 0 ? 0.044 : 0.032), lineCap: .round))
+					.stroke(
+						featureColor,
+						style: StrokeStyle(lineWidth: side * (pose.expression > 0 ? 0.044 : 0.032), lineCap: .round)
+					)
 					.frame(width: side * 0.23, height: side * 0.15)
 					.opacity(abs(pose.expression) * (1 - successMarkOpacity))
 					.offset(x: side * 0.10 * pose.turn, y: side * (0.27 + max(0, pose.expression) * 0.035))
@@ -161,7 +175,9 @@ package struct GazeFaceDrawing: View {
 					Circle()
 						.strokeBorder(featureColor, lineWidth: side * 0.045)
 					GazeCheckmark()
-						.stroke(featureColor, style: StrokeStyle(lineWidth: side * 0.05, lineCap: .round, lineJoin: .round))
+						.stroke(
+							featureColor, style: StrokeStyle(lineWidth: side * 0.05, lineCap: .round, lineJoin: .round)
+						)
 						.padding(side * 0.26)
 				}
 				.frame(width: side * 0.62, height: side * 0.62)
@@ -212,7 +228,8 @@ private struct GazeExpressionCurve: Shape {
 		var path = Path()
 		let edgeHeight = rect.midY - curvature * rect.height * 0.24
 		path.move(to: CGPoint(x: rect.minX, y: edgeHeight))
-		path.addQuadCurve(to: CGPoint(x: rect.maxX, y: edgeHeight),
+		path.addQuadCurve(
+			to: CGPoint(x: rect.maxX, y: edgeHeight),
 			control: CGPoint(x: rect.midX, y: rect.midY + curvature * rect.height * 0.72))
 		return path
 	}

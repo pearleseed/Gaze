@@ -28,22 +28,31 @@ final class VaultPasswordFill {
 		}
 		if hotKey != nil { return true }
 		var event = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-		let status = InstallEventHandler(GetApplicationEventTarget(), { _, event, context in
-			guard let event, let context else { return OSStatus(eventNotHandledErr) }
-			var keyID = EventHotKeyID()
-			guard GetEventParameter(event, OSType(kEventParamDirectObject), OSType(typeEventHotKeyID),
-				nil, MemoryLayout<EventHotKeyID>.size, nil, &keyID) == noErr,
-				keyID.signature == 0x47617a65, keyID.id == 1 else { return OSStatus(eventNotHandledErr) }
-			MainActor.assumeIsolated {
-				let service = Unmanaged<VaultPasswordFill>.fromOpaque(context).takeUnretainedValue()
-				Task { await service.fillFocusedVault() }
-			}
-			return noErr
-		}, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
+		let status = InstallEventHandler(
+			GetApplicationEventTarget(),
+			{ _, event, context in
+				guard let event, let context else { return OSStatus(eventNotHandledErr) }
+				var keyID = EventHotKeyID()
+				guard
+					GetEventParameter(
+						event, OSType(kEventParamDirectObject), OSType(typeEventHotKeyID),
+						nil, MemoryLayout<EventHotKeyID>.size, nil, &keyID) == noErr,
+					keyID.signature == 0x4761_7a65, keyID.id == 1
+				else { return OSStatus(eventNotHandledErr) }
+				MainActor.assumeIsolated {
+					let service = Unmanaged<VaultPasswordFill>.fromOpaque(context).takeUnretainedValue()
+					Task { await service.fillFocusedVault() }
+				}
+				return noErr
+			}, 1, &event, Unmanaged.passUnretained(self).toOpaque(), &handler)
 		guard status == noErr else { return false }
-		let id = EventHotKeyID(signature: 0x47617a65, id: 1)
-		if RegisterEventHotKey(UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey | cmdKey), id,
-			GetApplicationEventTarget(), 0, &hotKey) == noErr { return true }
+		let id = EventHotKeyID(signature: 0x4761_7a65, id: 1)
+		if RegisterEventHotKey(
+			UInt32(kVK_ANSI_P), UInt32(controlKey | optionKey | cmdKey), id,
+			GetApplicationEventTarget(), 0, &hotKey) == noErr
+		{
+			return true
+		}
 		_ = synchronize(enabled: false)
 		return false
 	}
@@ -57,32 +66,46 @@ final class VaultPasswordFill {
 			return
 		}
 		guard let identifier = app.bundleIdentifier, let target = AppFillTargets.Vault(rawValue: identifier),
-			AppFillTargets.isSigned(pid: app.processIdentifier, identifiers: [identifier], team: target.team) else { return }
-		guard AXIsProcessTrusted() else { show("Allow Gaze in System Settings → Privacy & Security → Accessibility."); return }
+			AppFillTargets.isSigned(pid: app.processIdentifier, identifiers: [identifier], team: target.team)
+		else { return }
+		guard AXIsProcessTrusted() else {
+			show("Allow Gaze in System Settings → Privacy & Security → Accessibility.")
+			return
+		}
 		guard let field = VaultField.capture(in: app) else {
-			show("Select an empty password field in \(target.title). Its current window must allow Accessibility to fill it.")
+			show(
+				"Select an empty password field in \(target.title). Its current window must allow Accessibility to fill it."
+			)
 			return
 		}
 		let item: WebsitePasswordAccount
 		let profile: PasskeyProfile
 		do {
 			guard let account = try vault.candidates(host: identifier).first else {
-				show("Add a password and choose a face for \(target.title) in Gaze Settings → Security."); return
+				show("Add a password and choose a face for \(target.title) in Gaze Settings → Security.")
+				return
 			}
 			item = account
 			profile = try vault.profile(for: account, target: identifier)
-		} catch { show("Gaze could not read the saved vault password."); return }
+		} catch {
+			show("Gaze could not read the saved vault password.")
+			return
+		}
 		running = true
 		defer { running = false }
-		let details = FaceApprovalCheck.Details(name: target.title, action: "Fill the selected vault password field", rows: [])
-		let outcome = await check.run(subject: target.title, details: details, verificationFace: profile.face,
-			isStillWanted: { self.hotKey != nil && field.hasFocus(in: app) }) {
-			guard hotKey != nil, field.hasFocus(in: app),
-				AppFillTargets.isSigned(pid: app.processIdentifier, identifiers: [identifier], team: target.team),
-				let password = try? vault.password(afterVerifying: item, target: identifier),
-				field.isCurrent(in: app) else { return false }
-			return field.write(password)
-		}
+		let details = FaceApprovalCheck.Details(
+			name: target.title, action: "Fill the selected vault password field", rows: [])
+		let outcome = await check.run(
+			subject: target.title, details: details, verificationFace: profile.face,
+			isStillWanted: { self.hotKey != nil && field.hasFocus(in: app) },
+			onApproved: {
+				guard hotKey != nil, field.hasFocus(in: app),
+					AppFillTargets.isSigned(pid: app.processIdentifier, identifiers: [identifier], team: target.team),
+					let password = try? vault.password(afterVerifying: item, target: identifier),
+					field.isCurrent(in: app)
+				else { return false }
+				return field.write(password)
+			})
 		if outcome == .unavailable { show("Gaze could not start face verification for \(target.title).") }
 	}
 
@@ -104,13 +127,17 @@ private struct VaultField {
 	@MainActor
 	private static func focused(in running: NSRunningApplication) -> Self? {
 		let pid = running.processIdentifier
-		guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !running.isTerminated else { return nil }
+		guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid, !running.isTerminated else {
+			return nil
+		}
 		let app = AXUIElementCreateApplication(pid)
 		AXUIElementSetMessagingTimeout(app, 0.25)
 		let system = AXUIElementCreateSystemWide()
 		var fieldPID: pid_t = 0
-		guard let field = element(system, kAXFocusedUIElementAttribute), AXUIElementGetPid(field, &fieldPID) == .success,
-			fieldPID == pid, let window = element(app, kAXFocusedWindowAttribute) else { return nil }
+		guard let field = element(system, kAXFocusedUIElementAttribute),
+			AXUIElementGetPid(field, &fieldPID) == .success,
+			fieldPID == pid, let window = element(app, kAXFocusedWindowAttribute)
+		else { return nil }
 		return Self(field: field, window: window)
 	}
 
@@ -121,10 +148,12 @@ private struct VaultField {
 		guard let fieldWindow = element(field, kAXWindowAttribute), CFEqual(fieldWindow, window),
 			value(field, kAXRoleAttribute) as? String == kAXTextFieldRole,
 			value(field, kAXSubroleAttribute) as? String == kAXSecureTextFieldSubrole,
-			isLocalField(field, in: window, appBundle: running.bundleURL) else { return nil }
+			isLocalField(field, in: window, appBundle: running.bundleURL)
+		else { return nil }
 		var settable = DarwinBoolean(false)
 		guard AXUIElementIsAttributeSettable(field, kAXValueAttribute as CFString, &settable) == .success,
-			settable.boolValue, isEmpty(field) else { return nil }
+			settable.boolValue, isEmpty(field)
+		else { return nil }
 		return .init(field: field, window: window)
 	}
 
@@ -162,7 +191,8 @@ private struct VaultField {
 				// bundled files. Reject remote, unknown and nested web content.
 				guard !insideWebArea, let address, address.isFileURL, address.host?.isEmpty != false, let appBundle,
 					address.standardizedFileURL.resolvingSymlinksInPath().path.hasPrefix(
-						appBundle.standardizedFileURL.resolvingSymlinksInPath().path + "/Contents/Resources/") else { return false }
+						appBundle.standardizedFileURL.resolvingSymlinksInPath().path + "/Contents/Resources/")
+				else { return false }
 				insideWebArea = true
 			}
 			guard let parent = element(cursor, kAXParentAttribute) else { return false }
@@ -173,7 +203,7 @@ private struct VaultField {
 
 	private static func element(_ object: AXUIElement, _ attribute: String) -> AXUIElement? {
 		guard let item = value(object, attribute), CFGetTypeID(item) == AXUIElementGetTypeID() else { return nil }
-		let result = item as! AXUIElement
+		let result = unsafeDowncast(item, to: AXUIElement.self)
 		AXUIElementSetMessagingTimeout(result, 0.25)
 		return result
 	}

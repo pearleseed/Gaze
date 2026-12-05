@@ -1,17 +1,22 @@
 import Foundation
 import Testing
+
 @testable import GazePasskeys
 
 struct TOTPGeneratorTests {
 	private static let rfcSha1Base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 	private static let rfcSha256Base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZA===="
-	private static let rfcSha512Base32 = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA="
+	private static let rfcSha512Base32 =
+		"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQGEZDGNA="
 
 	@Test func rfc6238AppendixBVectors() throws {
-		let sha1 = try TOTPConfiguration.parse("otpauth://totp/RFC6238:sha1?secret=\(Self.rfcSha1Base32)&algorithm=SHA1&digits=8&period=30")
+		let sha1 = try TOTPConfiguration.parse(
+			"otpauth://totp/RFC6238:sha1?secret=\(Self.rfcSha1Base32)&algorithm=SHA1&digits=8&period=30")
 		let sha1Six = try TOTPConfiguration.parse(Self.rfcSha1Base32)
-		let sha256 = try TOTPConfiguration.parse("otpauth://totp/RFC6238:sha256?secret=\(Self.rfcSha256Base32)&algorithm=SHA256&digits=8&period=30")
-		let sha512 = try TOTPConfiguration.parse("otpauth://totp/RFC6238:sha512?secret=\(Self.rfcSha512Base32)&algorithm=SHA512&digits=8&period=30")
+		let sha256 = try TOTPConfiguration.parse(
+			"otpauth://totp/RFC6238:sha256?secret=\(Self.rfcSha256Base32)&algorithm=SHA256&digits=8&period=30")
+		let sha512 = try TOTPConfiguration.parse(
+			"otpauth://totp/RFC6238:sha512?secret=\(Self.rfcSha512Base32)&algorithm=SHA512&digits=8&period=30")
 
 		#expect(sha1Six.code(at: Date(timeIntervalSince1970: 59)).code == "287082")
 
@@ -71,10 +76,10 @@ struct TOTPGeneratorTests {
 		for badSecret in [
 			"",
 			"   ",
-			"MZXW6YTBOI======", // 6 bytes (< 10 byte minimum)
-			"JBSWY3DPEHPK3PX", // invalid Base32 length (15 chars -> mod 8 == 7? Wait: 7 is valid mod 8, 9 bytes < 10!)
-			"JBSWY3DPEHPK3PX1", // '1' is not in Base32 alphabet
-			"JBSWY3DP=EHPK3PX", // '=' in middle
+			"MZXW6YTBOI======",  // 6 bytes (< 10 byte minimum)
+			"JBSWY3DPEHPK3PX",  // invalid Base32 length (15 chars -> mod 8 == 7? Wait: 7 is valid mod 8, 9 bytes < 10!)
+			"JBSWY3DPEHPK3PX1",  // '1' is not in Base32 alphabet
+			"JBSWY3DP=EHPK3PX",  // '=' in middle
 			"otpauth://hotp/Example?secret=JBSWY3DPEHPK3PXP",
 			"otpauth://totp/Example?digits=6",
 		] {
@@ -104,11 +109,14 @@ struct TOTPGeneratorTests {
 	}
 
 	@Test func codableRoundTripPreservesConfiguration() throws {
-		let original = try TOTPConfiguration.parse("otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=8&period=45")
+		let original = try TOTPConfiguration.parse(
+			"otpauth://totp/Example:alice@example.com?secret=JBSWY3DPEHPK3PXP&algorithm=SHA512&digits=8&period=45")
 		let data = try JSONEncoder().encode(original)
 		let decoded = try JSONDecoder().decode(TOTPConfiguration.self, from: data)
 		#expect(decoded == original)
-		#expect(decoded.code(at: Date(timeIntervalSince1970: 1_234_567_890)) == original.code(at: Date(timeIntervalSince1970: 1_234_567_890)))
+		#expect(
+			decoded.code(at: Date(timeIntervalSince1970: 1_234_567_890))
+				== original.code(at: Date(timeIntervalSince1970: 1_234_567_890)))
 	}
 
 	@Test func decodableRejectsCorruptedPeriodDigitsAndShortSecret() {
@@ -120,17 +128,20 @@ struct TOTPGeneratorTests {
 			try JSONDecoder().decode(TOTPConfiguration.self, from: zeroPeriodJSON)
 		}
 
-		let oversizedPeriodJSON = Data(#"{"algorithm":"sha1","digits":6,"period":121,"secret":"\#(validSecretBase64)"}"#.utf8)
+		let oversizedPeriodJSON = Data(
+			#"{"algorithm":"sha1","digits":6,"period":121,"secret":"\#(validSecretBase64)"}"#.utf8)
 		#expect(throws: TOTPError.invalidPeriod) {
 			try JSONDecoder().decode(TOTPConfiguration.self, from: oversizedPeriodJSON)
 		}
 
-		let invalidDigitsJSON = Data(#"{"algorithm":"sha1","digits":7,"period":30,"secret":"\#(validSecretBase64)"}"#.utf8)
+		let invalidDigitsJSON = Data(
+			#"{"algorithm":"sha1","digits":7,"period":30,"secret":"\#(validSecretBase64)"}"#.utf8)
 		#expect(throws: TOTPError.invalidDigits) {
 			try JSONDecoder().decode(TOTPConfiguration.self, from: invalidDigitsJSON)
 		}
 
-		let shortSecretJSON = Data(#"{"algorithm":"sha1","digits":6,"period":30,"secret":"\#(shortSecretBase64)"}"#.utf8)
+		let shortSecretJSON = Data(
+			#"{"algorithm":"sha1","digits":6,"period":30,"secret":"\#(shortSecretBase64)"}"#.utf8)
 		#expect(throws: TOTPError.invalidSecret) {
 			try JSONDecoder().decode(TOTPConfiguration.self, from: shortSecretJSON)
 		}

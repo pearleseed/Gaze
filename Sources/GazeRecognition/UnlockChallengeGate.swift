@@ -70,19 +70,24 @@ package struct UnlockChallengeGate: Sendable {
 	}
 
 	/// Check whether a frame is worth measuring without spending its admission.
-	package func canAdmit(frameID: UInt64, capturedAt: ContinuousClock.Instant,
-		now: ContinuousClock.Instant) -> Bool {
+	package func canAdmit(
+		frameID: UInt64, capturedAt: ContinuousClock.Instant,
+		now: ContinuousClock.Instant
+	) -> Bool {
 		guard !isVerified, let presentedAt, !expired(at: now),
 			capturedAt <= now,
 			capturedAt.duration(to: now) <= CameraFrameLease.maximumAge,
 			presentedAt.duration(to: capturedAt) >= Self.presentationDelay,
 			frameID != presentationFrame, frameID != lastFrame,
-			lastCapture.map({ capturedAt > $0 }) ?? true else { return false }
+			lastCapture.map({ capturedAt > $0 }) ?? true
+		else { return false }
 		return true
 	}
 
-	package mutating func admits(frameID: UInt64, capturedAt: ContinuousClock.Instant,
-		now: ContinuousClock.Instant) -> Bool {
+	package mutating func admits(
+		frameID: UInt64, capturedAt: ContinuousClock.Instant,
+		now: ContinuousClock.Instant
+	) -> Bool {
 		guard canAdmit(frameID: frameID, capturedAt: capturedAt, now: now) else { return false }
 		lastFrame = frameID
 		lastCapture = capturedAt

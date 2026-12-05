@@ -48,7 +48,8 @@ package enum AdminPromptRules {
 			rawName = String(body[..<range.lowerBound])
 			let clause = String(body[range.upperBound...])
 			guard !clause.isEmpty, !clause.contains(where: { quoteCharacters.contains($0) }),
-				!clause.contains(" is trying to ") else { return nil }
+				!clause.contains(" is trying to ")
+			else { return nil }
 			action = "is trying to " + clause
 		} else {
 			return nil
@@ -66,7 +67,8 @@ package enum AdminPromptRules {
 			break
 		}
 		guard !name.isEmpty, name == name.trimmingCharacters(in: .whitespacesAndNewlines),
-			!name.contains(where: { quoteCharacters.contains($0) || $0.isNewline }) else { return nil }
+			!name.contains(where: { quoteCharacters.contains($0) || $0.isNewline })
+		else { return nil }
 		return name
 	}
 
@@ -98,7 +100,8 @@ package enum AdminPromptRules {
 		guard let first = texts.first else { return .refused("the prompt has no title") }
 		guard let title = parseTitle(first) else { return .refused("the title is not in Apple's wording") }
 		if title.name.range(of: "script", options: .caseInsensitive) != nil
-			|| title.action.range(of: "script", options: .caseInsensitive) != nil {
+			|| title.action.range(of: "script", options: .caseInsensitive) != nil
+		{
 			return .refused("scripts are never approved")
 		}
 		for text in texts.dropFirst() where !knownFixedTexts.contains(text) {
@@ -125,8 +128,11 @@ package enum AdminPromptRules {
 			return "the requesting app is not in an Applications folder"
 		}
 		let lower = path.lowercased()
-		for marker in ["/apptranslocation/", "/volumes/", "/private/", "/tmp/", "/downloads/", ".dmg/", ".sparsebundle/", ".sparseimage/"]
-			where lower.contains(marker) {
+		for marker in [
+			"/apptranslocation/", "/volumes/", "/private/", "/tmp/", "/downloads/", ".dmg/", ".sparsebundle/",
+			".sparseimage/",
+		]
+		where lower.contains(marker) {
 			return "the requesting app runs from a temporary, mounted or downloaded copy"
 		}
 		return nil

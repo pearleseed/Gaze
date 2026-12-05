@@ -5,7 +5,8 @@ import GazeCore
 package enum PasswordReplaySafety {
 	private static let consentKey = "passwordReplayOptInV1"
 	package static var isEnabled: Bool { isEnabled(in: .standard) }
-	package static let explanation = "Automatic Mac unlocking is off. Enable Unlock my Mac in Gaze Settings to use face verification. Your Mac password and Touch ID remain available."
+	package static let explanation =
+		"Automatic Mac unlocking is off. Enable Unlock my Mac in Gaze Settings to use face verification. Your Mac password and Touch ID remain available."
 
 	package static func isEnabled(in defaults: UserDefaults) -> Bool {
 		defaults.object(forKey: consentKey) as? Bool == true
@@ -83,7 +84,8 @@ package enum LockScreenPasswordSubmission {
 			case .disabled: "Gaze is paused or password unlocking is disabled."
 			case .permissionDenied: "Keyboard posting is not authorized. Check Gaze's Accessibility permission."
 			case .noPassword: "No account password is stored. Save it in Settings or use macOS authentication."
-			case .verificationExpired: "The face verification expired before password submission finished. Use macOS authentication."
+			case .verificationExpired:
+				"The face verification expired before password submission finished. Use macOS authentication."
 			}
 		}
 	}

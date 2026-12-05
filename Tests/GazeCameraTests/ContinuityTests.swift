@@ -43,13 +43,19 @@ struct ContinuityTests {
 		let token = evidence.revision
 		#expect(evidence.permits(token, at: now), "Fresh usable sample is current")
 		evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(100)))
-		#expect(evidence.permits(token, at: now.advanced(by: .milliseconds(110))), "Continuous camera preserves in-flight proof")
+		#expect(
+			evidence.permits(token, at: now.advanced(by: .milliseconds(110))),
+			"Continuous camera preserves in-flight proof")
 		evidence.record(usable: false, capturedAt: now.advanced(by: .milliseconds(150)))
 		#expect(!evidence.permits(token, at: now.advanced(by: .milliseconds(150))), "Bad frame invalidates inference")
 		evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(200)))
-		#expect(!evidence.permits(token, at: now.advanced(by: .milliseconds(200))), "Recovery never restores previous proof")
+		#expect(
+			!evidence.permits(token, at: now.advanced(by: .milliseconds(200))), "Recovery never restores previous proof"
+		)
 		let recovered = evidence.revision
-		#expect(evidence.permits(recovered, at: now.advanced(by: .milliseconds(200))), "Recovered stream can start fresh verification")
+		#expect(
+			evidence.permits(recovered, at: now.advanced(by: .milliseconds(200))),
+			"Recovered stream can start fresh verification")
 		evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(441)))
 		#expect(!evidence.permits(recovered, at: now.advanced(by: .milliseconds(441))), "Camera gap breaks continuity")
 		let afterGap = evidence.revision
@@ -57,27 +63,41 @@ struct ContinuityTests {
 		#expect(!evidence.permits(afterGap, at: now.advanced(by: .milliseconds(942))), "Old capture is denied")
 		let outOfOrder = evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(440)))
 		#expect(!outOfOrder, "Out-of-order callback rejected")
-		#expect(!evidence.permits(evidence.revision, at: now.advanced(by: .milliseconds(450))), "Rejected callback cannot leave usable evidence")
+		#expect(
+			!evidence.permits(evidence.revision, at: now.advanced(by: .milliseconds(450))),
+			"Rejected callback cannot leave usable evidence")
 		evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(500)))
 		let beforeStop = evidence.revision
 		evidence.invalidate()
 		evidence.record(usable: true, capturedAt: now.advanced(by: .milliseconds(550)))
-		#expect(!evidence.permits(beforeStop, at: now.advanced(by: .milliseconds(550))), "Stop/restart invalidates old results")
+		#expect(
+			!evidence.permits(beforeStop, at: now.advanced(by: .milliseconds(550))),
+			"Stop/restart invalidates old results")
 
 		var boundary = CameraEvidenceContinuity()
 		boundary.record(usable: true, capturedAt: now)
 		let boundaryToken = boundary.revision
-		#expect(boundary.permits(boundaryToken, at: now.advanced(by: .milliseconds(500))), "Evidence remains usable at the exact lease boundary")
-		#expect(!boundary.permits(boundaryToken, at: now.advanced(by: .nanoseconds(500_000_001))), "One nanosecond beyond the lease expires evidence")
-		#expect(!boundary.permits(boundaryToken, at: now.advanced(by: .nanoseconds(-1))), "Evidence cannot be used before its capture time")
+		#expect(
+			boundary.permits(boundaryToken, at: now.advanced(by: .milliseconds(500))),
+			"Evidence remains usable at the exact lease boundary")
+		#expect(
+			!boundary.permits(boundaryToken, at: now.advanced(by: .nanoseconds(500_000_001))),
+			"One nanosecond beyond the lease expires evidence")
+		#expect(
+			!boundary.permits(boundaryToken, at: now.advanced(by: .nanoseconds(-1))),
+			"Evidence cannot be used before its capture time")
 		let gapBoundary = now.advanced(by: .milliseconds(240))
 		let atGapAccepted = boundary.record(usable: true, capturedAt: gapBoundary)
 		#expect(atGapAccepted, "Ordered delivery at the maximum gap is accepted")
 		#expect(boundary.revision == boundaryToken, "Exact maximum gap preserves continuity")
-		#expect(boundary.permits(boundaryToken, at: gapBoundary), "Original revision remains valid across an exact maximum gap")
+		#expect(
+			boundary.permits(boundaryToken, at: gapBoundary),
+			"Original revision remains valid across an exact maximum gap")
 		let duplicateAccepted = boundary.record(usable: true, capturedAt: gapBoundary)
 		#expect(!duplicateAccepted, "Duplicate delivery timestamps are rejected")
-		#expect(!boundary.permits(boundary.revision, at: gapBoundary), "Duplicate delivery clears usable evidence even for the new revision")
+		#expect(
+			!boundary.permits(boundary.revision, at: gapBoundary),
+			"Duplicate delivery clears usable evidence even for the new revision")
 		let recoveryTime = now.advanced(by: .milliseconds(241))
 		boundary.record(usable: true, capturedAt: recoveryTime)
 		let recoveryToken = boundary.revision
@@ -87,7 +107,9 @@ struct ContinuityTests {
 		#expect(boundary.revision == recoveryToken, "Recovered stream retains the exact gap boundary")
 		let excessiveGap = now.advanced(by: .nanoseconds(721_000_001))
 		boundary.record(usable: true, capturedAt: excessiveGap)
-		#expect(!boundary.permits(recoveryToken, at: excessiveGap), "One nanosecond over the gap invalidates an in-flight proof")
+		#expect(
+			!boundary.permits(recoveryToken, at: excessiveGap),
+			"One nanosecond over the gap invalidates an in-flight proof")
 		#expect(boundary.permits(boundary.revision, at: excessiveGap), "Post-gap evidence can start only a new proof")
 	}
 
@@ -95,7 +117,9 @@ struct ContinuityTests {
 		#expect(FrameQuality.rejection(try makeSample()) == nil, "Normal fixture accepted")
 
 		for quality: Float in [.nan, .infinity, -.infinity, -0.1, 1.1] {
-			#expect(FrameQuality.rejection(try makeSample(quality: quality)) == .invalidMeasurements, "Malformed quality denied")
+			#expect(
+				FrameQuality.rejection(try makeSample(quality: quality)) == .invalidMeasurements,
+				"Malformed quality denied")
 		}
 
 		for value: Double in [.nan, .infinity, -.infinity] {
@@ -113,7 +137,9 @@ struct ContinuityTests {
 			CGRect(x: 0.2, y: 0.2, width: 0.3, height: 2),
 			CGRect(x: CGFloat.nan, y: 0.2, width: 0.3, height: 0.3),
 		] {
-			#expect(FrameQuality.rejection(try makeSample(boundingBox: bounds)) == .invalidMeasurements, "Invalid geometry denied")
+			#expect(
+				FrameQuality.rejection(try makeSample(boundingBox: bounds)) == .invalidMeasurements,
+				"Invalid geometry denied")
 		}
 
 		#expect(FrameQuality.rejection(try makeSample(quality: 0, hasQualityMeasurement: true)) == .tooBlurred)
@@ -121,10 +147,13 @@ struct ContinuityTests {
 		#expect(FrameQuality.rejection(try makeSample(quality: 0.09, hasQualityMeasurement: true)) == .tooBlurred)
 
 		#expect(
-			FrameQuality.rejection(try makeSample(boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.13), quality: 0.7)) == .tooSmall
+			FrameQuality.rejection(
+				try makeSample(boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.13), quality: 0.7))
+				== .tooSmall
 		)
 		#expect(
-			FrameQuality.rejection(try makeSample(boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.15), quality: 0.7)) == nil
+			FrameQuality.rejection(
+				try makeSample(boundingBox: CGRect(x: 0.2, y: 0.2, width: 0.3, height: 0.15), quality: 0.7)) == nil
 		)
 	}
 }

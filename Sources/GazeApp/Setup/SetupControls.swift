@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 struct SetupButton: View {
 	var title: String = "Continue"

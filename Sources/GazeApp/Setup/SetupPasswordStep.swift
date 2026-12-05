@@ -1,8 +1,8 @@
 import AppKit
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeTourKit
+import SwiftUI
 
 /// Takes the account password, which is what makes the unlock an unlock.
 ///
@@ -22,7 +22,7 @@ struct SetupPasswordStep: View {
 	var onSaved: () -> Void
 	var onSkip: () -> Void
 	var onBack: (() -> Void)?
-	var onClose: (() -> Void)? = nil
+	var onClose: (() -> Void)?
 
 	@State private var password = ""
 	@State private var isChecking = false
@@ -51,20 +51,20 @@ struct SetupPasswordStep: View {
 				isEnabled: !isChecking,
 				onSubmit: { if canSubmit { submit() } }
 			)
-				// The one place in setup where something is *wrong* rather than
-				// merely unfinished, and the only place a nudge is warranted.
-				.modifier(ShakeEffect(travel: shake, isEnabled: !reduceMotion))
+			// The one place in setup where something is *wrong* rather than
+			// merely unfinished, and the only place a nudge is warranted.
+			.modifier(ShakeEffect(travel: shake, isEnabled: !reduceMotion))
 
-		// Reserved whether or not it is filled, so the buttons below do not jump
-		// up the screen the first time a password is wrong.
-		Text(error ?? " ")
-			.font(.caption)
-			.foregroundStyle(error == nil ? .clear : Theme.danger)
-			.multilineTextAlignment(.center)
-			.fixedSize(horizontal: false, vertical: true)
-			.frame(height: 18, alignment: .top)
-			.padding(.horizontal, 30)
-			.padding(.top, 9)
+			// Reserved whether or not it is filled, so the buttons below do not jump
+			// up the screen the first time a password is wrong.
+			Text(error ?? " ")
+				.font(.caption)
+				.foregroundStyle(error == nil ? .clear : Theme.danger)
+				.multilineTextAlignment(.center)
+				.fixedSize(horizontal: false, vertical: true)
+				.frame(height: 18, alignment: .top)
+				.padding(.horizontal, 30)
+				.padding(.top, 9)
 		}
 	}
 
@@ -76,8 +76,9 @@ struct SetupPasswordStep: View {
 			finishButtonTitle: "\(buttonTitle)",
 			onFinish: submit,
 			onClose: onClose ?? onSkip,
-		pageMedia: { _ in AnyView(SetupShot(name: "setup-password", aspectRatio: 953.0 / 189.0, cornerRadius: 12)) },
-		mediaHeight: 330,
+			pageMedia: { _ in AnyView(SetupShot(name: "setup-password", aspectRatio: 953.0 / 189.0, cornerRadius: 12))
+			},
+			mediaHeight: 330,
 			pageAccessory: { _ in AnyView(fieldBlock) },
 			primaryEnabled: canSubmit,
 			secondaryButtonTitle: "Set Up Later",

@@ -1,9 +1,10 @@
-import AppKit
 import AVFoundation
+import AppKit
 import GazeDesign
-@testable import GazeLockScreen
 import SwiftUI
 import Testing
+
+@testable import GazeLockScreen
 
 @Suite("Notch Panel Alignment, Companion Motion & Seam Geometry")
 @MainActor
@@ -111,9 +112,20 @@ struct NotchLogicTests {
 
 	@Test func companionMotionMappingsContinuityAndPlaybackRetargeting() {
 		let actions: [(NotchCapsuleModel.Phase, GazeFaceMotion)] = [
-			(.challenge(prompt: "Turn your head left", symbol: "arrowshape.left.fill", hintX: -1, hintY: 0, pulses: false), .turnLeft),
-			(.challenge(prompt: "Turn your head right", symbol: "arrowshape.right.fill", hintX: 1, hintY: 0, pulses: false), .turnRight),
-			(.challenge(prompt: "Nod your head", symbol: "arrowshape.down.fill", hintX: 0, hintY: 1, pulses: false), .nod),
+			(
+				.challenge(
+					prompt: "Turn your head left", symbol: "arrowshape.left.fill", hintX: -1, hintY: 0, pulses: false),
+				.turnLeft
+			),
+			(
+				.challenge(
+					prompt: "Turn your head right", symbol: "arrowshape.right.fill", hintX: 1, hintY: 0, pulses: false),
+				.turnRight
+			),
+			(
+				.challenge(prompt: "Nod your head", symbol: "arrowshape.down.fill", hintX: 0, hintY: 1, pulses: false),
+				.nod
+			),
 			(.challenge(prompt: "Blink", symbol: "eye.fill", hintX: 0, hintY: 0, pulses: true), .blink),
 			(.challenge(prompt: "Open your mouth", symbol: "mouth.fill", hintX: 0, hintY: 0, pulses: true), .openMouth),
 		]
@@ -123,7 +135,8 @@ struct NotchLogicTests {
 		}
 		#expect(
 			GazeFaceMotion(
-				phase: .challenge(prompt: "Look at the camera", symbol: "camera.fill", hintX: 0, hintY: 0, pulses: false)
+				phase: .challenge(
+					prompt: "Look at the camera", symbol: "camera.fill", hintX: 0, hintY: 0, pulses: false)
 			) == .resting
 		)
 		#expect(GazeFaceMotion(phase: .success) == .accepted)
@@ -166,7 +179,8 @@ struct NotchLogicTests {
 		for motion in [GazeFaceMotion.resting, .scanning] {
 			for frame in 0...960 {
 				let idle = motion.pose(at: Double(frame) / 120)
-				#expect(idle.eyesOpen == 1 && abs(idle.turn) <= 0.18 && idle.gaze == 0 && idle.nod == 0 && idle.breath == 0)
+				#expect(
+					idle.eyesOpen == 1 && abs(idle.turn) <= 0.18 && idle.gaze == 0 && idle.nod == 0 && idle.breath == 0)
 			}
 			#expect(motion.pose(at: 1.7).turn > 0)
 			#expect(motion.pose(at: 5.7).turn < 0)

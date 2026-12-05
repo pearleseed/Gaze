@@ -19,7 +19,9 @@ private struct StorageFixtureEmbedder: FaceEmbedder {
 	/// Real cosine so `learn` can tell a new angle of the same face from a near-duplicate.
 	func similarity(_ a: Faceprint, _ b: Faceprint) -> Float {
 		guard a.source == b.source, a.values.count == b.values.count, !a.values.isEmpty else { return 0 }
-		var dot: Float = 0, aa: Float = 0, bb: Float = 0
+		var dot: Float = 0
+		var aa: Float = 0
+		var bb: Float = 0
 		for i in a.values.indices {
 			dot += a.values[i] * b.values[i]
 			aa += a.values[i] * a.values[i]
@@ -86,7 +88,7 @@ struct EnrollmentStorageTests {
 		return (store, { defaults.removePersistentDomain(forName: suiteName) })
 	}
 
-	private nonisolated static func buildUsableSample() throws -> FaceSample {
+	nonisolated private static func buildUsableSample() throws -> FaceSample {
 		var pixelBuffer: CVPixelBuffer?
 		let status = CVPixelBufferCreate(
 			kCFAllocatorDefault, 64, 64, kCVPixelFormatType_32BGRA, nil, &pixelBuffer
@@ -184,7 +186,8 @@ struct EnrollmentStorageTests {
 		let legacyVault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode(legacy))
 		let (legacyStore, legacyCleanup) = makeIsolatedStore(vault: legacyVault)
 		defer { legacyCleanup() }
-		#expect(legacyStore.faces.count == 1 && legacyStore.faces[0].name == "Legacy", "Legacy single record is adopted")
+		#expect(
+			legacyStore.faces.count == 1 && legacyStore.faces[0].name == "Legacy", "Legacy single record is adopted")
 		#expect(!legacyStore.isCorrupted, "Legacy single record is not corruption")
 		#expect(legacyVault.loadCount == 1, "Legacy single record costs exactly one vault load")
 		#expect(legacyVault.storeCount == 1, "Legacy single record triggers one migration write")
@@ -214,12 +217,15 @@ struct EnrollmentStorageTests {
 		let mixedVault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode(mixed))
 		let (mixedStore, mixedCleanup) = makeIsolatedStore(vault: mixedVault)
 		defer { mixedCleanup() }
-		#expect(mixedStore.faces.count == 1 && mixedStore.faces[0].name == "Mine", "Array records from another embedder are filtered")
+		#expect(
+			mixedStore.faces.count == 1 && mixedStore.faces[0].name == "Mine",
+			"Array records from another embedder are filtered")
 		#expect(!mixedStore.isCorrupted, "Filtered array is not corruption")
 		#expect(mixedVault.storeCount == 0, "Filtered array never rewrites the vault")
 
 		// Legacy single record from another embedder: nothing usable, so no migration.
-		let unusableLegacyVault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode(makeRecord(embedder: "other-embedder-v9")))
+		let unusableLegacyVault = InMemoryEnrollmentVault(
+			plaintext: try JSONEncoder().encode(makeRecord(embedder: "other-embedder-v9")))
 		let (unusableStore, unusableCleanup) = makeIsolatedStore(vault: unusableLegacyVault)
 		defer { unusableCleanup() }
 		#expect(unusableStore.faces.isEmpty, "Unusable legacy record yields no faces")
@@ -228,11 +234,14 @@ struct EnrollmentStorageTests {
 		#expect(unusableLegacyVault.storeCount == 0, "Unusable legacy record triggers no migration write")
 
 		// Failed migration write: decoded legacy faces are retained in memory.
-		let failedMigrationVault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode(makeRecord(name: "Legacy")))
+		let failedMigrationVault = InMemoryEnrollmentVault(
+			plaintext: try JSONEncoder().encode(makeRecord(name: "Legacy")))
 		failedMigrationVault.storeError = InMemoryEnrollmentVault.SimulatedFailure()
 		let (failedMigrationStore, failedMigrationCleanup) = makeIsolatedStore(vault: failedMigrationVault)
 		defer { failedMigrationCleanup() }
-		#expect(failedMigrationStore.faces.count == 1 && failedMigrationStore.faces[0].name == "Legacy", "Failed migration retains decoded legacy faces")
+		#expect(
+			failedMigrationStore.faces.count == 1 && failedMigrationStore.faces[0].name == "Legacy",
+			"Failed migration retains decoded legacy faces")
 		#expect(!failedMigrationStore.isCorrupted, "Failed migration write does not mark corruption")
 		#expect(failedMigrationVault.loadCount == 1, "Failed migration costs exactly one vault load")
 	}
@@ -285,7 +294,8 @@ struct EnrollmentStorageTests {
 			cameraID: "camera-1"
 		)
 		let roundTripped = try JSONDecoder().decode(FaceEnrollment.self, from: JSONEncoder().encode(seeded))
-		#expect(roundTripped.learnedPrints == seeded.learnedPrints, "learnedPrints round-trip through the vault encoding")
+		#expect(
+			roundTripped.learnedPrints == seeded.learnedPrints, "learnedPrints round-trip through the vault encoding")
 		#expect(roundTripped.upperPrints == seeded.upperPrints, "upperPrints round-trip through the vault encoding")
 	}
 
@@ -304,11 +314,16 @@ struct EnrollmentStorageTests {
 		let persisted = try JSONDecoder().decode([FaceEnrollment].self, from: try #require(soloVault.storedPlaintext))
 		#expect(persisted.count == 1 && !persisted[0].isEnabled, "setEnabled persists the switch-off")
 		let switchedOff = soloStore.matches(sample)
-		#expect(!switchedOff.matched && switchedOff.face == nil, "A disabled face never matches, even with an identical print")
-		#expect(switchedOff.reason == FaceEnrollmentStore.allFacesOffMessage, "A lone switched-off face carries the shared reason")
+		#expect(
+			!switchedOff.matched && switchedOff.face == nil,
+			"A disabled face never matches, even with an identical print")
+		#expect(
+			switchedOff.reason == FaceEnrollmentStore.allFacesOffMessage,
+			"A lone switched-off face carries the shared reason")
 
 		// All faces off means no match; switching one back on restores it.
-		let pairVault = InMemoryEnrollmentVault(plaintext: try JSONEncoder().encode([makeRecord(name: "A"), makeRecord(name: "B")]))
+		let pairVault = InMemoryEnrollmentVault(
+			plaintext: try JSONEncoder().encode([makeRecord(name: "A"), makeRecord(name: "B")]))
 		let (pairStore, pairCleanup) = makeIsolatedStore(vault: pairVault)
 		defer { pairCleanup() }
 		pairStore.setEnabled(pairStore.faces[0].id, false)
@@ -404,7 +419,8 @@ struct EnrollmentStorageTests {
 		#expect(learnerStore.faces[0].learnedPrints.isEmpty, "A fresh face has no learned prints")
 		learnerStore.learn(learnedCandidate(0), for: learnerID)
 		#expect(learnerStore.faces[0].learnedPrints.count == 1, "A distinct qualifying print is learned")
-		let learnedPersisted = try JSONDecoder().decode([FaceEnrollment].self, from: try #require(learnerVault.storedPlaintext))
+		let learnedPersisted = try JSONDecoder().decode(
+			[FaceEnrollment].self, from: try #require(learnerVault.storedPlaintext))
 		#expect(learnedPersisted[0].learnedPrints.count == 1, "learn persists the learned print")
 
 		let writesAfterFirst = learnerVault.storeCount
@@ -421,11 +437,14 @@ struct EnrollmentStorageTests {
 			learnerStore.learn(learnedCandidate(index), for: learnerID)
 		}
 		#expect(learnerStore.faces[0].learnedPrints.count == 8, "Learned prints are capped at 8")
-		#expect(!learnerStore.faces[0].learnedPrints.contains(learnedCandidate(0)), "The oldest learned print drops when full")
+		#expect(
+			!learnerStore.faces[0].learnedPrints.contains(learnedCandidate(0)),
+			"The oldest learned print drops when full")
 
 		let beforeIgnored = learnerStore.faces[0].learnedPrints.count
 		learnerStore.learn(learnedCandidate(9), for: UUID())
 		learnerStore.learn(learnedCandidate(9, source: "other-embedder-v9"), for: learnerID)
-		#expect(learnerStore.faces[0].learnedPrints.count == beforeIgnored, "Unknown faces and foreign prints are ignored")
+		#expect(
+			learnerStore.faces[0].learnedPrints.count == beforeIgnored, "Unknown faces and foreign prints are ignored")
 	}
 }

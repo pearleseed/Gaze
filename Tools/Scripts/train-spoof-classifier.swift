@@ -40,10 +40,13 @@ while let key = argv.popFirst() {
 	options[String(key.dropFirst(2))] = (value as NSString).expandingTildeInPath
 }
 guard options["frames"] != nil || options["sessions"] != nil, let work = options["work"] else {
-	FileHandle.standardError.write(Data("usage: --frames <dir> and/or --sessions <dir>, --work <dir> [--out m.mlmodel] [--metrics m.json] [--old Spoof.mlmodel]\n".utf8))
+	FileHandle.standardError.write(
+		Data(
+			"usage: --frames <dir> and/or --sessions <dir>, --work <dir> [--out m.mlmodel] [--metrics m.json] [--old Spoof.mlmodel]\n"
+				.utf8))
 	exit(2)
 }
-let fm = FileManager.default
+let fileManager = FileManager.default
 let workURL = URL(fileURLWithPath: work, isDirectory: true)
 let outURL = URL(fileURLWithPath: options["out"] ?? "Spoof-classifier.mlmodel")
 let metricsURL = URL(fileURLWithPath: options["metrics"] ?? "spoof-metrics.json")
@@ -58,7 +61,7 @@ struct Item {
 }
 
 func images(in dir: URL) -> [URL] {
-	((try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
+	((try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? [])
 		.filter { ["jpg", "jpeg", "png"].contains($0.pathExtension.lowercased()) }
 		.sorted { $0.lastPathComponent < $1.lastPathComponent }
 }
@@ -69,9 +72,11 @@ func contextCrop(_ url: URL) -> CGImage? {
 	let extent = image.extent
 	let request = VNDetectFaceRectanglesRequest()
 	try? VNImageRequestHandler(ciImage: image, options: [:]).perform([request])
-	guard let face = (request.results ?? []).max(by: {
-		$0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
-	}) else { return nil }
+	guard
+		let face = (request.results ?? []).max(by: {
+			$0.boundingBox.width * $0.boundingBox.height < $1.boundingBox.width * $1.boundingBox.height
+		})
+	else { return nil }
 	let box = face.boundingBox
 	let rect = CGRect(
 		x: box.minX * extent.width + extent.minX, y: box.minY * extent.height + extent.minY,
@@ -102,7 +107,7 @@ var skipped = 0
 
 func place(_ crop: URL, split: String, spoof: Bool, name: String) -> URL {
 	let dir = workURL.appending(path: "\(split)/\(spoof ? "1" : "0")", directoryHint: .isDirectory)
-	try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+	try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 	return dir.appending(path: name)
 }
 
@@ -112,10 +117,16 @@ if let frames = options["frames"] {
 		for (folder, spoof) in [("live", false), ("spoof", true)] {
 			let source = images(in: base.appending(path: "\(split)/\(folder)"))
 			print("→ cropping \(source.count) \(split)/\(folder) frames")
+			let fileManager = FileManager.default
 			for url in source {
-				let dest = place(url, split: split, spoof: spoof, name: "f-" + url.deletingPathExtension().lastPathComponent + ".jpg")
-				if !fm.fileExists(atPath: dest.path) {
-					guard let crop = contextCrop(url) else { skipped += 1; continue }
+				let dest = place(
+					url, split: split, spoof: spoof, name: "f-" + url.deletingPathExtension().lastPathComponent + ".jpg"
+				)
+				if !fileManager.fileExists(atPath: dest.path) {
+					guard let crop = contextCrop(url) else {
+						skipped += 1
+						continue
+					}
 					writeJPEG(crop, to: dest)
 				}
 				splits[split]!.append(Item(crop: dest, frame: url, spoof: spoof, group: "frames"))
@@ -126,14 +137,15 @@ if let frames = options["frames"] {
 
 if let sessions = options["sessions"] {
 	let base = URL(fileURLWithPath: sessions, isDirectory: true)
-	let dirs = ((try? fm.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
-		.filter { fm.fileExists(atPath: $0.appending(path: "session.json").path) }
+	let dirs = ((try? fileManager.contentsOfDirectory(at: base, includingPropertiesForKeys: nil)) ?? [])
+		.filter { fileManager.fileExists(atPath: $0.appending(path: "session.json").path) }
 		.sorted { $0.lastPathComponent < $1.lastPathComponent }
 	var byLabel: [Bool: [URL]] = [:]
 	for dir in dirs {
 		guard let data = try? Data(contentsOf: dir.appending(path: "session.json")),
 			let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-			let label = json["label"] as? String else { continue }
+			let label = json["label"] as? String
+		else { continue }
 		byLabel[label != "live", default: []].append(dir)
 	}
 	for (spoof, list) in byLabel {
@@ -141,8 +153,9 @@ if let sessions = options["sessions"] {
 		for (index, dir) in list.enumerated() {
 			let split = index >= list.count - held ? "test" : "train"
 			for url in images(in: dir) {
-				let dest = place(url, split: split, spoof: spoof, name: "s-\(dir.lastPathComponent)-\(url.lastPathComponent)")
-				if !fm.fileExists(atPath: dest.path) { try? fm.copyItem(at: url, to: dest) }
+				let dest = place(
+					url, split: split, spoof: spoof, name: "s-\(dir.lastPathComponent)-\(url.lastPathComponent)")
+				if !fileManager.fileExists(atPath: dest.path) { try? fileManager.copyItem(at: url, to: dest) }
 				splits[split]!.append(Item(crop: dest, frame: nil, spoof: spoof, group: dir.lastPathComponent))
 			}
 		}
@@ -154,7 +167,8 @@ for (split, items) in splits.sorted(by: { $0.key < $1.key }) {
 }
 print("  no face found in \(skipped) frames (skipped)")
 guard splits["train"]!.contains(where: \.spoof), splits["train"]!.contains(where: { !$0.spoof }),
-	!splits["test"]!.isEmpty else {
+	!splits["test"]!.isEmpty
+else {
 	FileHandle.standardError.write(Data("not enough data: need both classes in train and a test split\n".utf8))
 	exit(1)
 }
@@ -171,9 +185,11 @@ let parameters = MLImageClassifier.ModelParameters(
 	algorithm: .transferLearning(featureExtractor: .scenePrint(revision: 2), classifier: .logisticRegressor))
 let classifier = try MLImageClassifier(
 	trainingData: .labeledDirectories(at: workURL.appending(path: "train")), parameters: parameters)
-try fm.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-try classifier.write(to: outURL, metadata: MLModelMetadata(
-	author: "Gaze", shortDescription: "Face-crop live (0) / spoof (1) classifier.", version: "2.0"))
+try fileManager.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+try classifier.write(
+	to: outURL,
+	metadata: MLModelMetadata(
+		author: "Gaze", shortDescription: "Face-crop live (0) / spoof (1) classifier.", version: "2.0"))
 print("✓ wrote \(outURL.path)")
 
 func vision(_ url: URL) throws -> VNCoreMLModel {
@@ -204,8 +220,10 @@ struct Rates: Codable {
 }
 
 func rates(_ scores: [(Float, Bool)], _ t: Float) -> Rates {
-	let live = scores.filter { !$0.1 }, spoof = scores.filter(\.1)
-	let caught = spoof.filter { $0.0 >= t }.count, rejected = live.filter { $0.0 >= t }.count
+	let live = scores.filter { !$0.1 }
+	let spoof = scores.filter(\.1)
+	let caught = spoof.filter { $0.0 >= t }.count
+	let rejected = live.filter { $0.0 >= t }.count
 	return Rates(
 		threshold: t,
 		accuracy: Double(caught + live.count - rejected) / Double(max(scores.count, 1)),
@@ -229,9 +247,15 @@ func report(_ name: String, _ model: VNCoreMLModel, _ items: [Item], input: Stri
 	var missing = 0
 	for item in items {
 		// No score fails closed in the app, so count it as a reject.
-		if let s = score(model, url(item)) { scored.append((s, item.spoof)) } else { missing += 1; scored.append((1, item.spoof)) }
+		if let predictionScore = score(model, url(item)) {
+			scored.append((predictionScore, item.spoof))
+		} else {
+			missing += 1
+			scored.append((1, item.spoof))
+		}
 	}
-	return Report(model: name, input: input, live: items.filter { !$0.spoof }.count,
+	return Report(
+		model: name, input: input, live: items.filter { !$0.spoof }.count,
 		spoof: items.filter(\.spoof).count, unscored: missing, sweep: thresholds.map { rates(scored, $0) })
 }
 
@@ -243,9 +267,8 @@ for group in Set(test.map { $0.frame == nil ? "sessions" : "frames" }) {
 	reports["\(group)/new"] = report("new", newModel, items, input: "face crop") { $0.crop }
 	if let old = options["old"], let oldModel = try? vision(URL(fileURLWithPath: old)) {
 		// The shipped detector runs on the whole frame; session items only have the crop.
-		reports["\(group)/old"] = report("old", oldModel, items, input: group == "frames" ? "whole frame" : "face crop") {
-			$0.frame ?? $0.crop
-		}
+		let oldInput = group == "frames" ? "whole frame" : "face crop"
+		reports["\(group)/old"] = report("old", oldModel, items, input: oldInput) { $0.frame ?? $0.crop }
 	}
 }
 
@@ -255,8 +278,10 @@ try encoder.encode(reports).write(to: metricsURL)
 for (key, r) in reports.sorted(by: { $0.key < $1.key }) {
 	print("== \(key) (\(r.input), \(r.live) live / \(r.spoof) spoof, \(r.unscored) unscored)")
 	for row in r.sweep where [0.5, 0.65].contains(where: { abs($0 - row.threshold) < 0.001 }) {
-		print(String(format: "   t=%.2f  acc %.3f  spoof recall %.3f  live false-reject %.3f",
-			row.threshold, row.accuracy, row.spoofRecall, row.liveFalseReject))
+		print(
+			String(
+				format: "   t=%.2f  acc %.3f  spoof recall %.3f  live false-reject %.3f",
+				row.threshold, row.accuracy, row.spoofRecall, row.liveFalseReject))
 	}
 }
 print("✓ wrote \(metricsURL.path)")

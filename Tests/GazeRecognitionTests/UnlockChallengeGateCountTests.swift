@@ -138,7 +138,9 @@ struct UnlockChallengeGateCountTests {
 			#expect(pAdmit)
 			let pReset = partial.reset()
 			#expect(pReset)
-			#expect(partial.requiredActions == count && partial.completedActions == 0 && !partial.isPresented && !partial.isVerified)
+			#expect(
+				partial.requiredActions == count && partial.completedActions == 0 && !partial.isPresented
+					&& !partial.isVerified)
 			let pAfter = partial.admits(frameID: 3, capturedAt: at, now: at)
 			#expect(!pAfter)
 

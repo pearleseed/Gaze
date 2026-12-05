@@ -10,10 +10,12 @@ package enum GazeCuriosityMotion {
 		let approach = GazeCompanionTiming.pulse(time, 2.1, 3.0, 4.9, 6.4)
 		let secondLook = GazeCompanionTiming.pulse(time, 9.3, 9.9, 10.8, 11.5)
 		let secondLean = GazeCompanionTiming.pulse(time, 9.9, 10.8, 11.3, 12.7)
-		let settle = GazeCompanionTiming.pulse(time, 2.0, 2.3, 2.4, 2.9)
+		let settle =
+			GazeCompanionTiming.pulse(time, 2.0, 2.3, 2.4, 2.9)
 			- 0.5 * GazeCompanionTiming.pulse(time, 2.8, 3.1, 3.2, 3.7)
 		return GazeCompanionPose(
-			face: GazeFacePose(turn: 0.22 * inspect - 0.12 * secondLean,
+			face: GazeFacePose(
+				turn: 0.22 * inspect - 0.12 * secondLean,
 				gaze: 0.24 * notice - 0.15 * secondLook),
 			roll: -2.8 * inspect + 1.5 * secondLean,
 			stretch: -0.035 * settle,

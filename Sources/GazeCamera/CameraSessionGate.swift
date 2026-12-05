@@ -9,7 +9,9 @@ package final class CameraSessionGate {
 	private let makeSession: @MainActor () -> AutofillSessionLease
 	private var session: AutofillSessionLease?
 
-	package init(scope: Scope, makeSession: @escaping @MainActor () -> AutofillSessionLease = { AutofillSessionLease() }) {
+	package init(
+		scope: Scope, makeSession: @escaping @MainActor () -> AutofillSessionLease = { AutofillSessionLease() }
+	) {
 		self.scope = scope
 		self.makeSession = makeSession
 	}

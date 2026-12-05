@@ -72,9 +72,12 @@ package final class NotchCapsuleController {
 		let next = geometry(on: screen)
 		let hasNotch = NotchMetrics.hasNotch(on: screen)
 		let cutoutWidth = NotchMetrics.width(on: screen) ?? 180
-		let needsRebuild = next.contentSize != contentSize || next.notchInset != notchInset
+		let needsRebuild =
+			next.contentSize != contentSize || next.notchInset != notchInset
 			|| hasNotch != builtHasNotch || cutoutWidth != builtCutoutWidth
-		guard window.frame != next.windowFrame || next.challengeRoom != builtChallengeRoom || needsRebuild else { return }
+		guard window.frame != next.windowFrame || next.challengeRoom != builtChallengeRoom || needsRebuild else {
+			return
+		}
 		window.setFrame(next.windowFrame, display: true)
 		contentSize = next.contentSize
 		notchInset = next.notchInset
@@ -89,8 +92,9 @@ package final class NotchCapsuleController {
 						model: model, width: next.contentSize.width, height: next.contentSize.height,
 						notchInset: next.notchInset,
 						cutoutWidth: cutoutWidth,
-						hasNotch: hasNotch)
-						.frame(width: windowSize.width, height: windowSize.height, alignment: .top)))
+						hasNotch: hasNotch
+					)
+					.frame(width: windowSize.width, height: windowSize.height, alignment: .top)))
 			newHost.frame = NSRect(origin: .zero, size: windowSize)
 			window.contentView = newHost
 			self.host = newHost
@@ -203,7 +207,8 @@ package final class NotchCapsuleController {
 	/// look symbol but has no sideways hint, so the hint check keeps it out.
 	private func syncLookTarget(for phase: NotchCapsuleModel.Phase) {
 		if case .challenge(_, let symbol, let hintX, _, _, let isReturningToRest) = phase,
-			symbol == "eye.fill", !isReturningToRest, hintX != 0 {
+			symbol == "eye.fill", !isReturningToRest, hintX != 0
+		{
 			LookTargetOverlay.shared.show(side: hintX < 0 ? .leading : .trailing)
 		} else {
 			LookTargetOverlay.shared.hide()
@@ -262,11 +267,15 @@ package final class NotchCapsuleController {
 		// Bound the lifetime if playback cannot start or finish.
 		hide(after: 1.5)
 		let id = UUID()
-		model.unlockAnimationCompletion = (id, { [weak self] in
-			guard let self, self.model.unlockAnimationCompletion?.id == id,
-				self.model.phase == .unlocked else { return }
-			self.hide()
-		})
+		model.unlockAnimationCompletion = (
+			id,
+			{ [weak self] in
+				guard let self, self.model.unlockAnimationCompletion?.id == id,
+					self.model.phase == .unlocked
+				else { return }
+				self.hide()
+			}
+		)
 	}
 
 	package func hide(after delay: TimeInterval = 0) {
@@ -285,7 +294,8 @@ package final class NotchCapsuleController {
 			self.model.unlockAnimationCompletion = nil
 			self.model.isExpanded = false
 
-			let teardownDelay = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+			let teardownDelay =
+				NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
 				? 0 : NotchAnimation.teardownDelay
 			do {
 				try await Task.sleep(for: .seconds(teardownDelay))
@@ -349,7 +359,8 @@ package final class NotchCapsuleController {
 		// draw a wider bar over that area, and a panel at the true cutout width
 		// steps in narrower underneath it. The mismatch is what reads as wrong. This
 		// matches the island those apps present rather than the hardware behind it.
-		let notchWidth = (NotchMetrics.width(on: screen) ?? 180) * 1.56
+		let notchWidth =
+			(NotchMetrics.width(on: screen) ?? 180) * 1.56
 			+ Preferences.shared.notchWidthAdjust
 
 		// The window spans the notch as well as the area below it, so the black runs
@@ -389,9 +400,11 @@ package final class NotchCapsuleController {
 		// shadow room underneath — mirrors DynamicIslandMetrics in NotchCapsule,
 		// which this file cannot see (it is private to the view).
 		let dropHeight =
-			(isIsland ? IslandMetrics.dropHeight(cutoutWidth: cutout)
-				: isDynamicIsland ? (6 + 44 + IslandMetrics.shadowRoom)
-				: isEarFlank ? 8 : ConnectedMetrics.baseDropHeight)
+			(isIsland
+				? IslandMetrics.dropHeight(cutoutWidth: cutout)
+				: isDynamicIsland
+					? (6 + 44 + IslandMetrics.shadowRoom)
+					: isEarFlank ? 8 : ConnectedMetrics.baseDropHeight)
 			+ challengeRoom
 			+ Preferences.shared.notchHeightAdjust
 		// The ear flank widens its face side to fit a caption (EarFlankMetrics in
@@ -399,7 +412,8 @@ package final class NotchCapsuleController {
 		// stays centred on the cutout, so the window holds that on both sides. The
 		// dynamic island morphs to a fixed 340pt when open.
 		let contentWidth =
-			isDynamicIsland ? max(notchWidth, 340)
+			isDynamicIsland
+			? max(notchWidth, 340)
 			: isEarFlank ? max(notchWidth, cutout + 2 * (54 + 6 + 170 + 4)) : notchWidth
 		let panelFrame = NotchMetrics.panelFrame(
 			size: CGSize(width: contentWidth, height: notchHeight + dropHeight),
@@ -456,8 +470,9 @@ package final class NotchCapsuleController {
 					model: model, width: size.width, height: size.height,
 					notchInset: notchHeight,
 					cutoutWidth: cutoutWidth,
-					hasNotch: hasNotch)
-					.frame(width: windowSize.width, height: windowSize.height, alignment: .top)))
+					hasNotch: hasNotch
+				)
+				.frame(width: windowSize.width, height: windowSize.height, alignment: .top)))
 		host.frame = NSRect(origin: .zero, size: windowSize)
 		window.contentView = host
 
@@ -477,7 +492,7 @@ package final class NotchCapsuleController {
 
 /// Posts a VoiceOver announcement, and does nothing when VoiceOver is off.
 @MainActor
-fileprivate func announceForVoiceOver(_ text: String) {
+private func announceForVoiceOver(_ text: String) {
 	guard !text.isEmpty, NSWorkspace.shared.isVoiceOverEnabled else { return }
 	NSAccessibility.post(
 		element: NSApp as Any,

@@ -89,7 +89,10 @@ package enum BiometricGate {
 
 		let box = SendableLAContext()
 		session.onInvalidation = { box.invalidate() }
-		defer { session.onInvalidation = nil; box.invalidate() }
+		defer {
+			session.onInvalidation = nil
+			box.invalidate()
+		}
 		box.context.touchIDAuthenticationAllowableReuseDuration = 0
 		box.context.localizedFallbackTitle = "Use Password…"
 

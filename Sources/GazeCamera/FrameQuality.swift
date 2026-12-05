@@ -79,7 +79,8 @@ package enum FrameQuality {
 			bounds.width.isFinite, bounds.height.isFinite,
 			bounds.width > 0, bounds.height > 0,
 			bounds.minX >= 0, bounds.minY >= 0, bounds.maxX <= 1.000001, bounds.maxY <= 1.000001,
-			sample.quality.isFinite, (0...1).contains(sample.quality) else {
+			sample.quality.isFinite, (0...1).contains(sample.quality)
+		else {
 			return .invalidMeasurements
 		}
 		if sample.boundingBox.height < minFaceHeight { return .tooSmall }

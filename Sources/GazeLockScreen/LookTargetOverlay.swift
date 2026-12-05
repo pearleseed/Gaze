@@ -96,7 +96,9 @@ package final class LookTargetOverlay {
 			let position = LivenessChallenge.lookTargetPosition(elapsed: elapsed)
 			let angle = LivenessChallenge.lookAngle(
 				cycle: Int(elapsed / LivenessChallenge.lookPeriod), seed: LivenessChallenge.lookSeed ?? 0)
-			let progress = LivenessChallenge.lookOrigin == nil ? 0
+			let progress =
+				LivenessChallenge.lookOrigin == nil
+				? 0
 				: elapsed.truncatingRemainder(dividingBy: LivenessChallenge.lookPeriod) / LivenessChallenge.lookPeriod
 			Target(progress: progress)
 				.offset(x: cos(angle) * reachX * position, y: -sin(angle) * reachY * position)
@@ -113,7 +115,8 @@ package final class LookTargetOverlay {
 		window.hasShadow = false
 		window.ignoresMouseEvents = true
 		// Beside the edge glow (overlay + 3): the light must never cover the capsule.
-		window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.overlayWindow)) + 4)  // Above the dark-room edge light, which may be showing too.
+		// Above the dark-room edge light, which may be showing too.
+		window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.overlayWindow)) + 4)
 		window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 		window.hidesOnDeactivate = false
 

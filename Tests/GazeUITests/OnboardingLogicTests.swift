@@ -4,6 +4,7 @@ import Foundation
 import GazeDesign
 import SwiftUI
 import Testing
+
 @testable import GazeApp
 
 @Suite("Onboarding Flow, Tour Plans, Requests & Companion Lessons", .serialized)
@@ -30,7 +31,8 @@ struct OnboardingLogicTests {
 					#expect(plan.previous(before: .meetGaze) == .how)
 					#expect(plan.previous(before: .capture) == .meetGaze)
 					#expect(plan.previous(before: .password) == .capture)
-					#expect(plan.previous(before: .permission) == (plan.steps.contains(.password) ? .password : .capture))
+					#expect(
+						plan.previous(before: .permission) == (plan.steps.contains(.password) ? .password : .capture))
 
 					let addFace = SetupPlan(
 						hasPassword: hasPassword,
@@ -244,7 +246,9 @@ struct OnboardingLogicTests {
 							unfinished: unfinished,
 							isAddingFace: addingFace
 						)
-						#expect((title == "Enjoy a little less typing.") == (!failed && !addingFace && unfinished.isComplete))
+						#expect(
+							(title == "Enjoy a little less typing.")
+								== (!failed && !addingFace && unfinished.isComplete))
 						#expect((title == "Face added") == (!failed && addingFace))
 						let offersSettings = SetupDoneStep.showsFinishInSettings(
 							failed: failed,

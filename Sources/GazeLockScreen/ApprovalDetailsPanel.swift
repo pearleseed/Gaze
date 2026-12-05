@@ -30,14 +30,19 @@ package final class ApprovalDetailsPanel {
 	package init() {}
 
 	package func show(_ details: ApprovalDetails, onDismiss: @escaping @MainActor () -> Void) {
-		let content = ApprovalDetailsView(details: details, onDismiss: { [weak self] in
-			onDismiss()
-			self?.hide()
-		})
+		let content = ApprovalDetailsView(
+			details: details,
+			onDismiss: { [weak self] in
+				onDismiss()
+				self?.hide()
+			})
 		let host = NSHostingView(rootView: content)
 		let size = host.fittingSize
-		let panel = window ?? NSPanel(contentRect: NSRect(origin: .zero, size: size),
-			styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
+		let panel =
+			window
+			?? NSPanel(
+				contentRect: NSRect(origin: .zero, size: size),
+				styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
 		panel.isFloatingPanel = true
 		panel.becomesKeyOnlyIfNeeded = true
 		panel.level = .statusBar

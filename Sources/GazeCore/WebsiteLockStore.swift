@@ -282,7 +282,7 @@ public final class WebsiteLockStore: @unchecked Sendable {
 		case (.some, .none):
 			// Restricted to specific faces -> unrestricted (any enabled face).
 			return true
-		case let (.some(oldSet), .some(newSet)):
+		case (.some(let oldSet), .some(let newSet)):
 			// Any face added outside the previously allowed set widens access.
 			return !newSet.isSubset(of: oldSet)
 		case (.none, _):

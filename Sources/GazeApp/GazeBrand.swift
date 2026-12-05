@@ -6,7 +6,9 @@ enum GazeBrand {
 	private static let blackBody = toolbarBody(named: "gaze-toolbar-black")
 
 	private static func toolbarBody(named name: String) -> NSImage? {
-		guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Art") else { return nil }
+		guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Art") else {
+			return nil
+		}
 		return NSImage(contentsOf: url)
 	}
 
@@ -27,7 +29,9 @@ enum GazeBrand {
 			tilt.rotate(byDegrees: -3)
 			(dark ? NSColor(white: 0.10, alpha: 1) : NSColor(white: 0.97, alpha: 1)).setFill()
 			for center in [-2.4, 2.4] {
-				let eye = NSBezierPath(roundedRect: NSRect(x: center - 1.05, y: -2.1, width: 2.1, height: 4.2), xRadius: 1.05, yRadius: 1.05)
+				let eye = NSBezierPath(
+					roundedRect: NSRect(x: center - 1.05, y: -2.1, width: 2.1, height: 4.2), xRadius: 1.05,
+					yRadius: 1.05)
 				eye.transform(using: tilt)
 				eye.fill()
 			}
@@ -42,13 +46,25 @@ enum GazeBrand {
 		let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { _ in
 			let outline = NSBezierPath()
 			outline.move(to: NSPoint(x: 9, y: 16.25))
-			outline.curve(to: NSPoint(x: 16.25, y: 9), controlPoint1: NSPoint(x: 14.5, y: 16.25), controlPoint2: NSPoint(x: 16.25, y: 14))
-			outline.curve(to: NSPoint(x: 9, y: 1.75), controlPoint1: NSPoint(x: 16.25, y: 4), controlPoint2: NSPoint(x: 14.5, y: 1.75))
-			outline.curve(to: NSPoint(x: 1.75, y: 9), controlPoint1: NSPoint(x: 3.5, y: 1.75), controlPoint2: NSPoint(x: 1.75, y: 4))
-			outline.curve(to: NSPoint(x: 9, y: 16.25), controlPoint1: NSPoint(x: 1.75, y: 14), controlPoint2: NSPoint(x: 3.5, y: 16.25))
+			outline.curve(
+				to: NSPoint(x: 16.25, y: 9), controlPoint1: NSPoint(x: 14.5, y: 16.25),
+				controlPoint2: NSPoint(x: 16.25, y: 14))
+			outline.curve(
+				to: NSPoint(x: 9, y: 1.75), controlPoint1: NSPoint(x: 16.25, y: 4),
+				controlPoint2: NSPoint(x: 14.5, y: 1.75))
+			outline.curve(
+				to: NSPoint(x: 1.75, y: 9), controlPoint1: NSPoint(x: 3.5, y: 1.75),
+				controlPoint2: NSPoint(x: 1.75, y: 4))
+			outline.curve(
+				to: NSPoint(x: 9, y: 16.25), controlPoint1: NSPoint(x: 1.75, y: 14),
+				controlPoint2: NSPoint(x: 3.5, y: 16.25))
 			outline.close()
-			outline.append(NSBezierPath(roundedRect: NSRect(x: 5.25, y: 5.75, width: 2.5, height: 4.25), xRadius: 1.25, yRadius: 1.25))
-			outline.append(NSBezierPath(roundedRect: NSRect(x: 10.25, y: 5.75, width: 2.5, height: 4.25), xRadius: 1.25, yRadius: 1.25))
+			outline.append(
+				NSBezierPath(
+					roundedRect: NSRect(x: 5.25, y: 5.75, width: 2.5, height: 4.25), xRadius: 1.25, yRadius: 1.25))
+			outline.append(
+				NSBezierPath(
+					roundedRect: NSRect(x: 10.25, y: 5.75, width: 2.5, height: 4.25), xRadius: 1.25, yRadius: 1.25))
 			var tilt = AffineTransform(translationByX: 9, byY: 9)
 			tilt.rotate(byDegrees: -4)
 			tilt.translate(x: -9, y: -9)

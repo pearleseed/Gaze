@@ -1,5 +1,5 @@
-import AppKit
 import AVFoundation
+import AppKit
 import CoreGraphics
 import GazeCamera
 import GazeCore
@@ -49,7 +49,9 @@ package final class PresenceWatcher {
 		idleSecondsProvider: @escaping @MainActor () -> TimeInterval = PresenceWatcher.defaultIdleSeconds,
 		isScreenLockedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultIsScreenLocked,
 		displaySleepPreventedProvider: @escaping @MainActor () -> Bool = PresenceWatcher.defaultDisplaySleepIsPrevented,
-		isEnabledProvider: @escaping @MainActor () -> Bool = { Preferences.shared.walkAwayLock && !Preferences.shared.isPaused },
+		isEnabledProvider: @escaping @MainActor () -> Bool = {
+			Preferences.shared.walkAwayLock && !Preferences.shared.isPaused
+		},
 		permissionsGrantedProvider: @escaping @MainActor () -> Bool = {
 			AXIsProcessTrusted() && AVCaptureDevice.authorizationStatus(for: .video) == .authorized
 		},
@@ -210,15 +212,21 @@ package final class PresenceWatcher {
 		}
 		guard let capturedAt = await confirmedAbsence(generation: myGeneration, session: session) else { return true }
 		let now = ContinuousClock.now
-		guard decision(generation: myGeneration, session: session,
-			absenceProven: capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge).allowsLock else { return true }
+		guard
+			decision(
+				generation: myGeneration, session: session,
+				absenceProven: capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge
+			).allowsLock
+		else { return true }
 		Self.logger.notice("Sustained absence detected; requesting screen lock.")
 		ScreenLock.now()
 		return true
 	}
 
-	private func decision(generation expected: UInt64, session: AutofillSessionLease,
-		absenceProven: Bool) -> PresenceLockDecision {
+	private func decision(
+		generation expected: UInt64, session: AutofillSessionLease,
+		absenceProven: Bool
+	) -> PresenceLockDecision {
 		let enabled = isEnabledProvider()
 		return PresenceLockDecision(
 			executionPermitsLocking: UnlockExecutionPolicy.current.permitsAutomaticLocking,
@@ -233,7 +241,9 @@ package final class PresenceWatcher {
 			absenceProven: absenceProven)
 	}
 
-	private func confirmedAbsence(generation expected: UInt64, session: AutofillSessionLease) async -> ContinuousClock.Instant? {
+	private func confirmedAbsence(generation expected: UInt64, session: AutofillSessionLease) async -> ContinuousClock
+		.Instant?
+	{
 		let camera = CameraController(accessScope: .foreground, allowsBystanders: true, analysisMode: .presenceOnly)
 		activeCamera = camera
 		let startedAt = ContinuousClock.now
@@ -251,9 +261,11 @@ package final class PresenceWatcher {
 		camera.onPresenceObserved = { observation in
 			guard verdict != .present else { return }
 			receivedFrame = true
-			verdict = gate.update(.init(sample: Self.sampleKind(observation.verdict), frameID: observation.frameID,
-				capturedAt: Self.seconds(startedAt.duration(to: observation.capturedAt)),
-				observedAt: Self.seconds(startedAt.duration(to: .now))))
+			verdict = gate.update(
+				.init(
+					sample: Self.sampleKind(observation.verdict), frameID: observation.frameID,
+					capturedAt: Self.seconds(startedAt.duration(to: observation.capturedAt)),
+					observedAt: Self.seconds(startedAt.duration(to: .now))))
 			if verdict == .present || verdict == .absent {
 				wake()
 			}
@@ -280,14 +292,17 @@ package final class PresenceWatcher {
 
 		while ContinuousClock.now < deadline {
 			guard !Task.isCancelled,
-				decision(generation: expected, session: session, absenceProven: true).allowsLock else { return nil }
+				decision(generation: expected, session: session, absenceProven: true).allowsLock
+			else { return nil }
 			if startupFinished && camera.state != .running { return nil }
 			if verdict == .present { return nil }
 			if verdict == .absent {
 				guard camera.state == .running, camera.absence == .noFace,
-					let capturedAt = camera.lastFrameCapturedAt else { return nil }
+					let capturedAt = camera.lastFrameCapturedAt
+				else { return nil }
 				let now = ContinuousClock.now
-				return capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge ? capturedAt : nil
+				return capturedAt <= now && capturedAt.duration(to: now) <= CameraFrameLease.maximumAge
+					? capturedAt : nil
 			}
 			if !receivedFrame && ContinuousClock.now >= evidenceDeadline { return nil }
 			let nextCheckpoint = receivedFrame ? deadline : min(evidenceDeadline, deadline)
@@ -367,7 +382,9 @@ package final class PresenceWatcher {
 					?? (assertion["AssertionType"] as? String)
 				if let type, watching.contains(type) {
 					let level = assertion[kIOPMAssertionLevelKey as String] as? NSNumber
-					if (level?.uint32Value ?? UInt32(kIOPMAssertionLevelOn)) != UInt32(kIOPMAssertionLevelOff) { return true }
+					if (level?.uint32Value ?? UInt32(kIOPMAssertionLevelOn)) != UInt32(kIOPMAssertionLevelOff) {
+						return true
+					}
 				}
 			}
 		}

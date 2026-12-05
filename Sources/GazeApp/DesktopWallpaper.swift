@@ -333,7 +333,8 @@ package final class DesktopWallpaper {
 			let cgImage = await Self.blurredCGImage(contentsOf: request.url)
 			guard !Task.isCancelled, let self,
 				!self.activeTokenIDs.isEmpty,
-				self.loadGate.pendingRequest == request else { return }
+				self.loadGate.pendingRequest == request
+			else { return }
 			let blurred = cgImage.map {
 				NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height))
 			}
@@ -424,8 +425,9 @@ package final class DesktopWallpaper {
 
 		let store = support.appendingPathComponent("Store/Index.plist")
 		// The 2s poll re-reads this plist from disk; skip the parse when it is unchanged.
-		let mtime = (try? FileManager.default.attributesOfItem(atPath: store.path))?[
-			.modificationDate] as? Date
+		let mtime =
+			(try? FileManager.default.attributesOfItem(atPath: store.path))?[
+				.modificationDate] as? Date
 		let snapshot = aerialCache.withLock { $0 }
 		if let mtime, mtime == snapshot.lastIndexMtime {
 			if let cached = snapshot.lastAerialResult,
@@ -473,7 +475,8 @@ package final class DesktopWallpaper {
 				let assetID = config["assetID"] as? String
 			else { continue }
 
-			let thumbnail = support
+			let thumbnail =
+				support
 				.appendingPathComponent("aerials/thumbnails")
 				.appendingPathComponent("\(assetID).png")
 			if FileManager.default.fileExists(atPath: thumbnail.path) {
@@ -513,7 +516,8 @@ package final class DesktopWallpaper {
 		// visual softness of a heavily blurred backdrop.
 		let extent = source.extent
 		let scale = min(1.0, 640.0 / extent.width)
-		let scaled = scale < 1.0
+		let scaled =
+			scale < 1.0
 			? source.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
 			: source
 
@@ -526,7 +530,8 @@ package final class DesktopWallpaper {
 		blur.radius = Float(34.0 * (640.0 / 1400.0))
 
 		guard !Task.isCancelled,
-			let output = blur.outputImage?.cropped(to: scaled.extent) else { return nil }
+			let output = blur.outputImage?.cropped(to: scaled.extent)
+		else { return nil }
 		guard !Task.isCancelled,
 			let cgImage = sharedCIContext.createCGImage(output, from: scaled.extent)
 		else { return nil }

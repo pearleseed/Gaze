@@ -36,7 +36,9 @@ package final class NotchCapsuleModel {
 		/// the panel is drawn by an `NSHostingView` in a different process context from the
 		/// watcher that picks the action, and a shared observable across that boundary is a
 		/// great deal of machinery for one short string.
-		case challenge(prompt: String, symbol: String, hintX: CGFloat, hintY: CGFloat, pulses: Bool, isReturningToRest: Bool = false)
+		case challenge(
+			prompt: String, symbol: String, hintX: CGFloat, hintY: CGFloat, pulses: Bool,
+			isReturningToRest: Bool = false)
 		/// The password has been submitted and macOS has not confirmed the unlock yet.
 		/// Waiting, neutrally: the padlock stays closed and there is no tick.
 		///

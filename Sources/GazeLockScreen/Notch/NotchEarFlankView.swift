@@ -108,9 +108,11 @@ extension NotchCapsule {
 	}
 
 	private var earFace: some View {
-		NotchFaceMark(phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
-			colour: model.animationColour, active: model.isExpanded && !isCompactPhase)
-			.frame(width: EarFlankMetrics.faceSize, height: EarFlankMetrics.faceSize)
+		NotchFaceMark(
+			phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
+			colour: model.animationColour, active: model.isExpanded && !isCompactPhase
+		)
+		.frame(width: EarFlankMetrics.faceSize, height: EarFlankMetrics.faceSize)
 	}
 
 	private var earShape: RoundedRectangle {

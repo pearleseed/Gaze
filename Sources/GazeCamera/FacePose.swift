@@ -51,7 +51,8 @@ package struct FacePose: Sendable, Equatable {
 	/// measurement" from "frontal" checks the axis source, not this.
 	package static let zero = FacePose(yaw: 0, pitch: 0, roll: 0)
 
-	static let unavailable = FacePose(yaw: .nan, pitch: .nan, roll: .nan,
+	static let unavailable = FacePose(
+		yaw: .nan, pitch: .nan, roll: .nan,
 		yawSource: .unavailable, pitchSource: .unavailable, rollSource: .unavailable)
 
 	/// Clockwise from up, in the mirrored preview's coordinates.
@@ -81,9 +82,11 @@ package struct FacePose: Sendable, Equatable {
 			return (.nan, .unavailable)
 		}
 		let (yaw, yawSource) = pick(visionYaw, estimatedValue: estimate.yaw, estimatedSource: estimate.yawSource)
-		let (pitch, pitchSource) = pick(visionPitch, estimatedValue: estimate.pitch, estimatedSource: estimate.pitchSource)
+		let (pitch, pitchSource) = pick(
+			visionPitch, estimatedValue: estimate.pitch, estimatedSource: estimate.pitchSource)
 		let (roll, rollSource) = pick(visionRoll, estimatedValue: estimate.roll, estimatedSource: estimate.rollSource)
-		return FacePose(yaw: yaw, pitch: pitch, roll: roll,
+		return FacePose(
+			yaw: yaw, pitch: pitch, roll: roll,
 			yawSource: yawSource, pitchSource: pitchSource, rollSource: rollSource)
 	}
 
@@ -94,7 +97,8 @@ package struct FacePose: Sendable, Equatable {
 	/// they don't. Roll needs both pupils; yaw and pitch additionally need the nose
 	/// and a usable interocular distance.
 	package static func estimate(from landmarks: VNFaceLandmarks2D) -> FacePose {
-		estimate(leftPupil: landmarks.leftPupil?.normalizedPoints.first,
+		estimate(
+			leftPupil: landmarks.leftPupil?.normalizedPoints.first,
 			rightPupil: landmarks.rightPupil?.normalizedPoints.first,
 			nose: landmarks.nose?.normalizedPoints)
 	}
@@ -105,7 +109,8 @@ package struct FacePose: Sendable, Equatable {
 		if let leftPupil, let rightPupil,
 			leftPupil.x.isFinite, leftPupil.y.isFinite,
 			rightPupil.x.isFinite, rightPupil.y.isFinite,
-			hypot(rightPupil.x - leftPupil.x, rightPupil.y - leftPupil.y) > 0.001 {
+			hypot(rightPupil.x - leftPupil.x, rightPupil.y - leftPupil.y) > 0.001
+		{
 			let value = Double(atan2(rightPupil.y - leftPupil.y, rightPupil.x - leftPupil.x))
 			if value.isFinite {
 				roll = value
@@ -113,14 +118,16 @@ package struct FacePose: Sendable, Equatable {
 			}
 		}
 		guard let leftPupil, let rightPupil, let nose, !nose.isEmpty else {
-			return FacePose(yaw: .nan, pitch: .nan, roll: roll,
+			return FacePose(
+				yaw: .nan, pitch: .nan, roll: roll,
 				yawSource: .unavailable, pitchSource: .unavailable, rollSource: rollSource)
 		}
 		let eyeMidX = (leftPupil.x + rightPupil.x) / 2
 		let eyeMidY = (leftPupil.y + rightPupil.y) / 2
 		let interocular = hypot(rightPupil.x - leftPupil.x, rightPupil.y - leftPupil.y)
 		guard interocular.isFinite, interocular > 0.001 else {
-			return FacePose(yaw: .nan, pitch: .nan, roll: roll,
+			return FacePose(
+				yaw: .nan, pitch: .nan, roll: roll,
 				yawSource: .unavailable, pitchSource: .unavailable, rollSource: rollSource)
 		}
 		let noseX = nose.map(\.x).reduce(0, +) / CGFloat(nose.count)

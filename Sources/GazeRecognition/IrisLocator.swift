@@ -66,12 +66,15 @@ package enum IrisLocator {
 		Task.detached(priority: .userInitiated) {
 			_ = slot.warmUpOnce { model in
 				var buffer: CVPixelBuffer?
-				guard CVPixelBufferCreate(
-					kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
-					[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer
-				) == kCVReturnSuccess,
+				guard
+					CVPixelBufferCreate(
+						kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
+						[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer
+					) == kCVReturnSuccess,
 					let buffer,
-					let input = try? MLDictionaryFeatureProvider(dictionary: ["eye": MLFeatureValue(pixelBuffer: buffer)])
+					let input = try? MLDictionaryFeatureProvider(dictionary: [
+						"eye": MLFeatureValue(pixelBuffer: buffer)
+					])
 				else { return false }
 				return (try? model.prediction(from: input)) != nil
 			}
@@ -146,9 +149,10 @@ package enum IrisLocator {
 		let offsets = eyes.compactMap { outline, mirrored -> Gaze? in
 			guard let outline, outline.count >= 3 else { return nil }
 			// Vision image coordinates: origin bottom-left, like Core Image's.
-			let points = outline.map { p in
-				CGPoint(x: (sample.boundingBox.minX + p.x * sample.boundingBox.width) * size.width,
-					y: (sample.boundingBox.minY + p.y * sample.boundingBox.height) * size.height)
+			let points = outline.map { point in
+				CGPoint(
+					x: (sample.boundingBox.minX + point.x * sample.boundingBox.width) * size.width,
+					y: (sample.boundingBox.minY + point.y * sample.boundingBox.height) * size.height)
 			}
 			return offset(eye: points, in: image, mirrored: mirrored, scratch: &scratch)
 		}
@@ -157,10 +161,14 @@ package enum IrisLocator {
 		return Gaze(x: offsets.map(\.x).reduce(0, +) / n, y: offsets.map(\.y).reduce(0, +) / n)
 	}
 
-	private static func offset(eye points: [CGPoint], in source: CIImage, mirrored: Bool, scratch: inout Scratch) -> Gaze? {
-		let xs = points.map(\.x), ys = points.map(\.y)
-		guard let minX = xs.min(), let maxX = xs.max(), let minY = ys.min(), let maxY = ys.max(),
-			maxX - minX >= 6 else { return nil }
+	private static func offset(eye points: [CGPoint], in source: CIImage, mirrored: Bool, scratch: inout Scratch)
+		-> Gaze?
+	{
+		let xValues = points.map(\.x)
+		let yValues = points.map(\.y)
+		guard let minX = xValues.min(), let maxX = xValues.max(), let minY = yValues.min(), let maxY = yValues.max(),
+			maxX - minX >= 6
+		else { return nil }
 		let centre = CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
 		// Sized by eye width, not height, so narrow eyes still get a full-size crop.
 		let span = (maxX - minX) * cropScale
@@ -175,17 +183,21 @@ package enum IrisLocator {
 			image = image.transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -CGFloat(side), y: 0))
 		}
 		FaceAligner.sharedCIContext.render(image, to: target)
-		guard let output = slot.ifLoaded({ model in
-			try? model.prediction(from: MLDictionaryFeatureProvider(dictionary: ["eye": MLFeatureValue(pixelBuffer: target)]))
-		}) ?? nil,
+		guard
+			let output = slot.ifLoaded({ model in
+				try? model.prediction(
+					from: MLDictionaryFeatureProvider(dictionary: ["eye": MLFeatureValue(pixelBuffer: target)]))
+			}).flatMap({ $0 }),
 			let irisArray = output.featureValue(for: "iris")?.multiArrayValue,
 			let contourArray = output.featureValue(for: "contour")?.multiArrayValue,
-			irisArray.count >= 15, contourArray.count >= 16 * 3 else { return nil }
+			irisArray.count >= 15, contourArray.count >= 16 * 3
+		else { return nil }
 		let iris = CoreMLEmbedder.extractFloats(from: irisArray)
 		let contour = CoreMLEmbedder.extractFloats(from: contourArray)
 		// Contour points 0...15 are the lid outline. Its extremes are the eye corners,
 		// and its mean height is the eye's middle.
-		var cornerMin = Double.greatestFiniteMagnitude, cornerMax = -Double.greatestFiniteMagnitude
+		var cornerMin = Double.greatestFiniteMagnitude
+		var cornerMax = -Double.greatestFiniteMagnitude
 		var lidY = 0.0
 		for index in 0..<16 {
 			let x = Double(contour[index * 3])
@@ -196,7 +208,8 @@ package enum IrisLocator {
 		let width = cornerMax - cornerMin
 		guard width > 4 else { return nil }
 		// Average the centre point with the middle of the four edge points.
-		var edgeX = 0.0, edgeY = 0.0
+		var edgeX = 0.0
+		var edgeY = 0.0
 		for index in 1...4 {
 			edgeX += Double(iris[index * 3]) / 4
 			edgeY += Double(iris[index * 3 + 1]) / 4
@@ -204,7 +217,8 @@ package enum IrisLocator {
 		let irisX = (Double(iris[0]) + edgeX) / 2
 		let irisY = (Double(iris[1]) + edgeY) / 2
 		// The crop is rendered upright, so the model's y runs down the eye: up is negative.
-		let gaze = Gaze(x: (irisX - (cornerMin + cornerMax) / 2) / width * (mirrored ? -1 : 1),
+		let gaze = Gaze(
+			x: (irisX - (cornerMin + cornerMax) / 2) / width * (mirrored ? -1 : 1),
 			y: -(irisY - lidY) / width)
 		return gaze.x.isFinite && gaze.y.isFinite ? gaze : nil
 	}
@@ -212,8 +226,11 @@ package enum IrisLocator {
 	private static func scratchBuffer(in scratch: inout Scratch) -> CVPixelBuffer? {
 		if let buffer = scratch.buffer { return buffer }
 		var buffer: CVPixelBuffer?
-		guard CVPixelBufferCreate(kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
-			[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer) == kCVReturnSuccess else { return nil }
+		guard
+			CVPixelBufferCreate(
+				kCFAllocatorDefault, side, side, kCVPixelFormatType_32BGRA,
+				[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &buffer) == kCVReturnSuccess
+		else { return nil }
 		scratch.buffer = buffer
 		return buffer
 	}

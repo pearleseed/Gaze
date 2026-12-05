@@ -100,13 +100,16 @@ package final class LockScreenShoot {
 				if movements {
 					// `--shoot-follow-light` asks for Follow the light instead: the edge light on
 					// each side in turn, the same prompts LockWatcher presents.
-					let actions: [LivenessChallenge.Action] = CommandLine.arguments.contains("--shoot-follow-light")
+					let actions: [LivenessChallenge.Action] =
+						CommandLine.arguments.contains("--shoot-follow-light")
 						? [.lookLeft, .lookRight] : [.turnLeft, .blink]
 					for (index, action) in actions.enumerated() {
 						let hint = action.hint
-						capsule.update(phase: .challenge(
-							prompt: NotchCapsuleModel.Phase.outwardPrompt(action.prompt, completedActions: index, requiredActions: 2),
-							symbol: action.symbol, hintX: hint.x, hintY: hint.y, pulses: hint.pulses))
+						capsule.update(
+							phase: .challenge(
+								prompt: NotchCapsuleModel.Phase.outwardPrompt(
+									action.prompt, completedActions: index, requiredActions: 2),
+								symbol: action.symbol, hintX: hint.x, hintY: hint.y, pulses: hint.pulses))
 						if action.isLook {
 							// No camera here, so start the light's clock by hand after the lead-in:
 							// it then glides out and back exactly as it does for a real unlock.
@@ -118,8 +121,11 @@ package final class LockScreenShoot {
 							try? await Task.sleep(for: .seconds(2.2))
 						}
 						if action == .turnLeft || action == .lookLeft {
-							capsule.update(phase: .challenge(prompt: action == .lookLeft ? "Look back at the middle" : "Return to your starting position",
-								symbol: "viewfinder", hintX: 0, hintY: 0, pulses: false, isReturningToRest: true))
+							capsule.update(
+								phase: .challenge(
+									prompt: action == .lookLeft
+										? "Look back at the middle" : "Return to your starting position",
+									symbol: "viewfinder", hintX: 0, hintY: 0, pulses: false, isReturningToRest: true))
 							try? await Task.sleep(for: .seconds(0.9))
 						}
 					}
@@ -172,11 +178,7 @@ package struct LockScreenShootView: View {
 
 			if let image = Self.base {
 				Image(nsImage: image)
-					.resizable()
-					// `.fill`, so a still captured at a different resolution than the screen
-					// it is shown on covers rather than letterboxes. At matching resolution
-					// — the normal case — this is a 1:1 draw.
-					.aspectRatio(contentMode: .fill)
+					.resizable().scaledToFill()
 			} else {
 				// Nothing to show and nothing to invent. A black screen with the capsule on
 				// it is at least honest about being a preview.

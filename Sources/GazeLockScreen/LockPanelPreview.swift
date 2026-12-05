@@ -25,7 +25,8 @@ package enum LockPanelPreview {
 		}
 		guard let out = value(for: "--preview-lockscreen-panel=") else { return }
 		GazeCompanionSnapshotState.isRendering = true
-		let wallpaperURL = value(for: "--preview-wallpaper=").map(URL.init(fileURLWithPath:))
+		let wallpaperURL =
+			value(for: "--preview-wallpaper=").map(URL.init(fileURLWithPath:))
 			?? NSScreen.main.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
 		guard let wallpaperURL, let wallpaper = GlassBackdrop.loadImage(wallpaperURL) else {
 			FileHandle.standardError.write(Data("No wallpaper image to render over.\n".utf8))
@@ -40,11 +41,12 @@ package enum LockPanelPreview {
 		let canvas = CGRect(x: (screen.width - 640) / 2, y: 0, width: 640, height: 330)
 
 		let model = NotchCapsuleModel()
-		model.style = switch value(for: "--preview-style=") {
-		case "semi": .semiLiquidGlass
-		case "normal": .normal
-		default: .liquidGlass
-		}
+		model.style =
+			switch value(for: "--preview-style=") {
+			case "semi": .semiLiquidGlass
+			case "normal": .normal
+			default: .liquidGlass
+			}
 		model.shape = value(for: "--preview-shape=") == "attached" ? .attached : .island
 		model.phase = .scanning
 		model.isExpanded = true
@@ -53,7 +55,8 @@ package enum LockPanelPreview {
 		model.backdrop = GlassBackdrop.make(from: wallpaper, canvas: screen, rect: canvas)
 
 		let panelWidth = cutout * 1.56
-		let panelHeight = notchHeight
+		let panelHeight =
+			notchHeight
 			+ (model.shape == .island ? IslandMetrics.dropHeight(cutoutWidth: cutout) : ConnectedMetrics.dropHeight)
 		let view = ZStack(alignment: .top) {
 			Image(decorative: wallpaper, scale: 1)
@@ -65,8 +68,9 @@ package enum LockPanelPreview {
 				.clipped()
 			NotchCapsule(
 				model: model, width: panelWidth, height: panelHeight,
-				notchInset: notchHeight, cutoutWidth: cutout, hasNotch: true)
-				.frame(width: panelWidth, height: panelHeight)
+				notchInset: notchHeight, cutoutWidth: cutout, hasNotch: true
+			)
+			.frame(width: panelWidth, height: panelHeight)
 			UnevenRoundedRectangle(bottomLeadingRadius: 9, bottomTrailingRadius: 9)
 				.fill(.black)
 				.frame(width: cutout, height: notchHeight)
@@ -79,19 +83,21 @@ package enum LockPanelPreview {
 	}
 
 	private static func renderPlayer(to out: String) -> Never {
-		let appearance = value(for: "--preview-appearance=")
+		let appearance =
+			value(for: "--preview-appearance=")
 			.flatMap(Preferences.AppTheme.init(rawValue:)) ?? Preferences.shared.appTheme
 		let systemAppearance = NSApplication.shared.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua])
 		let colorScheme = appearance.colorScheme ?? (systemAppearance == .darkAqua ? .dark : .light)
 		let view = LockScreenPlayer(
 			title: "I Lived", artist: "OneRepublic", isPlaying: true,
 			elapsed: 31, duration: 234, appearance: appearance,
-			onPrevious: {}, onTogglePlayback: {}, onNext: {}, onSeek: { _ in })
-			.padding(36)
-			.background {
-				LinearGradient(colors: [.indigo, .teal.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing)
-			}
-			.environment(\.colorScheme, colorScheme)
+			onPrevious: {}, onTogglePlayback: {}, onNext: {}, onSeek: { _ in }
+		)
+		.padding(36)
+		.background {
+			LinearGradient(colors: [.indigo, .teal.opacity(0.75)], startPoint: .topLeading, endPoint: .bottomTrailing)
+		}
+		.environment(\.colorScheme, colorScheme)
 		render(view, to: out)
 	}
 

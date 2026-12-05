@@ -81,7 +81,8 @@ enum AppFillTargets {
 		let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
 		guard pid > 1, SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess,
 			let requirement, SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess,
-			let guest else { return false }
+			let guest
+		else { return false }
 		return SecCodeCheckValidity(guest, [], requirement) == errSecSuccess
 	}
 }

@@ -21,7 +21,8 @@ public enum FinderLockMenu {
 	/// The selection's bundle ID when it is a single .app, else nil.
 	public static func bundleID(forAppURL url: URL) -> String? {
 		guard url.pathExtension == "app" else { return nil }
-		return (CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any])?[kCFBundleIdentifierKey as String] as? String
+		return (CFBundleCopyInfoDictionaryForURL(url as CFURL) as? [String: Any])?[kCFBundleIdentifierKey as String]
+			as? String
 	}
 
 	public static func toggleURL(for bundleID: String) -> URL? {

@@ -95,16 +95,16 @@ package struct UnlockAttempt: Codable, Identifiable, Sendable {
 	}
 
 	package struct Steps: Codable, Equatable, Sendable {
-		package var camera: TimeInterval? = nil
-		package var recognise: TimeInterval? = nil
-		package var check: TimeInterval? = nil
-		package var macOS: TimeInterval? = nil
+		package var camera: TimeInterval?
+		package var recognise: TimeInterval?
+		package var check: TimeInterval?
+		package var macOS: TimeInterval?
 		/// Seconds from the movement prompt appearing to it being completed.
-		package var movement: TimeInterval? = nil
+		package var movement: TimeInterval?
 		/// The prompt text shown for the movement challenge.
-		package var movementPrompt: String? = nil
+		package var movementPrompt: String?
 		/// Per-pass Follow-the-light scores, oldest first. Optional so older logs still decode.
-		package var lookPasses: [String]? = nil
+		package var lookPasses: [String]?
 
 		package init(
 			camera: TimeInterval? = nil,
@@ -208,10 +208,12 @@ package actor UnlockAttemptStorageActor {
 	}
 
 	private func removeAllJPEGFilesInDirectory() {
-		guard let contents = try? FileManager.default.contentsOfDirectory(
-			at: directoryURL,
-			includingPropertiesForKeys: nil
-		) else { return }
+		guard
+			let contents = try? FileManager.default.contentsOfDirectory(
+				at: directoryURL,
+				includingPropertiesForKeys: nil
+			)
+		else { return }
 		for url in contents where url.pathExtension.lowercased() == "jpg" {
 			try? FileManager.default.removeItem(at: url)
 		}
@@ -260,9 +262,9 @@ package final class UnlockAttemptLog {
 	private static let capturesPhotosKey = "captureAttemptPhotos"
 	private static let maxAttempts = 50
 	private static let retentionDays = 30
-	private nonisolated static let photoLongSide: CGFloat = 800
-	private nonisolated static let photoQuality = 0.8
-	private nonisolated static let jpegCIContext = CIContext(options: [.cacheIntermediates: false])
+	nonisolated private static let photoLongSide: CGFloat = 800
+	nonisolated private static let photoQuality = 0.8
+	nonisolated private static let jpegCIContext = CIContext(options: [.cacheIntermediates: false])
 
 	package private(set) var attempts: [UnlockAttempt] = []
 	// Not observed: filling it while a row draws must not make the list draw again.
@@ -299,7 +301,8 @@ package final class UnlockAttemptLog {
 		self.encodeJPEG = encodeJPEG ?? { Self.jpegData(from: $0) }
 
 		if let raw = defaults.string(forKey: Self.photoPolicyKey),
-			let saved = PhotoPolicy(rawValue: raw) {
+			let saved = PhotoPolicy(rawValue: raw)
+		{
 			photoPolicy = saved
 		} else if defaults.bool(forKey: Self.capturesPhotosKey) {
 			photoPolicy = .whenNotGaze
@@ -309,7 +312,8 @@ package final class UnlockAttemptLog {
 		// A tiny JSON read, once, so the section never flashes empty on launch.
 		// Everything heavier — photos, writes, pruning — happens off the main actor.
 		let listURL = resolvedDirectory.appendingPathComponent("attempts.json")
-		let loaded = (try? Data(contentsOf: listURL))
+		let loaded =
+			(try? Data(contentsOf: listURL))
 			.flatMap { try? JSONDecoder().decode([UnlockAttempt].self, from: $0) } ?? []
 		let cutoff = Date().addingTimeInterval(TimeInterval(-Self.retentionDays * 24 * 60 * 60))
 		let kept = loaded.filter { $0.date >= cutoff }.prefix(Self.maxAttempts)
@@ -327,18 +331,22 @@ package final class UnlockAttemptLog {
 	/// Records one attempt. Never throws, never blocks: the photo conversion and
 	/// every write happen off the main actor through `UnlockAttemptStorageActor`.
 	/// Safe to call on the unlock path.
-	package func record(_ result: UnlockAttempt.Result, duration: TimeInterval? = nil, steps: UnlockAttempt.Steps? = nil,
+	package func record(
+		_ result: UnlockAttempt.Result, duration: TimeInterval? = nil, steps: UnlockAttempt.Steps? = nil,
 		photo: CVPixelBuffer? = nil, reason: UnlockAttempt.Reason? = nil,
 		bestScore: Float? = nil, threshold: Float? = nil, framesWithFace: Int? = nil,
 		qualityRejects: Int? = nil, consecutiveFailures: Int? = nil, attemptsRemaining: Int? = nil,
-		endReason: String? = nil) {
+		endReason: String? = nil
+	) {
 		let id = UUID()
-		let keepsPhoto = photo != nil
+		let keepsPhoto =
+			photo != nil
 			&& (photoPolicy == .always || (photoPolicy == .whenNotGaze && result != .unlocked))
 		// Scores, counters and the end tag are filed on every look that did not
 		// unlock. Unlocks keep the record they already had: duration and steps.
 		let isUnlock = result == .unlocked
-		let attempt = UnlockAttempt(id: id, date: Date(), result: result, reason: reason, duration: duration,
+		let attempt = UnlockAttempt(
+			id: id, date: Date(), result: result, reason: reason, duration: duration,
 			photoFile: keepsPhoto ? "\(id.uuidString).jpg" : nil, steps: steps,
 			bestScore: isUnlock ? nil : bestScore, threshold: isUnlock ? nil : threshold,
 			framesWithFace: isUnlock ? nil : framesWithFace, qualityRejects: isUnlock ? nil : qualityRejects,
@@ -347,7 +355,8 @@ package final class UnlockAttemptLog {
 			endReason: isUnlock ? nil : endReason)
 		attempts.insert(attempt, at: 0)
 		if result == .unknownFace || result == .spoofRejected {
-			IntruderNotice.shared.noteAttempt(at: attempt.date,
+			IntruderNotice.shared.noteAttempt(
+				at: attempt.date,
 				photo: attempt.photoFile.map { directoryURL.appendingPathComponent($0) })
 		}
 		var trimmedFiles: [String] = []
@@ -542,19 +551,19 @@ package final class UnlockAttemptLog {
 		}
 	}
 
-	private nonisolated static func defaultDirectory() -> URL {
+	nonisolated private static func defaultDirectory() -> URL {
 		let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
 		return support.appendingPathComponent("Gaze/Attempts", isDirectory: true)
 	}
 
-	private nonisolated static func decodeThumbnailCGImage(at url: URL) -> CGImage? {
+	nonisolated private static func decodeThumbnailCGImage(at url: URL) -> CGImage? {
 		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
 		let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
 		return CGImageSourceCreateImageAtIndex(source, 0, options)
 	}
 
 	/// JPEG at 0.8 quality, scaled so the long side is at most 800 px.
-	private nonisolated static func jpegData(from pixelBuffer: CVPixelBuffer) -> Data? {
+	nonisolated private static func jpegData(from pixelBuffer: CVPixelBuffer) -> Data? {
 		var image = CIImage(cvPixelBuffer: pixelBuffer)
 		let longSide = max(image.extent.width, image.extent.height)
 		if longSide > photoLongSide {
@@ -565,7 +574,8 @@ package final class UnlockAttemptLog {
 		let data = NSMutableData()
 		guard let destination = CGImageDestinationCreateWithData(data, UTType.jpeg.identifier as CFString, 1, nil)
 		else { return nil }
-		CGImageDestinationAddImage(destination, cgImage,
+		CGImageDestinationAddImage(
+			destination, cgImage,
 			[kCGImageDestinationLossyCompressionQuality as String: photoQuality] as CFDictionary)
 		guard CGImageDestinationFinalize(destination) else { return nil }
 		return data as Data

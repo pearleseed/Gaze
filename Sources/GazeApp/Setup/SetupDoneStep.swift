@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeTourKit
+import SwiftUI
 
 /// What setup could not finish, read at the moment the last screen is shown.
 struct SetupUnfinished: Equatable {
@@ -61,10 +61,10 @@ struct SetupDoneStep: View {
 	/// Opens Gaze Settings so a partial setup can be finished there. Nil where there
 	/// is nothing to open (previews, tests): the screen stays a single button.
 	/// Ignored on failure and add-face runs, which keep their existing buttons.
-	var onOpenSettings: (() -> Void)? = nil
+	var onOpenSettings: (() -> Void)?
 	/// Opens the recognition check without locking the Mac. Only shown after a
 	/// complete first-run setup; nil keeps existing callers and previews unchanged.
-	var onTestRecognition: (() -> Void)? = nil
+	var onTestRecognition: (() -> Void)?
 
 	private var didFail: Bool { failure != nil }
 
@@ -73,12 +73,15 @@ struct SetupDoneStep: View {
 	/// Only a partial first-run setup: the face saved but the password or
 	/// Accessibility skipped. Complete, failed and add-face runs keep their
 	/// existing buttons, and a nil opener means a single Done button.
-	static func showsFinishInSettings(failed: Bool, unfinished: SetupUnfinished, isAddingFace: Bool, canOpenSettings: Bool) -> Bool {
+	static func showsFinishInSettings(
+		failed: Bool, unfinished: SetupUnfinished, isAddingFace: Bool, canOpenSettings: Bool
+	) -> Bool {
 		canOpenSettings && !failed && !isAddingFace && !unfinished.isComplete
 	}
 
 	private var showsSettingsAction: Bool {
-		Self.showsFinishInSettings(failed: didFail, unfinished: unfinished, isAddingFace: isAddingFace, canOpenSettings: onOpenSettings != nil)
+		Self.showsFinishInSettings(
+			failed: didFail, unfinished: unfinished, isAddingFace: isAddingFace, canOpenSettings: onOpenSettings != nil)
 	}
 
 	private var showsRecognitionAction: Bool {

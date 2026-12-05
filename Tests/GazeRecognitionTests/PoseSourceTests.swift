@@ -95,13 +95,16 @@ struct PoseSourceTests {
 		]
 		for (l, r) in degenerateEyes {
 			let pose = FacePose.estimate(leftPupil: l, rightPupil: r, nose: nose)
-			#expect(pose.yawSource == .unavailable && pose.pitchSource == .unavailable && pose.rollSource == .unavailable)
+			#expect(
+				pose.yawSource == .unavailable && pose.pitchSource == .unavailable && pose.rollSource == .unavailable)
 			#expect(pose.yaw.isNaN && pose.pitch.isNaN && pose.roll.isNaN)
 		}
 		for missingNose in [nil, []] as [[CGPoint]?] {
 			let pose = FacePose.estimate(leftPupil: left, rightPupil: right, nose: missingNose)
 			#expect(pose.yaw.isNaN && pose.pitch.isNaN && pose.roll == 0)
-			#expect(pose.yawSource == .unavailable && pose.pitchSource == .unavailable && pose.rollSource == .landmarkEstimate)
+			#expect(
+				pose.yawSource == .unavailable && pose.pitchSource == .unavailable
+					&& pose.rollSource == .landmarkEstimate)
 		}
 		let measured = FacePose.estimate(leftPupil: left, rightPupil: right, nose: nose)
 		#expect(measured.yawSource == .landmarkEstimate && measured.pitchSource == .landmarkEstimate)
@@ -115,7 +118,10 @@ struct PoseSourceTests {
 		for _ in 0..<2 { feed(left, yaw: 0.35) }
 		#expect(left.isReturningToRest && !left.isComplete)
 		#expect(left.guidancePrompt == "Return to your starting position")
-		#expect(abs(try #require(left.poseMeasurement(yaw: 0.35, pitch: 0, yawSource: .vision, pitchSource: .vision)).returnTolerance - 0.10) < 0.000001)
+		#expect(
+			abs(
+				try #require(left.poseMeasurement(yaw: 0.35, pitch: 0, yawSource: .vision, pitchSource: .vision))
+					.returnTolerance - 0.10) < 0.000001)
 		let done = feed(left, yaw: 0.0)
 		#expect(left.isComplete && !done.poseSourceInvalidated)
 
@@ -130,7 +136,10 @@ struct PoseSourceTests {
 		for _ in 0..<3 { prepare(nod, yaw: 0, pitch: 0.0) }
 		for _ in 0..<2 { feed(nod, yaw: 0, pitch: 0.22) }
 		#expect(nod.isReturningToRest)
-		#expect(abs(try #require(nod.poseMeasurement(yaw: 0, pitch: 0.22, yawSource: .vision, pitchSource: .vision)).returnTolerance - 0.06) < 0.000001)
+		#expect(
+			abs(
+				try #require(nod.poseMeasurement(yaw: 0, pitch: 0.22, yawSource: .vision, pitchSource: .vision))
+					.returnTolerance - 0.06) < 0.000001)
 		feed(nod, yaw: 0, pitch: 0.0)
 		#expect(nod.isComplete)
 
@@ -282,7 +291,9 @@ struct PoseSourceTests {
 		for _ in 0..<3 { prepare(diag, yaw: 0.2) }
 		let same = try #require(diag.poseMeasurement(yaw: 0.55, pitch: 0, yawSource: .vision, pitchSource: .vision))
 		#expect(abs(same.offset - 0.35) < 0.000001)
-		#expect(diag.poseMeasurement(yaw: 0.55, pitch: 0, yawSource: .landmarkEstimate, pitchSource: .landmarkEstimate) == nil)
+		#expect(
+			diag.poseMeasurement(yaw: 0.55, pitch: 0, yawSource: .landmarkEstimate, pitchSource: .landmarkEstimate)
+				== nil)
 		#expect(diag.poseMeasurement(yaw: 0.55, pitch: 0, yawSource: .unavailable, pitchSource: .vision) == nil)
 		#expect(!diag.isReturningToRest)
 		let blink = LivenessChallenge(action: .blink)

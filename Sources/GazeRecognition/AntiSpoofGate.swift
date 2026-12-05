@@ -93,7 +93,10 @@ package struct AntiSpoofGate: Sendable {
 		evaluate(sample, contextCrop: nil).decision
 	}
 
-	package func evaluate(_ sample: FaceSample, contextCrop: CVPixelBuffer?) -> (decision: Decision, confidence: Float?) {
+	package func evaluate(
+		_ sample: FaceSample,
+		contextCrop: CVPixelBuffer?
+	) -> (decision: Decision, confidence: Float?) {
 		var request: VNCoreMLRequest?
 		return evaluate(sample, contextCrop: contextCrop, handler: nil, reusableRequest: &request)
 	}
@@ -106,7 +109,8 @@ package struct AntiSpoofGate: Sendable {
 	) -> (decision: Decision, confidence: Float?) {
 		let score: Float?
 		if let spoof {
-			if let handler = handler ?? contextCrop.map({ VNImageRequestHandler(cvPixelBuffer: $0, orientation: .up) }) {
+			let cropHandler = contextCrop.map { VNImageRequestHandler(cvPixelBuffer: $0, orientation: .up) }
+			if let handler = handler ?? cropHandler {
 				score = spoof.spoofConfidence(on: handler, reusableRequest: &reusableRequest)
 			} else {
 				score = spoof.spoofConfidence(sample, reusableRequest: &reusableRequest)

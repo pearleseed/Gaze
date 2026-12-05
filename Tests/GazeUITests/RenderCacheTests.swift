@@ -170,17 +170,29 @@ struct RenderCacheTests {
 		)
 		#expect(base == identical)
 
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 2, angle: 0.25, material: .charcoal, opacity: 0.68) != base)
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.5, material: .charcoal, opacity: 0.68) != base)
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .pearl, opacity: 0.68) != base)
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .ink, opacity: 0.68) != base)
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .charcoal, opacity: 1.0) != base)
-		#expect(GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .charcoal, opacity: 0.68, pose: GazeCompanionPose(face: GazeFaceMotion.accepted.stillPose)) != base)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(revision: 2, angle: 0.25, material: .charcoal, opacity: 0.68)
+				!= base)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.5, material: .charcoal, opacity: 0.68) != base
+		)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .pearl, opacity: 0.68) != base)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .ink, opacity: 0.68) != base)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.25, material: .charcoal, opacity: 1.0) != base
+		)
+		#expect(
+			GazeCompanionRenderer.PausedRenderState(
+				revision: 1, angle: 0.25, material: .charcoal, opacity: 0.68,
+				pose: GazeCompanionPose(face: GazeFaceMotion.accepted.stillPose)) != base)
 	}
 
 	@Test func pausedRendererRedrawsWhenPausedPoseOrMotionChangesAtZeroRevision() {
 		let coordinator = GazeCompanionRenderer.Coordinator()
-		let view = TransparentFaceView(frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
+		let view = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
 		view.delegate = coordinator
 
 		func applyMotion(_ motion: GazeFaceMotion) {
@@ -238,24 +250,29 @@ struct RenderCacheTests {
 		#expect(coordinator.shouldRedrawWhenPaused(for: initial) == false)
 
 		// Each field change triggers exactly one redraw
-		let changedAngle = GazeCompanionRenderer.PausedRenderState(revision: 0, angle: 0.4, material: .charcoal, opacity: 0.68)
+		let changedAngle = GazeCompanionRenderer.PausedRenderState(
+			revision: 0, angle: 0.4, material: .charcoal, opacity: 0.68)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedAngle) == true)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedAngle) == false)
 
-		let changedMaterial = GazeCompanionRenderer.PausedRenderState(revision: 0, angle: 0.4, material: .pearl, opacity: 0.68)
+		let changedMaterial = GazeCompanionRenderer.PausedRenderState(
+			revision: 0, angle: 0.4, material: .pearl, opacity: 0.68)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedMaterial) == true)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedMaterial) == false)
 
-		let changedOpacity = GazeCompanionRenderer.PausedRenderState(revision: 0, angle: 0.4, material: .pearl, opacity: 1.0)
+		let changedOpacity = GazeCompanionRenderer.PausedRenderState(
+			revision: 0, angle: 0.4, material: .pearl, opacity: 1.0)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedOpacity) == true)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedOpacity) == false)
 
-		let changedRevision = GazeCompanionRenderer.PausedRenderState(revision: 1, angle: 0.4, material: .pearl, opacity: 1.0)
+		let changedRevision = GazeCompanionRenderer.PausedRenderState(
+			revision: 1, angle: 0.4, material: .pearl, opacity: 1.0)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedRevision) == true)
 		#expect(coordinator.shouldRedrawWhenPaused(for: changedRevision) == false)
 
 		// Verify live TransparentFaceView + Coordinator redraw trigger count
-		let view = TransparentFaceView(frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
+		let view = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
 		view.delegate = coordinator
 
 		let renderer1 = GazeCompanionRenderer(
@@ -294,7 +311,8 @@ struct RenderCacheTests {
 	}
 
 	@Test func transparentFaceViewPausesWhenDetachedHiddenOrMiniaturizedAndResumesOnExpose() {
-		let view = TransparentFaceView(frame: CGRect(x: 0, y: 0, width: 160, height: 160), device: MTLCreateSystemDefaultDevice())
+		let view = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 160, height: 160), device: MTLCreateSystemDefaultDevice())
 		view.wantsContinuousRendering = true
 		#expect(view.isPaused == true)
 
@@ -425,11 +443,12 @@ struct RenderCacheTests {
 		defer { try? FileManager.default.removeItem(at: dir) }
 
 		func writeTinyPNG(named filename: String, color: NSColor) throws -> URL {
-			let rep = try #require(NSBitmapImageRep(
-				bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
-				bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-				colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-			))
+			let rep = try #require(
+				NSBitmapImageRep(
+					bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 4,
+					bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+					colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+				))
 			NSGraphicsContext.saveGraphicsState()
 			NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
 			color.setFill()
@@ -458,13 +477,13 @@ struct RenderCacheTests {
 		let artDir = bundleDir.appendingPathComponent("Contents/Resources/Art", isDirectory: true)
 		try FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
 		let plist = """
-		<?xml version="1.0" encoding="UTF-8"?>
-		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-		<plist version="1.0"><dict>
-			<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.bundlecache</string>
-			<key>CFBundleName</key><string>BundleCacheTest</string>
-		</dict></plist>
-		"""
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+			<plist version="1.0"><dict>
+				<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.bundlecache</string>
+				<key>CFBundleName</key><string>BundleCacheTest</string>
+			</dict></plist>
+			"""
 		try plist.write(to: bundleDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
 		let bundledSource = try writeTinyPNG(named: "bundled-src.png", color: .systemRed)
 		let bundledDest = artDir.appendingPathComponent("cached-art.png")
@@ -479,8 +498,13 @@ struct RenderCacheTests {
 			BundleImageCache.image(forResource: "cached-art", withExtension: "png", subdirectory: "Art", in: testBundle)
 		)
 		#expect(resourceFirst === resourceSecond)
-		#expect(BundleImageCache.image(forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art", in: testBundle) == nil)
-		#expect(BundleImageCache.image(forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art") == nil)
+		#expect(
+			BundleImageCache.image(
+				forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art",
+				in: testBundle) == nil)
+		#expect(
+			BundleImageCache.image(
+				forResource: "nonexistent-\(UUID().uuidString)", withExtension: "png", subdirectory: "Art") == nil)
 	}
 
 	@Test func tourImageCacheReusesImageAcrossRepeatedResourceLookups() throws {
@@ -494,13 +518,13 @@ struct RenderCacheTests {
 		defer { try? FileManager.default.removeItem(at: bundleDir) }
 
 		let plist = """
-		<?xml version="1.0" encoding="UTF-8"?>
-		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-		<plist version="1.0"><dict>
-			<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.tour</string>
-			<key>CFBundleName</key><string>TourTest</string>
-		</dict></plist>
-		"""
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+			<plist version="1.0"><dict>
+				<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.tour</string>
+				<key>CFBundleName</key><string>TourTest</string>
+			</dict></plist>
+			"""
 		try plist.write(to: bundleDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
 
 		let project = URL(fileURLWithPath: #filePath)

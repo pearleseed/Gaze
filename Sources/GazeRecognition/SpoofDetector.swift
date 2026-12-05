@@ -58,9 +58,10 @@ package struct SpoofDetector: Sendable {
 	package func warmUp() {
 		slot.warmUpOnce { model in
 			var buffer: CVPixelBuffer?
-			guard CVPixelBufferCreate(
-				kCFAllocatorDefault, model.side, model.side, kCVPixelFormatType_32BGRA, nil, &buffer
-			) == kCVReturnSuccess,
+			guard
+				CVPixelBufferCreate(
+					kCFAllocatorDefault, model.side, model.side, kCVPixelFormatType_32BGRA, nil, &buffer
+				) == kCVReturnSuccess,
 				let buffer
 			else { return false }
 			let request = Self.makeRequest(model: model.vision)

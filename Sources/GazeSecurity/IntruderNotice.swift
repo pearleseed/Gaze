@@ -33,7 +33,8 @@ package final class IntruderNotice {
 
 	private func screenUnlocked() {
 		guard count > 0, let firstAt else { return }
-		let tries = count, photo = latestPhoto
+		let tries = count
+		let photo = latestPhoto
 		count = 0
 		self.firstAt = nil
 		latestPhoto = nil
@@ -51,7 +52,8 @@ package final class IntruderNotice {
 			let content = UNMutableNotificationContent()
 			content.title = "Someone tried to unlock your Mac"
 			let time = firstAt.formatted(date: .omitted, time: .shortened)
-			content.body = tries == 1
+			content.body =
+				tries == 1
 				? "1 try at \(time) while you were away. See it in Gaze."
 				: "\(tries) tries while you were away, starting at \(time). See them in Gaze."
 			// UNNotificationAttachment moves its file, so it gets a copy.
@@ -61,8 +63,10 @@ package final class IntruderNotice {
 				let copy = FileManager.default.temporaryDirectory
 					.appendingPathComponent("gaze-intruder-\(UUID().uuidString).jpg")
 				if (try? FileManager.default.copyItem(at: photo, to: copy)) != nil {
-					if let attachment = try? UNNotificationAttachment(identifier: "photo", url: copy,
-						options: [UNNotificationAttachmentOptionsTypeHintKey: UTType.jpeg.identifier]) {
+					if let attachment = try? UNNotificationAttachment(
+						identifier: "photo", url: copy,
+						options: [UNNotificationAttachmentOptionsTypeHintKey: UTType.jpeg.identifier])
+					{
 						content.attachments = [attachment]
 					} else {
 						try? FileManager.default.removeItem(at: copy)
@@ -77,7 +81,8 @@ package final class IntruderNotice {
 	private static func isReadableJPEG(_ url: URL) -> Bool {
 		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
 			CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
-			CGImageSourceGetCount(source) > 0 else { return false }
+			CGImageSourceGetCount(source) > 0
+		else { return false }
 		return CGImageSourceCreateImageAtIndex(source, 0, nil) != nil
 	}
 }

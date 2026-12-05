@@ -94,19 +94,24 @@ package struct GlareCue: Sendable {
 		let scaledHeight = max(1, Int((CGFloat(height) * scale).rounded()))
 		let face = CGRect(
 			x: faceRect.minX * scale, y: faceRect.minY * scale,
-			width: faceRect.width * scale, height: faceRect.height * scale)
-			.intersection(CGRect(x: 0, y: 0, width: scaledWidth, height: scaledHeight))
+			width: faceRect.width * scale, height: faceRect.height * scale
+		)
+		.intersection(CGRect(x: 0, y: 0, width: scaledWidth, height: scaledHeight))
 		guard !face.isNull, !face.isEmpty else { return (0, 0) }
 		// Confidence is measured on what is actually analyzed: below ~50 px of face
 		// the cue abstains, ramping to full trust by ~130 px.
 		let confidence = ramp(Float(face.width), floor: abstainFaceWidth, ceiling: trustedFaceWidth)
 		guard confidence > 0 else { return (0, 0) }
-		let minX = Int(face.minX), maxX = Int(face.maxX)
-		let minY = Int(face.minY), maxY = Int(face.maxY)
+		let minX = Int(face.minX)
+		let maxX = Int(face.maxX)
+		let minY = Int(face.minY)
+		let maxY = Int(face.maxY)
 		guard maxX > minX, maxY > minY else { return (0, 0) }
-		let columns = minX..<maxX, rows = minY..<maxY
+		let columns = minX..<maxX
+		let rows = minY..<maxY
 		if allowsDirectScan, scale == 1, CVPixelBufferGetPixelFormatType(crop) == kCVPixelFormatType_32BGRA,
-			!hasColorAttachments(crop), CVPixelBufferLockBaseAddress(crop, .readOnly) == kCVReturnSuccess {
+			!hasColorAttachments(crop), CVPixelBufferLockBaseAddress(crop, .readOnly) == kCVReturnSuccess
+		{
 			defer { CVPixelBufferUnlockBaseAddress(crop, .readOnly) }
 			if let baseAddress = CVPixelBufferGetBaseAddress(crop) {
 				return scan(
@@ -114,9 +119,9 @@ package struct GlareCue: Sendable {
 					columns: columns, rows: rows, confidence: confidence)
 			}
 		}
-		let ci = CIImage(cvPixelBuffer: crop)
-		guard ci.extent.width > 0, ci.extent.height > 0,
-			let full = FaceAligner.sharedCIContext.createCGImage(ci, from: ci.extent),
+		let ciImage = CIImage(cvPixelBuffer: crop)
+		guard ciImage.extent.width > 0, ciImage.extent.height > 0,
+			let full = FaceAligner.sharedCIContext.createCGImage(ciImage, from: ciImage.extent),
 			let context = downsampledRGBA(full, width: scaledWidth, height: scaledHeight),
 			let baseAddress = context.data
 		else { return (0, 0) }
@@ -182,12 +187,13 @@ package struct GlareCue: Sendable {
 	private static func downsampledRGBA(_ image: CGImage, width: Int, height: Int) -> CGContext? {
 		// CIImage has no direct CGImage downscale; go through a bitmap context so the
 		// byte order is exactly RGBA regardless of the camera buffer's layout.
-		guard let context = CGContext(
-			data: nil, width: width, height: height,
-			bitsPerComponent: 8, bytesPerRow: width * 4,
-			space: CGColorSpaceCreateDeviceRGB(),
-			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-				| CGBitmapInfo.byteOrder32Big.rawValue)
+		guard
+			let context = CGContext(
+				data: nil, width: width, height: height,
+				bitsPerComponent: 8, bytesPerRow: width * 4,
+				space: CGColorSpaceCreateDeviceRGB(),
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+					| CGBitmapInfo.byteOrder32Big.rawValue)
 		else { return nil }
 		context.interpolationQuality = .medium
 		context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))

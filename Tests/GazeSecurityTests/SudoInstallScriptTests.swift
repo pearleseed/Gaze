@@ -1,8 +1,8 @@
 import Darwin
 import Foundation
 import GazeSecurity
-import os
 import Testing
+import os
 
 @Suite("Sudo PAM Install & Uninstall Scripts")
 struct SudoInstallScriptTests {
@@ -129,11 +129,11 @@ struct SudoInstallScriptTests {
 		// 1. Askpass retries once on wrong password and transfers special characters verbatim.
 		var attempts: [Int] = []
 		let retryScript = """
-		first=$("$SUDO_ASKPASS") || exit 1
-		[ "$first" = "wrong" ] || exit 2
-		second=$("$SUDO_ASKPASS") || exit 1
-		printf '%s' "$second" > '\(captured)'
-		"""
+			first=$("$SUDO_ASKPASS") || exit 1
+			[ "$first" = "wrong" ] || exit 2
+			second=$("$SUDO_ASKPASS") || exit 1
+			printf '%s' "$second" > '\(captured)'
+			"""
 		try await SudoApproval.runPrivileged(
 			"echo ok",
 			executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -164,7 +164,9 @@ struct SudoInstallScriptTests {
 			try await SudoApproval.runPrivileged(
 				"echo ok",
 				executableURL: URL(fileURLWithPath: "/bin/sh"),
-				arguments: ["-c", #""$SUDO_ASKPASS" >/dev/null || { echo "sudo: no password was provided" >&2; exit 1; }"#],
+				arguments: [
+					"-c", #""$SUDO_ASKPASS" >/dev/null || { echo "sudo: no password was provided" >&2; exit 1; }"#,
+				],
 				promptPassword: { _ in nil }
 			)
 			Issue.record("Expected SudoApprovalError.cancelled")
@@ -226,11 +228,11 @@ struct SudoInstallScriptTests {
 						group.addTask {
 							let captured = dir.appendingPathComponent("captured-\(idx).txt").path
 							let script = """
-							pw=$("$SUDO_ASKPASS") || exit 1
-							[ "$pw" = "ok-pass-\(idx)" ] || exit 2
-							printf 'stdout-%d\\n' \(idx)
-							printf '%s' "$pw" > '\(captured)'
-							"""
+								pw=$("$SUDO_ASKPASS") || exit 1
+								[ "$pw" = "ok-pass-\(idx)" ] || exit 2
+								printf 'stdout-%d\\n' \(idx)
+								printf '%s' "$pw" > '\(captured)'
+								"""
 							try await SudoApproval.runPrivileged(
 								"echo ok",
 								executableURL: URL(fileURLWithPath: "/bin/sh"),
@@ -258,10 +260,10 @@ struct SudoInstallScriptTests {
 	@Test func privilegedRunnerDrainsLargePipesAndCleansUpOnLaunchErrorOrCancellation() async throws {
 		// 1. Over-64KB stdout does not stall while stderr tail bytes are preserved on exit.
 		let pipeScript = """
-		python3 -c 'import sys; sys.stdout.write("x" * 131072); sys.stdout.flush()'
-		printf 'stderr-prefix-and-tail-marker' >&2
-		exit 3
-		"""
+			python3 -c 'import sys; sys.stdout.write("x" * 131072); sys.stdout.flush()'
+			printf 'stderr-prefix-and-tail-marker' >&2
+			exit 3
+			"""
 		do {
 			try await SudoApproval.runPrivileged(
 				"echo ok",
@@ -313,7 +315,7 @@ struct SudoInstallScriptTests {
 		}
 	}
 
-	private nonisolated static func awaitDispatchGroup(_ group: DispatchGroup, on queue: DispatchQueue) async {
+	nonisolated private static func awaitDispatchGroup(_ group: DispatchGroup, on queue: DispatchQueue) async {
 		await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
 			group.notify(queue: queue) {
 				continuation.resume()
@@ -321,7 +323,7 @@ struct SudoInstallScriptTests {
 		}
 	}
 
-	private nonisolated static func makeFinishedCounter(
+	nonisolated private static func makeFinishedCounter(
 		_ counter: OSAllocatedUnfairLock<Int>,
 		group: DispatchGroup
 	) -> @Sendable (Bool) -> Void {
@@ -418,10 +420,10 @@ struct SudoInstallScriptTests {
 
 		// 3. Repeated real child exits right after writing "ask\n" to req.fifo never hang or fail cleanup.
 		let exitRaceScript = #"""
-		req=$(sed -n "s/.*> '\([^']*\)'.*/\1/p" "$SUDO_ASKPASS" | head -n1)
-		[ -n "$req" ] && printf 'ask\n' > "$req"
-		exit 0
-		"""#
+			req=$(sed -n "s/.*> '\([^']*\)'.*/\1/p" "$SUDO_ASKPASS" | head -n1)
+			[ -n "$req" ] && printf 'ask\n' > "$req"
+			exit 0
+			"""#
 		for _ in 0..<10 {
 			try await SudoApproval.runPrivileged(
 				"echo ok",

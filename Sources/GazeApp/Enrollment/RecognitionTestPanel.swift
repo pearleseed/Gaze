@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 struct RecognitionTestReadout {
 	var status: String
@@ -10,8 +10,8 @@ struct RecognitionTestReadout {
 	var complete: Bool
 	var canChallenge: Bool
 	var diagnosticRows: [(String, String)]
-	var yaw: Double? = nil
-	var pitch: Double? = nil
+	var yaw: Double?
+	var pitch: Double?
 	/// Presentation-only: true while the practice view is establishing its baseline.
 	/// Keeps the status indicator neutral; raw matched/score stay untouched for diagnostics.
 	var isCollectingBaseline: Bool = false
@@ -22,7 +22,7 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 	@Binding var showsDetail: Bool
 	let next: () -> Void
 	let reset: () -> Void
-	var onSetup: (() -> Void)? = nil
+	var onSetup: (() -> Void)?
 	@ViewBuilder var camera: () -> CameraContent
 	@ViewBuilder var companion: () -> CompanionContent
 	@Environment(\.accessibilityReduceMotion) private var reducedMotion
@@ -41,8 +41,12 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 						.overlay(alignment: .bottomLeading) { statusPill.padding(14) }
 						.overlay(alignment: .topTrailing) {
 							InfoButton(title: "Just a recognition test") {
-								Text("This window checks your face and a movement. It never enters a password or unlocks your Mac. Movement complete is not an authentication result.")
-								Text("The camera stops when you close this window, lock your Mac, sleep, or switch users. Reopen this test after unlocking to start again.")
+								Text(
+									"This window checks your face and a movement. It never enters a password or unlocks your Mac. Movement complete is not an authentication result."
+								)
+								Text(
+									"The camera stops when you close this window, lock your Mac, sleep, or switch users. Reopen this test after unlocking to start again."
+								)
 							}
 							.padding(12)
 						}
@@ -67,11 +71,15 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 									Text(readout.complete ? "Movement complete" : "One small movement")
 										.font(.callout.weight(.medium)).foregroundStyle(Theme.secondaryLabel)
 									Text(readout.instruction)
-										.font(.system(size: 22, weight: .semibold)).fixedSize(horizontal: false, vertical: true)
+										.font(.system(size: 22, weight: .semibold)).fixedSize(
+											horizontal: false, vertical: true
+										)
 										.accessibilityLabel(readout.instruction)
 										.help(readout.instruction)
 										.contentTransition(.opacity)
-										.animation(reducedMotion || previewReduceMotion ? nil : .smooth(duration: 0.25), value: readout.instruction)
+										.animation(
+											reducedMotion || previewReduceMotion ? nil : .smooth(duration: 0.25),
+											value: readout.instruction)
 								}
 								.frame(maxWidth: .infinity, alignment: .leading)
 								// Only offered once there is a movement to swap; a greyed-out
@@ -94,13 +102,16 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 
 					DisclosureGroup(isExpanded: $showsDetail) {
 						VStack(spacing: 0) {
-							let rows = summaryRows + readout.diagnosticRows.filter { row in !summaryRows.contains { $0.0 == row.0 } }
+							let rows =
+								summaryRows
+								+ readout.diagnosticRows.filter { row in !summaryRows.contains { $0.0 == row.0 } }
 							ForEach(rows.indices, id: \.self) { index in
 								let row = rows[index]
 								HStack(alignment: .firstTextBaseline) {
 									Text(row.0).foregroundStyle(Theme.secondaryLabel)
 									Spacer()
-									Text(row.1).monospacedDigit().multilineTextAlignment(.trailing).textSelection(.enabled)
+									Text(row.1).monospacedDigit().multilineTextAlignment(.trailing).textSelection(
+										.enabled)
 								}.font(.caption).padding(.vertical, 7)
 								if index != rows.indices.last { Divider() }
 							}
@@ -122,12 +133,15 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 			}
 			.padding(.horizontal, 24).padding(.vertical, 16)
 		}
-		.frame(minWidth: 520, idealWidth: 600, maxWidth: .infinity,
+		.frame(
+			minWidth: 520, idealWidth: 600, maxWidth: .infinity,
 			minHeight: 600, idealHeight: 700, maxHeight: .infinity)
 	}
 
 	/// Green only when the lock screen would unlock; a blocked match keeps the grey dot.
-	private var isRecognised: Bool { !readout.isCollectingBaseline && readout.matched && readout.status == "Recognised" }
+	private var isRecognised: Bool {
+		!readout.isCollectingBaseline && readout.matched && readout.status == "Recognised"
+	}
 
 	/// The verdict, on the camera: a dot and a word, on a dark glass pill.
 	private var statusPill: some View {
@@ -183,7 +197,7 @@ struct RecognitionTestPanel<CameraContent: View, CompanionContent: View>: View {
 			("Match score", String(format: "%.3f", readout.score)),
 			("Threshold", String(format: "%.2f", readout.threshold)),
 			("Yaw (raw)", readout.yaw.map { String(format: "%+.2f rad", $0) } ?? "—"),
-			("Pitch (raw)", readout.pitch.map { String(format: "%+.2f rad", $0) } ?? "—")
+			("Pitch (raw)", readout.pitch.map { String(format: "%+.2f rad", $0) } ?? "—"),
 		]
 	}
 }

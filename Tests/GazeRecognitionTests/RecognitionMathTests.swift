@@ -28,7 +28,8 @@ struct RecognitionMathTests {
 		#expect(Faceprint(values: [1, 0], source: "").similarity(to: Faceprint(values: [1, 0], source: "")) == 0)
 
 		let landmarks = LandmarkEmbedder()
-		#expect(landmarks.similarity(Faceprint(values: [1], source: source), Faceprint(values: [1], source: source)) == 0)
+		#expect(
+			landmarks.similarity(Faceprint(values: [1], source: source), Faceprint(values: [1], source: source)) == 0)
 
 		for value: Float in [.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
 			let invalid = Faceprint(values: [value, 1], source: source)
@@ -41,9 +42,9 @@ struct RecognitionMathTests {
 
 	@Test func generatedVectorsPreserveNormalizationAndSelfSimilarity() throws {
 		let source = "generated-math-fixture"
-		var state: UInt64 = 20260913
+		var state: UInt64 = 20_260_913
 		func randomValue() -> Float {
-			state = state &* 6364136223846793005 &+ 1442695040888963407
+			state = state &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
 			return Float(Double(state >> 32) / Double(UInt32.max) * 2 - 1)
 		}
 		for count in [2, 128, 512] {

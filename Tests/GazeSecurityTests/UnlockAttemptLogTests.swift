@@ -18,10 +18,13 @@ struct UnlockAttemptLogTests {
 		let suiteName = "com.pearleseed.gaze.tests.\(UUID().uuidString)"
 		let defaults = UserDefaults(suiteName: suiteName)!
 		defaults.removePersistentDomain(forName: suiteName)
-		return (dir, defaults, {
-			try? FileManager.default.removeItem(at: dir)
-			defaults.removePersistentDomain(forName: suiteName)
-		})
+		return (
+			dir, defaults,
+			{
+				try? FileManager.default.removeItem(at: dir)
+				defaults.removePersistentDomain(forName: suiteName)
+			}
+		)
 	}
 
 	private func makePixelBuffer(width: Int = 64, height: Int = 64) throws -> CVPixelBuffer {
@@ -238,7 +241,8 @@ struct UnlockAttemptLogTests {
 						bytesPerRow: 0, space: space,
 						bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
 					),
-					let image = cgContext.makeImage() {
+					let image = cgContext.makeImage()
+				{
 					let data = NSMutableData()
 					if let dest = CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil) {
 						CGImageDestinationAddImage(dest, image, nil)

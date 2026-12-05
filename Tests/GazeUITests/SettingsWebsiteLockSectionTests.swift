@@ -1,7 +1,8 @@
 import Foundation
-@testable import GazeApp
 import GazeCore
 import Testing
+
+@testable import GazeApp
 
 @Suite("Settings Website Lock Save Policy")
 @MainActor

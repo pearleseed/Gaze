@@ -1,6 +1,6 @@
-import SwiftUI
 import GazeDesign
 import GazeUpdates
+import SwiftUI
 
 package struct SettingsUpdatesSection: View {
 	let updates: RepoRevealHelper
@@ -9,7 +9,8 @@ package struct SettingsUpdatesSection: View {
 	package var body: some View {
 		SettingsSection(
 			title: "Updates",
-			footer: "Updates are cryptographically verified with EdDSA before installation. Your faces and settings stay."
+			footer:
+				"Updates are cryptographically verified with EdDSA before installation. Your faces and settings stay."
 		) {
 			SettingRow(
 				title: "Version \(updates.currentVersion)",

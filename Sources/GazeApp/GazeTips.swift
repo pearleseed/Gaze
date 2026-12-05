@@ -1,6 +1,6 @@
+import GazeCore
 import TipKit
 import os
-import GazeCore
 
 /// Owns TipKit configuration.
 ///

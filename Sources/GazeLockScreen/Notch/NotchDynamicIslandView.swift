@@ -104,7 +104,7 @@ extension NotchCapsule {
 	/// interpolate between "hug" and a fixed width, so every open and close re-measured the
 	/// text each frame and the morph stuttered. A measured width animates as one value.
 	private var dynamicWidth: CGFloat {
-		guard (isDynamicExpanded || isDynamicSuccess), let title = dynamicTitle else {
+		guard isDynamicExpanded || isDynamicSuccess, let title = dynamicTitle else {
 			return isDynamicSuccess ? DynamicIslandMetrics.successWidth : DynamicIslandMetrics.restingWidth
 		}
 		var words = Self.textWidth(title, size: 13, weight: .semibold)
@@ -165,7 +165,7 @@ extension NotchCapsule {
 	internal var dynamicBody: some View {
 		HStack(spacing: 10) {
 			dynamicGlyph
-			if (isDynamicExpanded || isDynamicSuccess), let title = dynamicTitle {
+			if isDynamicExpanded || isDynamicSuccess, let title = dynamicTitle {
 				HStack(spacing: 6) {
 					Text(title)
 						.font(.system(size: 13, weight: .semibold))
@@ -191,10 +191,14 @@ extension NotchCapsule {
 			} else {
 				Spacer(minLength: 0)
 			}
-			NotchFaceMark(phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
-				colour: model.animationColour, active: model.isExpanded && !isCompactPhase)
-				.frame(width: DynamicIslandMetrics.activeFaceSize, height: DynamicIslandMetrics.activeFaceSize)
-				.scaleEffect(isDynamicExpanded ? 1
+			NotchFaceMark(
+				phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
+				colour: model.animationColour, active: model.isExpanded && !isCompactPhase
+			)
+			.frame(width: DynamicIslandMetrics.activeFaceSize, height: DynamicIslandMetrics.activeFaceSize)
+			.scaleEffect(
+				isDynamicExpanded
+					? 1
 					: DynamicIslandMetrics.restingFaceSize / DynamicIslandMetrics.activeFaceSize)
 		}
 		.padding(.horizontal, DynamicIslandMetrics.edgeInset)

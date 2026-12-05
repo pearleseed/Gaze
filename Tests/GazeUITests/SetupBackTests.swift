@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+
 @testable import GazeApp
 
 @Suite("Setup Back Navigation Invariants")
@@ -60,7 +61,8 @@ struct SetupBackTests {
 							#expect(plan.steps.contains(.permission) == expectPermission)
 							#expect(forwardChain(plan) == plan.steps + [.done])
 
-							let intro: SetupStep = plan.steps.contains(.meetGaze)
+							let intro: SetupStep =
+								plan.steps.contains(.meetGaze)
 								? .meetGaze
 								: (plan.steps.contains(.how) ? .how : .welcome)
 							let beforePassword: SetupStep = plan.steps.contains(.capture) ? .capture : intro
@@ -110,20 +112,24 @@ struct SetupBackTests {
 		#expect(tourFresh.previous(before: .permission) == .password)
 		#expect(tourFresh.previous(before: .capture) == .welcome)
 
-		let tourEnrolled = SetupPlan(hasPassword: false, hasPermission: false, hasEnrollment: true, usesWelcomeTour: true)
+		let tourEnrolled = SetupPlan(
+			hasPassword: false, hasPermission: false, hasEnrollment: true, usesWelcomeTour: true)
 		#expect(tourEnrolled.steps == [.password, .permission])
 		#expect(tourEnrolled.previous(before: .password) == .welcome)
 		#expect(tourEnrolled.previous(before: .permission) == .password)
 
-		let enrolledLegacy = SetupPlan(hasPassword: false, hasPermission: true, hasEnrollment: true, usesWelcomeTour: false)
+		let enrolledLegacy = SetupPlan(
+			hasPassword: false, hasPermission: true, hasEnrollment: true, usesWelcomeTour: false)
 		#expect(!enrolledLegacy.steps.contains(.capture))
 		#expect(enrolledLegacy.previous(before: .password) == .meetGaze)
 
-		let passwordOnly = SetupPlan(hasPassword: false, hasPermission: true, hasEnrollment: false, usesWelcomeTour: true)
+		let passwordOnly = SetupPlan(
+			hasPassword: false, hasPermission: true, hasEnrollment: false, usesWelcomeTour: true)
 		#expect(passwordOnly.steps == [.capture, .password])
 		#expect(passwordOnly.previous(before: .password) == .capture)
 
-		let permissionOnly = SetupPlan(hasPassword: true, hasPermission: false, hasEnrollment: false, usesWelcomeTour: true)
+		let permissionOnly = SetupPlan(
+			hasPassword: true, hasPermission: false, hasEnrollment: false, usesWelcomeTour: true)
 		#expect(permissionOnly.steps == [.capture, .permission])
 		#expect(permissionOnly.previous(before: .permission) == .capture)
 	}

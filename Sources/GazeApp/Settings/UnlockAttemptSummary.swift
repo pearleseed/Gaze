@@ -23,9 +23,10 @@ struct UnlockAttemptSummary {
 		let week = attempts.filter { $0.date >= cutoff && $0.date <= now }
 		total = week.count
 		gazeUnlocked = week.filter { $0.result == .unlocked }.count
-		openedAnotherWay = week.filter {
-			$0.result == .openedAnotherWay || $0.result == .closedWithoutUnlocking
-		}.count
+		openedAnotherWay =
+			week.filter {
+				$0.result == .openedAnotherWay || $0.result == .closedWithoutUnlocking
+			}.count
 		leftLocked = week.filter { $0.result == .leftLocked }.count
 		let durations = week.compactMap { $0.result == .unlocked ? $0.duration : nil }.sorted()
 		if durations.isEmpty {
@@ -55,16 +56,17 @@ struct UnlockAttemptSummary {
 			return "Most misses were someone else or a photo. Gaze blocked them as it should."
 		}
 		if gazeUnlocked * 2 < total,
-			misses.mostCommon(\.result) == .notRecognised {
+			misses.mostCommon(\.result) == .notRecognised
+		{
 			return "Gaze often didn’t recognise you. Try adding your face again in better light."
 		}
 		return nil
 	}
 }
 
-private extension Array where Element == UnlockAttempt {
+extension Array where Element == UnlockAttempt {
 	/// The value that shows up most often for the given key path, if any.
-	func mostCommon<T: Hashable>(_ key: KeyPath<UnlockAttempt, T>) -> T? {
+	fileprivate func mostCommon<T: Hashable>(_ key: KeyPath<UnlockAttempt, T>) -> T? {
 		var counts: [T: Int] = [:]
 		for attempt in self { counts[attempt[keyPath: key], default: 0] += 1 }
 		return counts.max(by: { $0.value < $1.value })?.key

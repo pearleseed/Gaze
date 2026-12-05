@@ -59,19 +59,24 @@ package struct GazeCompanionView: View {
 					let pose = sample(context.date.timeIntervalSinceReferenceDate)
 					GeometryReader { geometry in
 						let side = min(geometry.size.width, geometry.size.height)
-						GazeFaceDrawing(pose: pose.face, motion: motion, material: material, bodyOpacity: Double(resolvedOpacity))
-							.scaleEffect(x: 1 - pose.stretch * 0.5, y: 1 + pose.stretch)
-							.rotationEffect(.degrees(pose.roll))
-							.offset(x: pose.drift * side, y: pose.lift * side)
+						GazeFaceDrawing(
+							pose: pose.face, motion: motion, material: material, bodyOpacity: Double(resolvedOpacity)
+						)
+						.scaleEffect(x: 1 - pose.stretch * 0.5, y: 1 + pose.stretch)
+						.rotationEffect(.degrees(pose.roll))
+						.offset(x: pose.drift * side, y: pose.lift * side)
 					}
 				}
 			} else {
-				GazeCompanionRenderer(pose: sample, running: canAnimate && !settled,
+				GazeCompanionRenderer(
+					pose: sample, running: canAnimate && !settled,
 					material: material, opacity: resolvedOpacity,
 					diagnosticContext: renderContext,
 					failure: {
 						renderError = $0
-						Self.logger.error("Metal companion failed in \(renderContext, privacy: .public); fell back to 2D drawing: \($0, privacy: .public)")
+						Self.logger.error(
+							"Metal companion failed in \(renderContext, privacy: .public); fell back to 2D drawing: \($0, privacy: .public)"
+						)
 					})
 			}
 		}
@@ -88,10 +93,11 @@ package struct GazeCompanionView: View {
 			settled = false
 		}
 		.task(id: SettlementKey(startedAt: playback?.startedAt, active: canAnimate)) {
-			guard canAnimate, let playback, let duration = playback.presentation.duration(for: playback.motion) else { return }
+			guard canAnimate, let playback, let duration = playback.presentation.duration(for: playback.motion) else {
+				return
+			}
 			let remaining = max(0, duration - (Date.timeIntervalSinceReferenceDate - playback.startedAt) + 0.04)
-			do { try await Task.sleep(for: .seconds(remaining)) }
-			catch { return }
+			do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
 			settled = true
 		}
 	}

@@ -7,7 +7,8 @@ import GazeApp
 /// privileged steps such as admin access, payments, or keychain reveals.
 struct ConfirmIdentityIntent: AppIntent {
 	static let title: LocalizedStringResource = "Confirm It’s You"
-	static let description = IntentDescription("Asks for your face and a nod, then continues the shortcut only if it’s you.")
+	static let description = IntentDescription(
+		"Asks for your face and a nod, then continues the shortcut only if it’s you.")
 	static let openAppWhenRun = false
 
 	@Parameter(title: "Reason", default: "Continue this shortcut")
@@ -29,7 +30,9 @@ struct ConfirmIdentityIntent: AppIntent {
 	/// Always ends with words. With a bare value, a run from an automation or the
 	/// widget leaves the system card on its spinner with nothing to say.
 	@MainActor
-	private static func finished(_ outcome: FaceApprovalCenter.Outcome) -> some IntentResult & ReturnsValue<Bool> & ProvidesDialog {
+	private static func finished(_ outcome: FaceApprovalCenter.Outcome) -> some IntentResult & ReturnsValue<Bool>
+		& ProvidesDialog
+	{
 		let text: String
 		switch outcome {
 		case .approved: text = "Confirmed it’s you."

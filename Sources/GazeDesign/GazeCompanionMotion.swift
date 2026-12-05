@@ -20,8 +20,13 @@ package enum GazeCompanionPresentation: Equatable, Sendable {
 		return nil
 	}
 
-	package func pose(for motion: GazeFaceMotion, at elapsed: Double, reducedMotion: Bool = false) -> GazeCompanionPose {
-		var pose = GazeCompanionMotion.pose(for: motion, at: sampleTime(elapsed, motion: motion), reducedMotion: reducedMotion)
+	package func pose(
+		for motion: GazeFaceMotion,
+		at elapsed: Double,
+		reducedMotion: Bool = false
+	) -> GazeCompanionPose {
+		var pose = GazeCompanionMotion.pose(
+			for: motion, at: sampleTime(elapsed, motion: motion), reducedMotion: reducedMotion)
 		if self == .notch, motion.isOneShot, !reducedMotion {
 			pose.face.expression = (motion == .accepted ? 1 : -1) * GazeCompanionTiming.ease(max(0, elapsed) / 0.14)
 		}
@@ -63,8 +68,10 @@ package struct GazeCompanionPose: Equatable, Sendable {
 	package var lift = 0.0
 	package var drift = 0.0
 
-	package init(face: GazeFacePose = GazeFacePose(), roll: Double = 0.0,
-		stretch: Double = 0.0, lift: Double = 0.0, drift: Double = 0.0) {
+	package init(
+		face: GazeFacePose = GazeFacePose(), roll: Double = 0.0,
+		stretch: Double = 0.0, lift: Double = 0.0, drift: Double = 0.0
+	) {
 		self.face = face
 		self.roll = roll
 		self.stretch = stretch
@@ -73,7 +80,8 @@ package struct GazeCompanionPose: Equatable, Sendable {
 	}
 
 	package func blended(to target: Self, progress: Double) -> Self {
-		Self(face: face.blended(to: target.face, progress: progress),
+		Self(
+			face: face.blended(to: target.face, progress: progress),
 			roll: roll + (target.roll - roll) * progress,
 			stretch: stretch + (target.stretch - stretch) * progress,
 			lift: lift + (target.lift - lift) * progress,
@@ -92,7 +100,13 @@ package enum GazeCompanionTiming {
 
 	package static func ease(_ value: Double) -> Double { min(1, max(0, GazeFaceMotion.eased(value))) }
 	package static func settle(_ value: Double) -> Double { 1 - pow(1 - min(1, max(0, value)), 5) }
-	package static func pulse(_ time: Double, _ start: Double, _ peak: Double, _ hold: Double, _ end: Double) -> Double {
+	package static func pulse(
+		_ time: Double,
+		_ start: Double,
+		_ peak: Double,
+		_ hold: Double,
+		_ end: Double
+	) -> Double {
 		ease((time - start) / (peak - start)) * (1 - ease((time - hold) / (end - hold)))
 	}
 	package static func guidance(_ motion: GazeFaceMotion, at time: Double) -> GazeCompanionPose {
@@ -123,7 +137,9 @@ package enum GazeCompanionTiming {
 }
 
 package enum GazeCompanionMotion {
-	package static func pose(for motion: GazeFaceMotion, at elapsed: Double, reducedMotion: Bool = false) -> GazeCompanionPose {
+	package static func pose(for motion: GazeFaceMotion, at elapsed: Double, reducedMotion: Bool = false)
+		-> GazeCompanionPose
+	{
 		if motion == .returnToCenter { return GazeCompanionPose() }
 		if reducedMotion { return GazeCompanionPose(face: motion.stillPose) }
 		let time = max(0, elapsed)
@@ -143,27 +159,33 @@ package enum GazeCompanionMotion {
 			// this into its accepted 0.44s duration.
 			pose.face.expression = GazeCompanionTiming.settle(max(0, (time - 0.84) / 0.45))
 			pose.face.nod = 0.46 * GazeCompanionTiming.pulse(time, 0.10, 0.48, 0.62, 1.18)
-			pose.stretch = -0.065 * GazeCompanionTiming.pulse(time, 0, 0.26, 0.32, 0.64)
+			pose.stretch =
+				-0.065 * GazeCompanionTiming.pulse(time, 0, 0.26, 0.32, 0.64)
 				+ 0.035 * GazeCompanionTiming.pulse(time, 0.42, 0.76, 0.84, 1.40)
 			pose.lift = -0.025 * GazeCompanionTiming.pulse(time, 0.35, 0.72, 0.82, 1.40)
 			// Globe sweep through the middle third: a gentle turn and back,
 			// settling to center. Kept slow on purpose: the notch samples
 			// this clock 3.18x, and the suite caps per-frame turn steps.
-			pose.face.turn = 0.40 * sin((time - 0.30) * .pi * 2 / 1.35) * GazeCompanionTiming.pulse(time, 0.30, 0.48, 0.72, 1.00)
-			pose.drift = 0.10 * sin((time - 0.30) * .pi * 2 / 1.35) * GazeCompanionTiming.pulse(time, 0.30, 0.48, 0.72, 1.00)
+			pose.face.turn =
+				0.40 * sin((time - 0.30) * .pi * 2 / 1.35) * GazeCompanionTiming.pulse(time, 0.30, 0.48, 0.72, 1.00)
+			pose.drift =
+				0.10 * sin((time - 0.30) * .pi * 2 / 1.35) * GazeCompanionTiming.pulse(time, 0.30, 0.48, 0.72, 1.00)
 		case .rejected:
 			// Face to ring to globe to dimmed face held (standard 1.85s clock;
 			// notch samples into rejected 0.80s).
 			pose.face.expression = -GazeCompanionTiming.settle(max(0, (time - 1.05) / 0.45))
-			pose.face.turn = 0.30 * sin(time * .pi * 2 / 0.90) * GazeCompanionTiming.pulse(time, 0.05, 0.28, 0.90, 1.65)
+			pose.face.turn =
+				0.30 * sin(time * .pi * 2 / 0.90) * GazeCompanionTiming.pulse(time, 0.05, 0.28, 0.90, 1.65)
 				+ 0.30 * sin((time - 0.55) * .pi * 2 / 1.20) * GazeCompanionTiming.pulse(time, 0.55, 0.75, 1.00, 1.30)
 			pose.roll = -4 * sin(time * .pi * 2 / 0.90) * GazeCompanionTiming.pulse(time, 0.10, 0.35, 0.90, 1.80)
 			pose.stretch = -0.065 * GazeCompanionTiming.pulse(time, 0.10, 0.44, 0.80, 1.85)
-			pose.drift = 0.10 * sin((time - 0.55) * .pi * 2 / 1.20) * GazeCompanionTiming.pulse(time, 0.55, 0.75, 1.00, 1.30)
+			pose.drift =
+				0.10 * sin((time - 0.55) * .pi * 2 / 1.20) * GazeCompanionTiming.pulse(time, 0.55, 0.75, 1.00, 1.30)
 		default:
 			let time = time.truncatingRemainder(dividingBy: 8)
-			pose = GazeCompanionTiming.idleGlance(0.45 * GazeCompanionTiming.pulse(time, 0.6, 1.45, 2.1, 3.0)
-				- 0.38 * GazeCompanionTiming.pulse(time, 4.25, 5.1, 5.8, 7.0))
+			pose = GazeCompanionTiming.idleGlance(
+				0.45 * GazeCompanionTiming.pulse(time, 0.6, 1.45, 2.1, 3.0)
+					- 0.38 * GazeCompanionTiming.pulse(time, 4.25, 5.1, 5.8, 7.0))
 		}
 		return pose
 	}

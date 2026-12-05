@@ -81,20 +81,26 @@ private struct GazeGlassFinish<S: InsettableShape>: View {
 				let height = max(proxy.size.height, 1)
 				// Inner shadows spread -40, y ±40, blur 10, #282828 plus-lighter.
 				let band = min(10 / height, 0.5)
-				shape.fill(LinearGradient(stops: [
-					.init(color: .white.opacity(0.16), location: 0),
-					.init(color: .clear, location: band),
-					.init(color: .clear, location: 1 - band),
-					.init(color: .white.opacity(0.16), location: 1),
-				], startPoint: .top, endPoint: .bottom))
+				shape.fill(
+					LinearGradient(
+						stops: [
+							.init(color: .white.opacity(0.16), location: 0),
+							.init(color: .clear, location: band),
+							.init(color: .clear, location: 1 - band),
+							.init(color: .white.opacity(0.16), location: 1),
+						], startPoint: .top, endPoint: .bottom)
+				)
 				.blendMode(.plusLighter)
 				if isDark {
 					// Inner shadow y +40 blur 30 #E6E6E6 plus-darker: a faint shade along the top.
 					let shade = min(30 / height, 0.5)
-					shape.fill(LinearGradient(stops: [
-						.init(color: Color(white: 0.9), location: 0),
-						.init(color: .white, location: shade),
-					], startPoint: .top, endPoint: .bottom))
+					shape.fill(
+						LinearGradient(
+							stops: [
+								.init(color: Color(white: 0.9), location: 0),
+								.init(color: .white, location: shade),
+							], startPoint: .top, endPoint: .bottom)
+					)
 					.blendMode(.plusDarker)
 				}
 			}
@@ -136,13 +142,16 @@ private struct GazeGlassRims<S: InsettableShape>: View {
 
 extension View {
 	/// Apple's Liquid Glass panel recipe in `shape`. See `GazeGlassPanel`.
-	package func gazeGlassPanel<S: InsettableShape>(in shape: S, usesGlass: Bool = true, castsShadow: Bool = true) -> some View {
+	package func gazeGlassPanel<S: InsettableShape>(in shape: S, usesGlass: Bool = true, castsShadow: Bool = true)
+		-> some View
+	{
 		modifier(GazeGlassPanel(shape: shape, usesGlass: usesGlass, castsShadow: castsShadow))
 	}
 
 	/// Apple's Liquid Glass panel recipe in a continuous rounded rectangle.
 	package func gazeGlassPanel(cornerRadius: CGFloat, usesGlass: Bool = true, castsShadow: Bool = true) -> some View {
-		gazeGlassPanel(in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
+		gazeGlassPanel(
+			in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous),
 			usesGlass: usesGlass, castsShadow: castsShadow)
 	}
 }

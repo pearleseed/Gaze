@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+
 @testable import GazeApp
 
 /// Synthetic AppKit host for the settings-launch handoff regression.
@@ -65,7 +66,9 @@ struct HandoffFixture {
 		}
 		check("empty", SettingsLaunchHandoff.isEligibleLaunch(arguments: []), true)
 		check("--settings", SettingsLaunchHandoff.isEligibleLaunch(arguments: ["--settings"]), true)
-		check("--settings --settings", SettingsLaunchHandoff.isEligibleLaunch(arguments: ["--settings", "--settings"]), true)
+		check(
+			"--settings --settings", SettingsLaunchHandoff.isEligibleLaunch(arguments: ["--settings", "--settings"]),
+			true)
 		for bypass in [
 			["--agent"], ["--setup"], ["--setup-step"], ["--setup-step=face"],
 			["--ui-review"], ["--scan-only"],

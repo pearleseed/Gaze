@@ -5,7 +5,7 @@ import PackageDescription
 let package = Package(
 	name: "Gaze",
 	platforms: [
-		.macOS("26.0"),
+		.macOS("26.0")
 	],
 	products: [
 		.library(name: "GazeCore", targets: ["GazeCore"]),
@@ -20,7 +20,7 @@ let package = Package(
 		.library(name: "GazeApp", targets: ["GazeApp"]),
 	],
 	dependencies: [
-		.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1"),
+		.package(url: "https://github.com/sparkle-project/Sparkle", from: "2.10.1")
 	],
 	targets: [
 		.target(
@@ -115,13 +115,17 @@ let package = Package(
 		),
 		.testTarget(
 			name: "GazeSecurityTests",
-			dependencies: ["GazeSecurity", "GazeCore", "GazeCamera", "GazeRecognition", "GazeLockScreen", "GazeUpdates"],
+			dependencies: [
+				"GazeSecurity", "GazeCore", "GazeCamera", "GazeRecognition", "GazeLockScreen", "GazeUpdates",
+			],
 			path: "Tests/GazeSecurityTests",
 			swiftSettings: [.swiftLanguageMode(.v6)]
 		),
 		.testTarget(
 			name: "GazeUITests",
-			dependencies: ["GazeApp", "GazeDesign", "GazeLockScreen", "GazeCore", "GazeTourKit", "GazeRecognition", "GazeSecurity"],
+			dependencies: [
+				"GazeApp", "GazeDesign", "GazeLockScreen", "GazeCore", "GazeTourKit", "GazeRecognition", "GazeSecurity",
+			],
 			path: "Tests/GazeUITests",
 			swiftSettings: [.swiftLanguageMode(.v6)]
 		),

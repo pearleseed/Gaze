@@ -29,7 +29,8 @@ public struct GazeApp: App {
 		// a value that arrives later from a Task never reaches the window.
 		let enrolled = StartupTiming.measure(label: "services") { AppServices.shared.store.isEnrolled }
 		if enrolled { OnboardingHistory.markPresented() }
-		presentsSettingsAtLaunch = !AppActivation.isBackgroundLaunch
+		presentsSettingsAtLaunch =
+			!AppActivation.isBackgroundLaunch
 			&& !OnboardingHistory.presentsSetup(isEnrolled: enrolled, arguments: CommandLine.arguments)
 		StartupTiming.finish(label: "gazeapp-init-total", start: totalStart)
 	}
@@ -118,7 +119,8 @@ public struct GazeApp: App {
 		.defaultSize(width: 760, height: 680)
 		.restorationBehavior(.disabled)
 		.windowStyle(.plain)
-		.defaultLaunchBehavior(!AppActivation.isBackgroundLaunch && !presentsSettingsAtLaunch ? .presented : .suppressed)
+		.defaultLaunchBehavior(
+			!AppActivation.isBackgroundLaunch && !presentsSettingsAtLaunch ? .presented : .suppressed)
 
 		// The camera-free movement guide. Suppressed at launch: it only ever opens
 		// from the guide entries in Settings and Notch settings, never on its own.

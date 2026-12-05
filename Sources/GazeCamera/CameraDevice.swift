@@ -20,9 +20,9 @@ import AVFoundation
 package enum CameraDevice {
 
 	/// FourCC reported by cameras soldered to the logic board (`'bltn'`).
-	private static let builtInTransport: Int32 = 0x626C746E
+	private static let builtInTransport: Int32 = 0x626C_746E
 	/// FourCC reported by USB-attached cameras (`'usb '`).
-	private static let usbTransport: Int32 = 0x75736220
+	private static let usbTransport: Int32 = 0x7573_6220
 
 	package enum TrustFailure: Error, CustomStringConvertible, Sendable {
 		case noBuiltInCamera
@@ -64,9 +64,10 @@ package enum CameraDevice {
 			mediaType: .video,
 			position: .unspecified
 		).devices.filter { $0.transportType == usbTransport }
-		result.append(contentsOf: usb.filter { device in
-			!result.contains(where: { $0.uniqueID == device.uniqueID })
-		})
+		result.append(
+			contentsOf: usb.filter { device in
+				!result.contains(where: { $0.uniqueID == device.uniqueID })
+			})
 		return result
 	}
 

@@ -160,8 +160,9 @@ struct BrowserPasswordRequest: Decodable, Equatable, Sendable {
 			WebsitePasswordSite.httpsHost("https://\(normalizedTarget)") == normalizedTarget
 		else { return nil }
 
-		guard normalizedTarget == normalizedRequest
-			|| WebsiteDomainMatcher.isSameRegistrableDomain(normalizedRequest, normalizedTarget)
+		guard
+			normalizedTarget == normalizedRequest
+				|| WebsiteDomainMatcher.isSameRegistrableDomain(normalizedRequest, normalizedTarget)
 		else { return nil }
 		return normalizedTarget
 	}

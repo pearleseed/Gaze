@@ -1,7 +1,7 @@
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeLockScreen
+import SwiftUI
 
 struct NotchSettingsSection: View {
 	@Bindable var settings: Preferences
@@ -14,28 +14,30 @@ struct NotchSettingsSection: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
-		NotchAppearancePreview(settings: settings)
+			NotchAppearancePreview(settings: settings)
 
-		SettingsSection(title: "Appearance", info: styleFooter) {
-			SettingRow(title: "Panel") {
-				Picker("Panel", selection: $settings.panelShape) {
-					ForEach(Preferences.PanelShape.allCases, id: \.self) { shape in
-						Text(shape.title).tag(shape)
+			SettingsSection(title: "Appearance", info: styleFooter) {
+				SettingRow(title: "Panel") {
+					Picker("Panel", selection: $settings.panelShape) {
+						ForEach(Preferences.PanelShape.allCases, id: \.self) { shape in
+							Text(shape.title).tag(shape)
+						}
 					}
+					.pickerStyle(.segmented)
+					.labelsHidden()
+					.controlSize(.large)
+					.frame(width: 330)
+					.accessibilityLabel("Panel")
 				}
-				.pickerStyle(.segmented)
-				.labelsHidden()
-				.controlSize(.large)
-				.frame(width: 330)
-				.accessibilityLabel("Panel")
-			}
 
 				if settings.panelShape == .attached {
 					RowDivider(inset: Theme.rowInset)
 					SettingRow(title: "Face position") {
-						SettingsChoiceMenu(title: "Face position",
+						SettingsChoiceMenu(
+							title: "Face position",
 							valueLabel: settings.glyphPlacement == .centred ? "In the panel" : "Beside the camera",
-							selection: $settings.glyphPlacement) {
+							selection: $settings.glyphPlacement
+						) {
 							ForEach(Preferences.GlyphPlacement.allCases, id: \.self) { placement in
 								Text(placement == .centred ? "In the panel" : "Beside the camera").tag(placement)
 							}
@@ -56,33 +58,33 @@ struct NotchSettingsSection: View {
 					.frame(width: 330)
 					.accessibilityLabel("Material")
 				}
-					if settings.notchStyle != .normal {
-						RowDivider(inset: Theme.rowInset)
-						NotchAdjustmentRow(
-							title: "Transparency",
-							value: $settings.notchTransparency,
-							range: 0...1,
-							step: 0.01,
-							format: { "\(Int(($0 * 100).rounded()))%" })
-					}
+				if settings.notchStyle != .normal {
+					RowDivider(inset: Theme.rowInset)
+					NotchAdjustmentRow(
+						title: "Transparency",
+						value: $settings.notchTransparency,
+						range: 0...1,
+						step: 0.01,
+						format: { "\(Int(($0 * 100).rounded()))%" })
+				}
 			}
 
-		sizeControls
+			sizeControls
 
-		unlockAnimationControls
+			unlockAnimationControls
 
-		SettingsSection(title: "Expressions") {
-			SettingToggle(
-				title: "Show captions",
-				detail: "Shows movement guidance and status text under Gaze.",
-				isOn: $settings.showNotchCaptions)
-			RowDivider()
-			SettingsNavigationRow(title: "Movement guide", detail: "Preview the prompts with the camera off.") {
-				AppActivation.bringToFront(userInitiated: true)
-				openWindow(id: "movement-guide")
+			SettingsSection(title: "Expressions") {
+				SettingToggle(
+					title: "Show captions",
+					detail: "Shows movement guidance and status text under Gaze.",
+					isOn: $settings.showNotchCaptions)
+				RowDivider()
+				SettingsNavigationRow(title: "Movement guide", detail: "Preview the prompts with the camera off.") {
+					AppActivation.bringToFront(userInitiated: true)
+					openWindow(id: "movement-guide")
+				}
 			}
 		}
-	}
 		.onChange(of: settings.panelShape, initial: true) { _, shape in
 			if shape != .attached && settings.glyphPlacement != .centred {
 				settings.glyphPlacement = .centred
@@ -133,10 +135,12 @@ struct NotchSettingsSection: View {
 			DisclosureGroup(isExpanded: $sizeExpanded) {
 				VStack(spacing: 0) {
 					if !isOnEar {
-						NotchAdjustmentRow(title: "Height", value: $settings.notchHeightAdjust,
+						NotchAdjustmentRow(
+							title: "Height", value: $settings.notchHeightAdjust,
 							range: -20...20, format: adjustmentLabel)
 					}
-					NotchAdjustmentRow(title: "Width", value: $settings.notchWidthAdjust,
+					NotchAdjustmentRow(
+						title: "Width", value: $settings.notchWidthAdjust,
 						range: -40...40, format: adjustmentLabel)
 					HStack(alignment: .firstTextBaseline, spacing: 16) {
 						Text("Adjust only if the panel doesn't fit your notch.")
@@ -207,17 +211,19 @@ private struct NotchAppearancePreview: View {
 
 	var body: some View {
 		VStack(spacing: 0) {
-			NotchPreviewCanvas(model: model,
+			NotchPreviewCanvas(
+				model: model,
 				widthAdjust: settings.notchWidthAdjust,
 				heightAdjust: settings.notchHeightAdjust,
 				wallpaper: wallpaper.image,
-				background: Color(nsColor: .windowBackgroundColor))
-				.frame(height: 252)
-				.clipShape(.rect(cornerRadius: 12))
-				.allowsHitTesting(false)
-				.accessibilityElement(children: .ignore)
-				.accessibilityLabel("Notch appearance preview")
-				.accessibilityValue(previewDescription)
+				background: Color(nsColor: .windowBackgroundColor)
+			)
+			.frame(height: 252)
+			.clipShape(.rect(cornerRadius: 12))
+			.allowsHitTesting(false)
+			.accessibilityElement(children: .ignore)
+			.accessibilityLabel("Notch appearance preview")
+			.accessibilityValue(previewDescription)
 			HStack {
 				Text("Appearance preview")
 					.font(Typography.detail)
@@ -252,7 +258,8 @@ private struct NotchAppearancePreview: View {
 
 	private var previewDescription: String {
 		let appearance = model.glyphPlacement == .ear ? "Mark on the ear" : model.style.title
-		let animation = model.usesNativeAnimation
+		let animation =
+			model.usesNativeAnimation
 			? "Native unlock animation, \(model.animationColour.title)"
 			: "The drawn head"
 		return "\(model.shape.title), \(appearance). \(animation). Simulated appearance; camera off."
@@ -288,11 +295,16 @@ private struct NotchAdjustmentRow: View {
 			Text(title)
 				.font(Typography.row)
 				.frame(width: 104, alignment: .leading)
-			Slider(value: Binding(get: { value }, set: { value = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }), in: range, step: step)
-				.controlSize(.small)
-				.tint(Theme.label.opacity(0.85))
-				.accessibilityLabel(title)
-				.accessibilityValue(format(value))
+			Slider(
+				value: Binding(
+					get: { value },
+					set: { value = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }),
+				in: range, step: step
+			)
+			.controlSize(.small)
+			.tint(Theme.label.opacity(0.85))
+			.accessibilityLabel(title)
+			.accessibilityValue(format(value))
 			Text(format(value))
 				.font(Typography.detail.monospacedDigit())
 				.foregroundStyle(Theme.secondaryLabel)

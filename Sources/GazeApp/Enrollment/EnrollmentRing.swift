@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 /// The ring of radial ticks that fills as the user turns their head.
 ///
@@ -14,7 +14,7 @@ struct EnrollmentRing: View {
 	let currentAngle: Double
 	/// Whether the head is turned far enough to be filling ticks right now.
 	let isEngaged: Bool
-	var targetSegment: Int? = nil
+	var targetSegment: Int?
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	/// Apple's Face ID green — the one in `Theme`, not a second copy of it.

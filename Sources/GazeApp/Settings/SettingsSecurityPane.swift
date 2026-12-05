@@ -1,10 +1,10 @@
 import AppKit
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazePasskeys
 import GazeRecognition
 import GazeSecurity
+import SwiftUI
 
 struct SettingsSecurityPane: View {
 	let enrollment: FaceEnrollmentStore
@@ -38,7 +38,8 @@ struct SettingsSecurityPane: View {
 	private var permissionsSection: some View {
 		SettingsSection(
 			title: "Permissions",
-			info: "Gaze needs the camera to see you and Accessibility to type your password. Input Monitoring is optional and only lets Space try again."
+			info:
+				"Gaze needs the camera to see you and Accessibility to type your password. Input Monitoring is optional and only lets Space try again."
 		) {
 			SettingRow(
 				title: "Camera",
@@ -108,15 +109,19 @@ struct SettingsSecurityPane: View {
 	/// What Gaze asks you to do before it unlocks, on its own tab: it made the old
 	/// Security checks group the longest thing in Settings.
 	private var movementsSection: some View {
-		SettingsSection(title: "Movements",
-			info: "Movement verification asks for a random action each time. Password and Touch ID remain available on the lock screen.") {
+		SettingsSection(
+			title: "Movements",
+			info:
+				"Movement verification asks for a random action each time. Password and Touch ID remain available on the lock screen."
+		) {
 			VStack(spacing: 0) {
 				SettingRow(
 					title: "Movements to unlock this Mac",
 					detail: "Two is recommended. One is quicker.",
 					symbol: "figure.walk.motion"
 				) {
-					SettingsStepSlider(title: "Movements to unlock this Mac",
+					SettingsStepSlider(
+						title: "Movements to unlock this Mac",
 						values: Preferences.UnlockMovementCount.allCases,
 						selection: $settings.unlockMovementCount,
 						label: \.shortTitle)
@@ -126,7 +131,8 @@ struct SettingsSecurityPane: View {
 					// The choices sit on their own line under the title, lined up with the
 					// row text: five of them beside a title crowded both.
 					VStack(alignment: .leading, spacing: 0) {
-						SettingRow(title: "Movements Gaze can ask for",
+						SettingRow(
+							title: "Movements Gaze can ask for",
 							detail: "Picked at random each time",
 							symbol: "shuffle"
 						) { EmptyView() }
@@ -136,21 +142,30 @@ struct SettingsSecurityPane: View {
 					}
 				}
 				RowDivider()
-				SettingRow(title: "Unlock on first match",
+				SettingRow(
+					title: "Unlock on first match",
 					detail: "Skip the short steady look. Choose for each movement setting.",
 					symbol: "bolt"
 				) {
 					InstantUnlockChoices(settings: settings)
 				}
-				let instant = { _ = settings.instantUnlockRevision; return settings.instantUnlock(for: settings.unlockMovementCount) }()
+				let instant = {
+					_ = settings.instantUnlockRevision
+					return settings.instantUnlock(for: settings.unlockMovementCount)
+				}()
 				if settings.unlockMovementCount == .none {
-					StatusLine(kind: .warning,
+					StatusLine(
+						kind: .warning,
 						message: instant
 							? "With no movement and Unlock on first match, a good photo or video of you could unlock this Mac. The photo and screen check still runs."
-							: "Without a movement, a good photo or video is more likely to get through. The photo and screen checks still run.")
+							: "Without a movement, a good photo or video is more likely to get through. The photo and screen checks still run."
+					)
 				} else if instant {
-					StatusLine(kind: .warning,
-						message: "Unlock on first match makes a good photo or video of you more likely to get through. The movement is still asked for.")
+					StatusLine(
+						kind: .warning,
+						message:
+							"Unlock on first match makes a good photo or video of you more likely to get through. The movement is still asked for."
+					)
 				}
 			}
 
@@ -160,7 +175,8 @@ struct SettingsSecurityPane: View {
 				detail: "Relaxed helps in dim rooms. Strict is harder to fool.",
 				symbol: "slider.horizontal.3"
 			) {
-				SettingsStepSlider(title: "Recognition sensitivity",
+				SettingsStepSlider(
+					title: "Recognition sensitivity",
 					values: Preferences.RecognitionSensitivity.allCases,
 					selection: $settings.recognitionSensitivity,
 					label: \.shortTitle)
@@ -169,15 +185,19 @@ struct SettingsSecurityPane: View {
 	}
 
 	private var securitySection: some View {
-		SettingsSection(title: "Security checks", footer: securityFooter,
-			info: "Choose which checks Gaze requires before unlocking. Movement verification asks for a random action each time. Password and Touch ID remain available on the lock screen.") {
+		SettingsSection(
+			title: "Security checks", footer: securityFooter,
+			info:
+				"Choose which checks Gaze requires before unlocking. Movement verification asks for a random action each time. Password and Touch ID remain available on the lock screen."
+		) {
 			if settings.unlockBackend != .keystroke {
 				SettingToggle(
 					title: "Only trust the built-in camera",
 					detail: "Each face only works on the camera it was set up with",
 					symbol: "camera.fill",
 					isEnabled: settings.unlockBackend != .keystroke,
-					isOn: Binding(get: { settings.unlockBackend == .keystroke || settings.requireBuiltInCamera },
+					isOn: Binding(
+						get: { settings.unlockBackend == .keystroke || settings.requireBuiltInCamera },
 						set: { settings.requireBuiltInCamera = $0 }))
 				RowDivider()
 			}
@@ -189,8 +209,11 @@ struct SettingsSecurityPane: View {
 					symbol: "web.camera",
 					isOn: $settings.allowExternalCamera)
 				if settings.allowExternalCamera {
-					StatusLine(kind: .warning,
-						message: "A USB device can pretend to be a camera and replay a video of you. Turn this on only if you use your Mac with the lid closed, then add your face again with that camera.")
+					StatusLine(
+						kind: .warning,
+						message:
+							"A USB device can pretend to be a camera and replay a video of you. Turn this on only if you use your Mac with the lid closed, then add your face again with that camera."
+					)
 				}
 			}
 
@@ -254,12 +277,16 @@ struct SettingsSecurityPane: View {
 			RowDivider()
 			SettingToggle(
 				title: "Approve admin prompts with your face",
-				detail: "When macOS asks for your password to make a change, Gaze fills it in after a face check.\nNodding gives that app full control of your Mac. Gaze never fills prompts for scripts or Terminal.",
+				detail:
+					"When macOS asks for your password to make a change, Gaze fills it in after a face check.\nNodding gives that app full control of your Mac. Gaze never fills prompts for scripts or Terminal.",
 				symbol: "lock.shield",
 				isOn: Binding(
 					get: { settings.approveAdminPrompts },
 					set: { on in
-						guard on else { settings.approveAdminPrompts = false; return }
+						guard on else {
+							settings.approveAdminPrompts = false
+							return
+						}
 						// Turning it on always asks: it lets a face approve system changes.
 						Task { @MainActor in
 							if await BiometricGate.require(.approveAdminPrompts) { settings.approveAdminPrompts = true }
@@ -323,7 +350,10 @@ struct SettingsSecurityPane: View {
 	/// its leading and its line height, which left an unexplained gap under the group.
 	private var securityFooter: String? {
 		var notes: [String] = []
-		if !SpoofDetector.isAvailable { notes.append("The anti-spoof model is missing, so Gaze won't unlock this Mac. Reinstall Gaze to restore it.") }
+		if !SpoofDetector.isAvailable {
+			notes.append(
+				"The anti-spoof model is missing, so Gaze won't unlock this Mac. Reinstall Gaze to restore it.")
+		}
 		if !BiometricGate.isAvailable { notes.append("This Mac has no Touch ID sensor.") }
 		return notes.isEmpty ? nil : notes.joined(separator: " ")
 	}
@@ -388,7 +418,8 @@ struct SudoSetupFailure {
 	let error: any Error
 
 	var message: String {
-		(enabling ? "Couldn’t turn on sudo approval. " : "Couldn’t turn off sudo approval. ") + error.localizedDescription
+		(enabling ? "Couldn’t turn on sudo approval. " : "Couldn’t turn off sudo approval. ")
+			+ error.localizedDescription
 	}
 
 	var terminalCommand: String? {

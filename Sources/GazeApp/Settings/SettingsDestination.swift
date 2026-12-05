@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 private struct SearchDestinationHighlight: ViewModifier {
 	let section: String

@@ -196,8 +196,9 @@ package struct NativeUnlockAnimation: View {
 		} else if let url = clip.url(colour: colour) {
 			NativeUnlockPlayer(
 				url: url, looping: clip.isLooping, active: active,
-				onCompletion: phase == .unlocked ? capsuleModel?.unlockAnimationCompletion?.action : nil)
-				.blendMode(.screen)
+				onCompletion: phase == .unlocked ? capsuleModel?.unlockAnimationCompletion?.action : nil
+			)
+			.blendMode(.screen)
 		} else if let still = clip.stillURL(colour: colour) {
 			NativeUnlockStill(url: still)
 		} else {
@@ -297,10 +298,11 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 				if let onCompletion {
 					player.defaultRate = 1.25
 					completionObserver = NotificationCenter.default.publisher(
-						for: AVPlayerItem.didPlayToEndTimeNotification, object: item)
-						.prefix(1)
-						.receive(on: DispatchQueue.main)
-						.sink { _ in MainActor.assumeIsolated { onCompletion() } }
+						for: AVPlayerItem.didPlayToEndTimeNotification, object: item
+					)
+					.prefix(1)
+					.receive(on: DispatchQueue.main)
+					.sink { _ in MainActor.assumeIsolated { onCompletion() } }
 				}
 				player.insert(item, after: nil)
 			}

@@ -2,10 +2,11 @@ import CoreGraphics
 import CoreVideo
 import Foundation
 import GazeCamera
-@testable import GazeRecognition
 import GazeSecurity
 import Testing
 import Vision
+
+@testable import GazeRecognition
 
 @Suite("Unlock Flow — Challenge Gate, Input Guard & Liveness", .serialized)
 @MainActor
@@ -16,7 +17,8 @@ struct UnlockFlowTests {
 		gate.present(at: start, frameID: 1)
 		let capturedAt = start.advanced(by: .milliseconds(400))
 		#expect(gate.canAdmit(frameID: 2, capturedAt: capturedAt, now: capturedAt))
-		let admittedAfterAgeLimit = gate.admits(frameID: 2, capturedAt: capturedAt,
+		let admittedAfterAgeLimit = gate.admits(
+			frameID: 2, capturedAt: capturedAt,
 			now: capturedAt.advanced(by: CameraFrameLease.maximumAge + .milliseconds(1)))
 		#expect(!admittedAfterAgeLimit)
 		gate.completeAction()
@@ -24,7 +26,8 @@ struct UnlockFlowTests {
 
 		let beforeExpiry = start.advanced(by: UnlockChallengeGate.responseTimeout - .milliseconds(50))
 		#expect(gate.canAdmit(frameID: 3, capturedAt: beforeExpiry, now: beforeExpiry))
-		let expiredAdmission = gate.admits(frameID: 3, capturedAt: beforeExpiry,
+		let expiredAdmission = gate.admits(
+			frameID: 3, capturedAt: beforeExpiry,
 			now: start.advanced(by: UnlockChallengeGate.responseTimeout))
 		#expect(!expiredAdmission)
 		gate.completeAction()
@@ -283,7 +286,9 @@ struct UnlockFlowTests {
 			return challenge
 		}
 
-		let followed = pursue(.lookRight) { t in -0.1 * LivenessChallenge.lookTargetPosition(elapsed: t) + 0.005 * sin(t * 40) }
+		let followed = pursue(.lookRight) { t in
+			-0.1 * LivenessChallenge.lookTargetPosition(elapsed: t) + 0.005 * sin(t * 40)
+		}
 		#expect(followed.guidancePrompt == "Follow the light with your eyes" || followed.isComplete)
 		#expect(followed.isComplete)
 
@@ -503,7 +508,10 @@ struct UnlockFlowTests {
 
 		let challenge = LivenessChallenge(action: .lookRight)
 		challenge.eyeWidthProvider = { _ in LivenessChallenge.lookMinEyeWidth }
-		challenge.pupilGazeProvider = { _ in Issue.record("Synchronous gaze provider used"); return nil }
+		challenge.pupilGazeProvider = { _ in
+			Issue.record("Synchronous gaze provider used")
+			return nil
+		}
 		#expect(challenge.needsPupilGaze(sample))
 		let gaze = try #require(await PupilLocator.gazeOffMain(sample))
 		challenge.prepareBaseline(sample, gaze: gaze)

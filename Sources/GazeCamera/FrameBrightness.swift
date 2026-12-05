@@ -10,7 +10,9 @@ package enum SceneBrightness {
 	private static let latest = OSAllocatedUnfairLock<(value: Float, at: ContinuousClock.Instant)?>(initialState: nil)
 	/// When the current run of dark readings began, and when this camera session's
 	/// first reading arrived.
-	private static let streak = OSAllocatedUnfairLock<(darkSince: ContinuousClock.Instant?, firstAt: ContinuousClock.Instant?)>(
+	private static let streak = OSAllocatedUnfairLock<
+		(darkSince: ContinuousClock.Instant?, firstAt: ContinuousClock.Instant?)
+	>(
 		initialState: (nil, nil))
 
 	/// Mean brightness below which the room counts as dark.

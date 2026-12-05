@@ -300,7 +300,8 @@ struct PresenceTests {
 
 		let f2Captured = t0.advanced(by: .milliseconds(100))
 		let f2Done = t0.advanced(by: .milliseconds(610))
-		let f2 = CameraController.sanitizeForQueue(.presence(verdict: .facePresent, capturedAt: f2Captured), now: f2Done)
+		let f2 = CameraController.sanitizeForQueue(
+			.presence(verdict: .facePresent, capturedAt: f2Captured), now: f2Done)
 		#expect(feed(f2, frameID: 2, observedAt: f2Done) == .needMore)
 		#expect(!gate.hasEvidence)
 
@@ -320,7 +321,8 @@ struct PresenceTests {
 		}
 
 		let completion = t0.advanced(by: .milliseconds(4_650))
-		let finalOut = CameraController.sanitizeForQueue(.presence(verdict: .noFace, capturedAt: completion), now: completion)
+		let finalOut = CameraController.sanitizeForQueue(
+			.presence(verdict: .noFace, capturedAt: completion), now: completion)
 		#expect(feed(finalOut, frameID: nextID, observedAt: completion) == .absent)
 	}
 

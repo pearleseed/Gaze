@@ -17,7 +17,7 @@ struct HardeningTests {
 		case injected
 	}
 
-	private nonisolated static func makeSample() throws -> FaceSample {
+	nonisolated private static func makeSample() throws -> FaceSample {
 		var pixelBuffer: CVPixelBuffer?
 		let status = CVPixelBufferCreate(
 			kCFAllocatorDefault, 32, 32, kCVPixelFormatType_32BGRA, nil, &pixelBuffer
@@ -101,7 +101,11 @@ struct HardeningTests {
 		let original = AutofillConsoleSession(userID: 501, identifier: UUID().uuidString)
 		var current = original
 		var reads = 0
-		let lease = AutofillSessionLease(current: { reads += 1; return current },
+		let lease = AutofillSessionLease(
+			current: {
+				reads += 1
+				return current
+			},
 			workspace: NotificationCenter(), distributed: NotificationCenter())
 		let start = ContinuousClock.now
 		#expect(lease.isValidWhileScanning(now: start))
@@ -276,7 +280,11 @@ struct HardeningTests {
 
 	@Test func frameLoopChecksDoNotReadTheLockoutStore() {
 		var reads = 0
-		let manager = LockoutManager(load: { reads += 1; return nil }, save: { _ in })
+		let manager = LockoutManager(
+			load: {
+				reads += 1
+				return nil
+			}, save: { _ in })
 		let initialReads = reads
 		for _ in 0..<100 { #expect(manager.mayAttempt()) }
 		#expect(reads == initialReads)

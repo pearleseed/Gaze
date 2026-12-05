@@ -60,7 +60,8 @@ package enum Theme {
 	package static let surfaceRaised = dynamic(light: .black.opacity(0.08), dark: .white.opacity(0.18))
 	/// Settings groups only: a calmer, more solid neutral fill so rows stay readable over
 	/// wallpaper. Graphite in dark, near-white in light.
-	package static let settingsGroupFill = dynamic(light: Color(white: 1).opacity(0.86), dark: Color(white: 0.14).opacity(0.86))
+	package static let settingsGroupFill = dynamic(
+		light: Color(white: 1).opacity(0.86), dark: Color(white: 0.14).opacity(0.86))
 	/// Keep the original group tint over the Semi Liquid Glass backdrop.
 	package static let settingsGlassGroupFill = surface
 	package static let separator = dynamic(light: .black.opacity(0.1), dark: .white.opacity(0.09))

@@ -96,12 +96,20 @@ package final class LockoutManager {
 
 	// Serialize the short Keychain read/modify/write across the app and native hosts.
 	private func withWriteLock(_ transaction: () -> Void) {
-		guard usesSharedStore else { transaction(); return }
-		let path = FileManager.default.temporaryDirectory.appendingPathComponent("com.pearleseed.Gaze.lockout-state.lock").path
+		guard usesSharedStore else {
+			transaction()
+			return
+		}
+		let path = FileManager.default.temporaryDirectory.appendingPathComponent(
+			"com.pearleseed.Gaze.lockout-state.lock"
+		).path
 		let descriptor = open(path, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
 		if descriptor >= 0 {
 			defer { close(descriptor) }
-			if flock(descriptor, LOCK_EX) == 0 { transaction(); return }
+			if flock(descriptor, LOCK_EX) == 0 {
+				transaction()
+				return
+			}
 		}
 		storageFailed = true
 		state.forcedLockout = true
@@ -125,7 +133,8 @@ package final class LockoutManager {
 			persist()
 		}
 		Self.logger.notice(
-			"Face rejected. consecutiveFailures=\(self.state.consecutiveFailures) \(self.attemptsRemaining) attempt(s) before lockout.")
+			"Face rejected. consecutiveFailures=\(self.state.consecutiveFailures) \(self.attemptsRemaining) attempt(s) before lockout."
+		)
 	}
 
 	/// Records a match. Only ever called after a successful unlock.

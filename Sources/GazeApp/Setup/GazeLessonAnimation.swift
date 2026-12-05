@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeDesign
+import SwiftUI
 
 struct GazeLessonPlayback {
 	private(set) var motion: GazeFaceMotion
@@ -17,13 +17,16 @@ struct GazeLessonPlayback {
 		let duration = GazeCompanionPresentation.standard.duration(for: motion)
 		let cycle = duration.map { $0 + 1.0 }
 		let progress = cycle.map { elapsed.truncatingRemainder(dividingBy: $0) } ?? elapsed
-		let pose = motion == .resting ? GazeCuriosityMotion.pose(at: progress)
+		let pose =
+			motion == .resting
+			? GazeCuriosityMotion.pose(at: progress)
 			: GazeCompanionPresentation.standard.pose(for: motion, at: progress)
 		if let origin, elapsed < 0.24 {
 			return origin.blended(to: pose, progress: GazeCompanionTiming.settle(elapsed / 0.24))
 		}
 		if let cycle, elapsed >= cycle, progress < 0.24 {
-			return GazeCompanionPose(face: motion.stillPose).blended(to: pose,
+			return GazeCompanionPose(face: motion.stillPose).blended(
+				to: pose,
 				progress: GazeCompanionTiming.settle(progress / 0.24))
 		}
 		return pose
@@ -83,15 +86,18 @@ struct GazeLessonAnimation: View {
 					let pose = sample(context.date.timeIntervalSinceReferenceDate)
 					GeometryReader { geometry in
 						let side = min(geometry.size.width, geometry.size.height)
-						GazeFaceDrawing(pose: pose.face, motion: motion, material: material,
-							bodyOpacity: reduceTransparency ? 1 : 0.68)
-							.scaleEffect(x: 1 - pose.stretch * 0.5, y: 1 + pose.stretch)
-							.rotationEffect(.degrees(pose.roll))
-							.offset(x: pose.drift * side, y: pose.lift * side)
+						GazeFaceDrawing(
+							pose: pose.face, motion: motion, material: material,
+							bodyOpacity: reduceTransparency ? 1 : 0.68
+						)
+						.scaleEffect(x: 1 - pose.stretch * 0.5, y: 1 + pose.stretch)
+						.rotationEffect(.degrees(pose.roll))
+						.offset(x: pose.drift * side, y: pose.lift * side)
 					}
 				}
 			} else {
-				GazeCompanionRenderer(pose: sample, running: running, material: material,
+				GazeCompanionRenderer(
+					pose: sample, running: running, material: material,
 					opacity: reduceTransparency ? 1 : 0.68, failure: { _ in rendererFailed = true })
 			}
 		}

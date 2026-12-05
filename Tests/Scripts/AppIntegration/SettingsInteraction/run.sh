@@ -20,7 +20,7 @@ fi
 APP="$OUTPUT/Gaze Settings Fixture.app"
 mkdir -p "$APP/Contents/MacOS"
 python3 "$ROOT/Tests/Scripts/AppIntegration/SettingsInteraction/generate.py" "$OUTPUT/CaptureFixture.swift"
-xcrun swiftc -parse-as-library -swift-version 6 -package-name "$GAZE_PACKAGE_NAME" -sdk "$GAZE_SDK" -target "$(host_target)" \
+xcrun swiftc -parse-as-library -swift-version 6 -warnings-as-errors -package-name "$GAZE_PACKAGE_NAME" -sdk "$GAZE_SDK" -target "$(host_target)" \
 	-I "$GAZE_SPM_BIN" -L "$GAZE_SPM_BIN" \
 	-F "$GAZE_SPARKLE_FRAMEWORK_DIR" -framework Sparkle -Xlinker -rpath -Xlinker "$GAZE_SPARKLE_FRAMEWORK_DIR" \
 	-lGazeCore -lGazeDesign -lGazeTourKit -lGazeCamera \

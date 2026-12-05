@@ -13,12 +13,14 @@ package struct PasskeyProfile: Sendable, Codable {
 		guard enrollment.isEnabled, enrollment.embedder.hasPrefix("coreml:"),
 			enrollment.prints.count >= 2,
 			enrollment.prints.allSatisfy({ $0.source == enrollment.embedder }),
-			(try? CameraDevice.trusted(pinnedID: enrollment.cameraID)) != nil else {
+			(try? CameraDevice.trusted(pinnedID: enrollment.cameraID)) != nil
+		else {
 			throw PasskeyError.faceUnavailable
 		}
 		id = UUID()
 		// Snapshot only the original full-face templates. App unlock learning never authorizes a passkey.
-		face = FaceEnrollment(id: enrollment.id, name: enrollment.name, prints: enrollment.prints,
+		face = FaceEnrollment(
+			id: enrollment.id, name: enrollment.name, prints: enrollment.prints,
 			embedder: enrollment.embedder, cameraID: enrollment.cameraID, enrolledAt: enrollment.enrolledAt)
 	}
 }
@@ -41,19 +43,22 @@ package struct GazePasskey: Codable, Sendable, Identifiable, Equatable {
 	var keychainAccount: String { id.base64EncodedString() }
 
 	package func identity() -> ASPasskeyCredentialIdentity {
-		ASPasskeyCredentialIdentity(relyingPartyIdentifier: relyingParty, userName: username,
+		ASPasskeyCredentialIdentity(
+			relyingPartyIdentifier: relyingParty, userName: username,
 			credentialID: id, userHandle: userHandle, recordIdentifier: keychainAccount)
 	}
 }
 
 package enum PasskeyError: LocalizedError {
 	case unavailable, faceUnavailable, noProfile, profileChanged, keyUnavailable, invalidRequest
-	case faceFailed, temporarilyUnavailable, credentialMissing, excluded, keychain(OSStatus)
+	case faceFailed, temporarilyUnavailable, credentialMissing, excluded
+	case keychain(OSStatus)
 
 	package var errorDescription: String? {
 		switch self {
 		case .unavailable: "This build of Gaze does not have access to the Passkeys Keychain group."
-		case .faceUnavailable: "Face verification needs an enrolled face, the recognition models, and the Mac’s built-in camera."
+		case .faceUnavailable:
+			"Face verification needs an enrolled face, the recognition models, and the Mac’s built-in camera."
 		case .noProfile: "Open Gaze Settings → Security to set up a face for Passkeys."
 		case .profileChanged: "The face authorized for Passkeys changed. Close this request and try again."
 		case .keyUnavailable: "Gaze needs the Secure Enclave to use this passkey."
@@ -83,7 +88,8 @@ package struct PasskeyStore: Sendable {
 	package init() throws {
 		guard let task = SecTaskCreateFromSelf(nil),
 			let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) as? [String],
-			let group = groups.first(where: { $0.hasSuffix("." + Self.service) }) else {
+			let group = groups.first(where: { $0.hasSuffix("." + Self.service) })
+		else {
 			throw PasskeyError.unavailable
 		}
 		accessGroup = group
@@ -109,7 +115,9 @@ package struct PasskeyStore: Sendable {
 	package func credentials() throws -> [GazePasskey] {
 		try values(service: Self.credentialService).map {
 			try JSONDecoder().decode(Record.self, from: $0).credential
-		}.sorted { ($0.relyingParty, $0.username, $0.keychainAccount) < ($1.relyingParty, $1.username, $1.keychainAccount) }
+		}.sorted {
+			($0.relyingParty, $0.username, $0.keychainAccount) < ($1.relyingParty, $1.username, $1.keychainAccount)
+		}
 	}
 
 	package func remove(_ credential: GazePasskey) throws {
@@ -120,8 +128,10 @@ package struct PasskeyStore: Sendable {
 		try record(id: id, relyingParty: relyingParty, profileID: profileID, userHandle: userHandle).credential
 	}
 
-	func register(relyingParty: String, username: String, userHandle: Data, excluded: [Data],
-		clientDataHash: Data, profileID: UUID) throws -> (GazePasskey, ASPasskeyRegistrationCredential) {
+	func register(
+		relyingParty: String, username: String, userHandle: Data, excluded: [Data],
+		clientDataHash: Data, profileID: UUID
+	) throws -> (GazePasskey, ASPasskeyRegistrationCredential) {
 		guard try profile()?.id == profileID else { throw PasskeyError.profileChanged }
 		try checkExclusions(excluded, relyingParty: relyingParty)
 		guard SecureEnclave.isAvailable else { throw PasskeyError.keyUnavailable }
@@ -129,11 +139,14 @@ package struct PasskeyStore: Sendable {
 		var bytes = [UInt8](repeating: 0, count: 32)
 		let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
 		guard status == errSecSuccess else { throw PasskeyError.keychain(status) }
-		let credential = GazePasskey(id: Data(bytes), relyingParty: relyingParty, username: username,
+		let credential = GazePasskey(
+			id: Data(bytes), relyingParty: relyingParty, username: username,
 			userHandle: userHandle, profileID: profileID)
-		let attestation = try PasskeyWebAuthn.attestation(relyingParty: relyingParty, credentialID: credential.id,
+		let attestation = try PasskeyWebAuthn.attestation(
+			relyingParty: relyingParty, credentialID: credential.id,
 			publicKey: key.publicKey.x963Representation)
-		let response = ASPasskeyRegistrationCredential(relyingParty: relyingParty, clientDataHash: clientDataHash,
+		let response = ASPasskeyRegistrationCredential(
+			relyingParty: relyingParty, clientDataHash: clientDataHash,
 			credentialID: credential.id, attestationObject: attestation)
 		let record = try JSONEncoder().encode(Record(credential: credential, wrappedKey: key.dataRepresentation))
 		try add(record, service: Self.credentialService, account: credential.keychainAccount)
@@ -142,14 +155,17 @@ package struct PasskeyStore: Sendable {
 
 	func assert(_ credential: GazePasskey, clientDataHash: Data) throws -> ASPasskeyAssertionCredential {
 		guard try profile()?.id == credential.profileID else { throw PasskeyError.profileChanged }
-		let record = try record(id: credential.id, relyingParty: credential.relyingParty,
+		let record = try record(
+			id: credential.id, relyingParty: credential.relyingParty,
 			profileID: credential.profileID, userHandle: credential.userHandle)
 		let authData = try PasskeyWebAuthn.assertionData(relyingParty: credential.relyingParty)
 		let input = try PasskeyWebAuthn.signatureInput(authenticatorData: authData, clientDataHash: clientDataHash)
 		let key = try SecureEnclave.P256.Signing.PrivateKey(dataRepresentation: record.wrappedKey)
 		let signature = try key.signature(for: input).derRepresentation
-		return ASPasskeyAssertionCredential(userHandle: credential.userHandle, relyingParty: credential.relyingParty,
-			signature: signature, clientDataHash: clientDataHash, authenticatorData: authData, credentialID: credential.id)
+		return ASPasskeyAssertionCredential(
+			userHandle: credential.userHandle, relyingParty: credential.relyingParty,
+			signature: signature, clientDataHash: clientDataHash, authenticatorData: authData,
+			credentialID: credential.id)
 	}
 
 	func checkExclusions(_ excluded: [Data], relyingParty: String) throws {
@@ -174,7 +190,8 @@ package struct PasskeyStore: Sendable {
 		]) { _, new in new }
 		var result: CFTypeRef?
 		if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-			let records = result as? [[String: Any]] {
+			let records = result as? [[String: Any]]
+		{
 			for account in records.compactMap({ $0[kSecAttrAccount as String] as? String }) {
 				if let time = Int64(account), time < slot - 1 {
 					try? delete(service: Self.attemptService, account: account)
@@ -184,12 +201,14 @@ package struct PasskeyStore: Sendable {
 	}
 
 	private func record(id: Data, relyingParty: String, profileID: UUID, userHandle: Data?) throws -> Record {
-		guard id.count == 32, let value = try read(service: Self.credentialService, account: id.base64EncodedString()) else {
+		guard id.count == 32, let value = try read(service: Self.credentialService, account: id.base64EncodedString())
+		else {
 			throw PasskeyError.credentialMissing
 		}
 		let record = try JSONDecoder().decode(Record.self, from: value)
 		guard record.credential.id == id,
-			record.credential.matches(relyingParty: relyingParty, profileID: profileID, userHandle: userHandle) else {
+			record.credential.matches(relyingParty: relyingParty, profileID: profileID, userHandle: userHandle)
+		else {
 			throw PasskeyError.credentialMissing
 		}
 		return record

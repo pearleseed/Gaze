@@ -1,10 +1,10 @@
 import AppKit
 import ApplicationServices
-import SwiftUI
 import GazeCore
 import GazeDesign
 import GazeSecurity
 import GazeTourKit
+import SwiftUI
 
 struct SetupPermissionStatus: Equatable {
 	var accessibility: Bool
@@ -25,7 +25,7 @@ struct SetupPermissionStep: View {
 	var onContinue: () -> Void
 	var onSkip: () -> Void
 	var onBack: (() -> Void)?
-	var onClose: (() -> Void)? = nil
+	var onClose: (() -> Void)?
 	@State private var status = SetupPermissionStatus(accessibility: false, keyboardEvents: false)
 	@State private var settingsError: String?
 	@State private var settingsOpened = false
@@ -65,8 +65,7 @@ struct SetupPermissionStep: View {
 		.task {
 			var delaySeconds = 1.0
 			while !Task.isCancelled {
-				do { try await Task.sleep(for: .seconds(delaySeconds)) }
-				catch { return }
+				do { try await Task.sleep(for: .seconds(delaySeconds)) } catch { return }
 				refresh()
 				if status.isReady { return }
 				delaySeconds = min(delaySeconds * 2, 8)
@@ -87,11 +86,13 @@ struct SetupPermissionStep: View {
 		// as a non-const C global (imported as a concurrency-unsafe var in Swift 6).
 		let options = ["AXTrustedCheckOptionPrompt": true] as CFDictionary
 		_ = AXIsProcessTrustedWithOptions(options)
-		guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") else {
+		guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")
+		else {
 			settingsError = "Open System Settings → Privacy & Security → Accessibility."
 			return
 		}
-		settingsError = NSWorkspace.shared.open(url) ? nil : "Open System Settings → Privacy & Security → Accessibility."
+		settingsError =
+			NSWorkspace.shared.open(url) ? nil : "Open System Settings → Privacy & Security → Accessibility."
 		refresh()
 	}
 
@@ -118,7 +119,7 @@ struct SetupPermissionContent: View {
 	var onContinue: () -> Void
 	var onSkip: () -> Void
 	var onBack: (() -> Void)?
-	var onClose: (() -> Void)? = nil
+	var onClose: (() -> Void)?
 	var onOpenSettings: () -> Void
 	var onRevealApp: () -> Void
 	var onRelaunch: () -> Void = {}
@@ -143,14 +144,18 @@ struct SetupPermissionContent: View {
 	private var statusBlock: some View {
 		VStack(spacing: 6) {
 			if !status.isReady, SetupPermissionStep.isOutsideApplications {
-				StatusLine(kind: .warning,
-					message: "Gaze is running from outside Applications. Move it to Applications, then open it from there.")
+				StatusLine(
+					kind: .warning,
+					message:
+						"Gaze is running from outside Applications. Move it to Applications, then open it from there.")
 			}
 			if !status.isReady {
-				Button(SetupPermissionStep.isOutsideApplications
-					? "Show Gaze in Finder"
-					: "Already on, or not listed? Show Gaze in Finder", action: onRevealApp)
-					.buttonStyle(.link).font(.system(size: 12))
+				Button(
+					SetupPermissionStep.isOutsideApplications
+						? "Show Gaze in Finder"
+						: "Already on, or not listed? Show Gaze in Finder", action: onRevealApp
+				)
+				.buttonStyle(.link).font(.system(size: 12))
 			}
 			if showRelaunch, !status.isReady {
 				Button("Set Up Later", action: onSkip)
@@ -161,7 +166,9 @@ struct SetupPermissionContent: View {
 			if status.isReady && !spaceAllowed {
 				Button("Also let Space retry a scan") {
 					if !SpaceKeyMonitor.requestAccess(),
-						let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent") {
+						let url = URL(
+							string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent")
+					{
 						NSWorkspace.shared.open(url)
 					}
 					spaceAllowed = SpaceKeyMonitor.isAllowed
@@ -195,4 +202,3 @@ struct SetupPermissionContent: View {
 		.frame(width: GazeTourSizing.panelWidth, height: GazeTourSizing.panelHeight)
 	}
 }
-

@@ -53,6 +53,11 @@ package enum SecureVault {
 
 	private static let keyCache = Mutex(KeyCache())
 
+	/// Statuses meaning the user (or the system) declined key access, so retrying would only re-prompt.
+	private static func isAccessRefusal(_ status: OSStatus) -> Bool {
+		status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed
+	}
+
 	private static func enclaveKey(createIfMissing: Bool) throws -> SecureEnclave.P256.KeyAgreement.PrivateKey {
 		guard SecureEnclave.isAvailable else { throw VaultError.enclaveUnavailable }
 		return try keyCache.withLock { cache in
@@ -62,9 +67,7 @@ package enum SecureVault {
 			let blob: Data?
 			do {
 				blob = try Keychain.load(keyAccount)
-			} catch Keychain.ReadError.status(let status)
-				where status == errSecUserCanceled || status == errSecAuthFailed || status == errSecInteractionNotAllowed
-			{
+			} catch Keychain.ReadError.status(let status) where Self.isAccessRefusal(status) {
 				cache.keyAccessRefused = true
 				throw Keychain.ReadError.status(status)
 			}

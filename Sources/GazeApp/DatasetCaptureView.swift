@@ -43,9 +43,11 @@ struct DatasetCaptureView: View {
 			.pickerStyle(.segmented)
 			.disabled(capture.isRecording)
 
-			TextField("What is in front of the camera — \"iPhone 14 screen\", \"printed A4\"", text: $capture.deviceNote)
-				.textFieldStyle(.roundedBorder)
-				.disabled(capture.isRecording)
+			TextField(
+				"What is in front of the camera — \"iPhone 14 screen\", \"printed A4\"", text: $capture.deviceNote
+			)
+			.textFieldStyle(.roundedBorder)
+			.disabled(capture.isRecording)
 
 			HStack {
 				Button(capture.isRecording ? "Stop" : "Record") {
@@ -70,10 +72,12 @@ struct DatasetCaptureView: View {
 			// be read. A set of one person and one phone teaches "this is Owen's
 			// face", not "this is a screen", and it scores beautifully right up until
 			// somebody else tries it.
-			Text("Record several people and several attack devices. Keep one device out of training entirely and test only on that.")
-				.font(.caption)
-				.foregroundStyle(.secondary)
-				.fixedSize(horizontal: false, vertical: true)
+			Text(
+				"Record several people and several attack devices. Keep one device out of training entirely and test only on that."
+			)
+			.font(.caption)
+			.foregroundStyle(.secondary)
+			.fixedSize(horizontal: false, vertical: true)
 		}
 		.padding(18)
 		.frame(width: 380)

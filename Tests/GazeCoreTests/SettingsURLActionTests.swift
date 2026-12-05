@@ -11,7 +11,9 @@ struct SettingsURLActionTests {
 		#expect(parsed == SettingsDestinationTarget(pane: "security", section: "browserConnectionSection"))
 		#expect(SettingsURLAction.url(pane: "security", section: "unknownSection") == nil)
 		#expect(SettingsURLAction.destination(from: URL(string: "https://example.com")!) == nil)
-		#expect(SettingsURLAction.destination(from: URL(string: "gaze://settings?pane=general&section=updatesSection")!) == nil)
+		#expect(
+			SettingsURLAction.destination(from: URL(string: "gaze://settings?pane=general&section=updatesSection")!)
+				== nil)
 	}
 
 	@Test func settingsURLActionSupportsAllFiveAllowlistedDestinationsAndRejectsMalformedURLs() throws {

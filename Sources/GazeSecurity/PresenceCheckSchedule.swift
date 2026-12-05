@@ -25,7 +25,8 @@ package struct PresenceCheckSchedule: Sendable {
 		guard idleSeconds.isFinite, idleSeconds >= 0 else {
 			return .seconds(Self.idleRequired)
 		}
-		let idleRemaining: Duration = idleSeconds < Self.idleRequired
+		let idleRemaining: Duration =
+			idleSeconds < Self.idleRequired
 			? max(minimumFloor, .seconds(Self.idleRequired - idleSeconds))
 			: .zero
 		let cooldownRemaining: Duration

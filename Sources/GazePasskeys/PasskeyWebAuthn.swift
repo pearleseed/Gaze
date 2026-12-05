@@ -22,8 +22,10 @@ enum PasskeyWebAuthn {
 	static func attestation(relyingParty: String, credentialID: Data, publicKey: Data) throws -> Data {
 		guard credentialID.count == 32 else { throw Failure.invalidCredentialID }
 		guard publicKey.count == 65, publicKey.first == 0x04,
-			(try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil else { throw Failure.invalidPublicKey }
-		var authData = try authenticatorData(relyingParty: relyingParty,
+			(try? P256.Signing.PublicKey(x963Representation: publicKey)) != nil
+		else { throw Failure.invalidPublicKey }
+		var authData = try authenticatorData(
+			relyingParty: relyingParty,
 			flags: userPresentAndVerified | attestedCredentialData)
 		// None attestation uses an all-zero AAGUID. This provider always mints 32-byte IDs.
 		authData.append(Data(repeating: 0, count: 16))

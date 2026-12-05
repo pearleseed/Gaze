@@ -299,7 +299,8 @@ package final class AppLockShield {
 			kill(pid, 0) == 0,
 			let running = NSRunningApplication(processIdentifier: pid),
 			!running.isTerminated,
-			running.bundleIdentifier == bundleID {
+			running.bundleIdentifier == bundleID
+		{
 			return pid
 		}
 		let app = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).first
@@ -317,7 +318,8 @@ package final class AppLockShield {
 
 	private func hideApplication(bundleID: String, pid: pid_t?) {
 		if let pid, pid > 0, let app = NSRunningApplication(processIdentifier: pid),
-			app.bundleIdentifier == bundleID {
+			app.bundleIdentifier == bundleID
+		{
 			app.hide()
 			return
 		}
@@ -405,11 +407,8 @@ package final class AppLockShield {
 			kAXApplicationHiddenNotification,
 			kAXWindowMiniaturizedNotification,
 		]
-		var registered: [String] = []
-		for name in notifications {
-			if AXObserverAddNotification(observer, element, name as CFString, refcon) == .success {
-				registered.append(name)
-			}
+		let registered = notifications.filter {
+			AXObserverAddNotification(observer, element, $0 as CFString, refcon) == .success
 		}
 		guard !registered.isEmpty else { return }
 		windowObserver = observer
@@ -466,15 +465,16 @@ package final class AppLockShield {
 	// MARK: - Content
 
 	private func shieldRoot(icon: NSImage) -> NSView {
-		let host = NSHostingView(rootView: AppLockShieldView(
-			appName: appName,
-			icon: icon,
-			animationColour: Preferences.shared.unlockAnimationColour,
-			status: status,
-			onUsePassword: { [weak self] in self?.authenticateWithPassword() },
-			onLookAgain: { [weak self] in self?.lookAgain() },
-			onBackgroundClick: { [weak self] in self?.dismiss(hidingApp: true) }
-		))
+		let host = NSHostingView(
+			rootView: AppLockShieldView(
+				appName: appName,
+				icon: icon,
+				animationColour: Preferences.shared.unlockAnimationColour,
+				status: status,
+				onUsePassword: { [weak self] in self?.authenticateWithPassword() },
+				onLookAgain: { [weak self] in self?.lookAgain() },
+				onBackgroundClick: { [weak self] in self?.dismiss(hidingApp: true) }
+			))
 		host.wantsLayer = true
 		// Round like a window, so the app's own corners never show past the shield.
 		host.layer?.cornerRadius = AppLockShieldWindow.cornerRadius
@@ -495,7 +495,8 @@ package final class AppLockShield {
 		let context = LAContext()
 		var error: NSError?
 		guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else { return }
-		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open \(appName)") { [weak self] success, _ in
+		context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "open \(appName)") {
+			[weak self] success, _ in
 			guard success else { return }
 			Task { @MainActor in self?.unlockSucceeded() }
 		}
@@ -580,7 +581,8 @@ private struct AppLockShieldView: View {
 	@ViewBuilder
 	private var shieldMark: some View {
 		if usesNativeMark {
-			NotchFaceMark(phase: status.phase, usesNativeAnimation: true,
+			NotchFaceMark(
+				phase: status.phase, usesNativeAnimation: true,
 				colour: animationColour, active: status.shouldAnimateMark)
 		} else {
 			GazeFaceMark(phase: status.phase, active: status.shouldAnimateMark)
@@ -589,77 +591,77 @@ private struct AppLockShieldView: View {
 
 	var body: some View {
 		GeometryReader { geometry in
-		ZStack {
-			ground
-				.contentShape(Rectangle())
-				.onTapGesture { onBackgroundClick() }
-			VStack(spacing: 0) {
-				// The face is the page; the app is named on it the way the App Lock
-				// header badges Gaze's icon with a lock.
-				shieldMark
-					.frame(width: 96, height: 96)
-					// The clips are white ink on black and composite with `.screen`,
-					// which needs a dark ground — over the light page it would erase the
-					// mark instead of drawing it. This pad gives them the ground the notch
-					// panel has; on the dark page it is the page's own colour, so it is
-					// there for the blend and invisible as a shape.
-					.background {
-						if usesNativeMark { Circle().fill(colorScheme == .dark ? ground : .black) }
-					}
-					.overlay(alignment: .bottomTrailing) {
-						Image(nsImage: icon)
-							.resizable()
-							.interpolation(.high)
-							.frame(width: 34, height: 34)
-							.shadow(color: .black.opacity(0.25), radius: 4, y: 2)
-							.offset(x: 8, y: 8)
-					}
+			ZStack {
+				ground
 					.contentShape(Rectangle())
-					.onTapGesture { onLookAgain() }
-					.accessibilityHidden(true)
-				Text("\(appName) is locked")
-					.font(.system(size: 22, weight: .semibold))
-					.foregroundStyle(primary)
-					.fixedSize()
-					.padding(.top, 28)
-				Text(status.caption)
-					.font(.system(size: 15))
-					.foregroundStyle(secondary)
-					.multilineTextAlignment(.center)
-					.frame(width: 300)
-					.fixedSize(horizontal: false, vertical: true)
-					.contentTransition(.opacity)
-					.animation(reduceMotion ? nil : .smooth(duration: 0.3), value: status.caption)
-					.padding(.top, 6)
-				Button(action: onUsePassword) {
-					Text("Use Password")
-						.font(.system(size: 14, weight: .medium))
+					.onTapGesture { onBackgroundClick() }
+				VStack(spacing: 0) {
+					// The face is the page; the app is named on it the way the App Lock
+					// header badges Gaze's icon with a lock.
+					shieldMark
+						.frame(width: 96, height: 96)
+						// The clips are white ink on black and composite with `.screen`,
+						// which needs a dark ground — over the light page it would erase the
+						// mark instead of drawing it. This pad gives them the ground the notch
+						// panel has; on the dark page it is the page's own colour, so it is
+						// there for the blend and invisible as a shape.
+						.background {
+							if usesNativeMark { Circle().fill(colorScheme == .dark ? ground : .black) }
+						}
+						.overlay(alignment: .bottomTrailing) {
+							Image(nsImage: icon)
+								.resizable()
+								.interpolation(.high)
+								.frame(width: 34, height: 34)
+								.shadow(color: .black.opacity(0.25), radius: 4, y: 2)
+								.offset(x: 8, y: 8)
+						}
+						.contentShape(Rectangle())
+						.onTapGesture { onLookAgain() }
+						.accessibilityHidden(true)
+					Text("\(appName) is locked")
+						.font(.system(size: 22, weight: .semibold))
 						.foregroundStyle(primary)
-						.padding(.horizontal, 20)
-						.frame(height: 34)
 						.fixedSize()
-						.background(Capsule().fill(primary.opacity(colorScheme == .dark ? 0.14 : 0.07)))
-						.contentShape(Capsule())
+						.padding(.top, 28)
+					Text(status.caption)
+						.font(.system(size: 15))
+						.foregroundStyle(secondary)
+						.multilineTextAlignment(.center)
+						.frame(width: 300)
+						.fixedSize(horizontal: false, vertical: true)
+						.contentTransition(.opacity)
+						.animation(reduceMotion ? nil : .smooth(duration: 0.3), value: status.caption)
+						.padding(.top, 6)
+					Button(action: onUsePassword) {
+						Text("Use Password")
+							.font(.system(size: 14, weight: .medium))
+							.foregroundStyle(primary)
+							.padding(.horizontal, 20)
+							.frame(height: 34)
+							.fixedSize()
+							.background(Capsule().fill(primary.opacity(colorScheme == .dark ? 0.14 : 0.07)))
+							.contentShape(Capsule())
+					}
+					// Drawn rather than a system style: this window can never be key, and the
+					// system styles draw themselves greyed out in a window that isn't.
+					.buttonStyle(.plain)
+					.opacity(status.phase == .success ? 0 : 1)
+					.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: status.phase == .success)
+					.padding(.top, 26)
+					.accessibilityLabel("Use Password")
 				}
-				// Drawn rather than a system style: this window can never be key, and the
-				// system styles draw themselves greyed out in a window that isn't.
-				.buttonStyle(.plain)
-				.opacity(status.phase == .success ? 0 : 1)
-				.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: status.phase == .success)
-				.padding(.top, 26)
-				.accessibilityLabel("Use Password")
+				.padding(32)
+				// Laid out once at full size, then scaled down to fit a small window, so a
+				// narrow app never truncates the words.
+				.scaleEffect(Self.fit(geometry.size))
+				.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: Self.fit(geometry.size))
+				.scaleEffect(appeared || reduceMotion ? 1 : 0.96)
+				.opacity(appeared || reduceMotion ? 1 : 0)
+				.accessibilityElement(children: .contain)
+				.accessibilityLabel("\(appName) is locked. \(status.caption)")
 			}
-			.padding(32)
-			// Laid out once at full size, then scaled down to fit a small window, so a
-			// narrow app never truncates the words.
-			.scaleEffect(Self.fit(geometry.size))
-			.animation(reduceMotion ? nil : .smooth(duration: 0.25), value: Self.fit(geometry.size))
-			.scaleEffect(appeared || reduceMotion ? 1 : 0.96)
-			.opacity(appeared || reduceMotion ? 1 : 0)
-			.accessibilityElement(children: .contain)
-			.accessibilityLabel("\(appName) is locked. \(status.caption)")
-		}
-		.frame(width: geometry.size.width, height: geometry.size.height)
+			.frame(width: geometry.size.width, height: geometry.size.height)
 		}
 		.onAppear {
 			withAnimation(reduceMotion ? nil : Self.curve) { appeared = true }

@@ -1,5 +1,5 @@
-import AppKit
 import AVFoundation
+import AppKit
 import CoreGraphics
 import Foundation
 import GazeApp
@@ -257,15 +257,16 @@ struct IdleEfficiencyTests {
 		defer { try? FileManager.default.removeItem(at: tempURL) }
 
 		let colorSpace = CGColorSpaceCreateDeviceRGB()
-		let ctx = try #require(CGContext(
-			data: nil,
-			width: 32,
-			height: 32,
-			bitsPerComponent: 8,
-			bytesPerRow: 32 * 4,
-			space: colorSpace,
-			bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-		))
+		let ctx = try #require(
+			CGContext(
+				data: nil,
+				width: 32,
+				height: 32,
+				bitsPerComponent: 8,
+				bytesPerRow: 32 * 4,
+				space: colorSpace,
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+			))
 		ctx.setFillColor(CGColor(red: 0.2, green: 0.45, blue: 0.85, alpha: 1.0))
 		ctx.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
 		let cgImage = try #require(ctx.makeImage())
@@ -593,7 +594,8 @@ struct IdleEfficiencyTests {
 		state.isLocked = false
 		let armDeadline = ContinuousClock.now.advanced(by: .seconds(2))
 		while (!service.isPollingActive || service.isUnlockRetryActiveForTesting)
-			&& ContinuousClock.now < armDeadline {
+			&& ContinuousClock.now < armDeadline
+		{
 			try? await Task.sleep(for: .milliseconds(10))
 		}
 		#expect(service.isMonitoringActive == true)
@@ -826,94 +828,110 @@ struct IdleEfficiencyTests {
 
 	@Test func launchWarmUpPolicyGatesCoreMLWarmUpOnEnrollmentPauseAndActiveFeatures() {
 		// Unenrolled or paused -> never warms models at launch
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: false, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .keystroke, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == false)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: true, executionPolicy: .normal,
-			unlockBackend: .keystroke, walkAwayLock: true, appLockEnabled: true,
-			approveAdminPrompts: true, sudoInstalled: true, hasConnectedBrowser: true,
-			vaultPasswordFillEnabled: true
-		) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: false, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .keystroke, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: true, executionPolicy: .normal,
+				unlockBackend: .keystroke, walkAwayLock: true, appLockEnabled: true,
+				approveAdminPrompts: true, sudoInstalled: true, hasConnectedBrowser: true,
+				vaultPasswordFillEnabled: true
+			) == false)
 		// UI review mode -> never warms models at launch
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .uiReview,
-			unlockBackend: .keystroke, walkAwayLock: true, appLockEnabled: true,
-			approveAdminPrompts: true, sudoInstalled: true, hasConnectedBrowser: true,
-			vaultPasswordFillEnabled: true
-		) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .uiReview,
+				unlockBackend: .keystroke, walkAwayLock: true, appLockEnabled: true,
+				approveAdminPrompts: true, sudoInstalled: true, hasConnectedBrowser: true,
+				vaultPasswordFillEnabled: true
+			) == false)
 		// Enrolled, unpaused, all biometric features off -> skip launch warm-up
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == false)
 		// Enrolled, unpaused, at least one biometric feature active -> warm up
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .keystroke, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: true, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: true,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: true, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: true, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: true,
-			vaultPasswordFillEnabled: false
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .normal,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: true
-		) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .keystroke, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: true, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: true,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: true, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: true, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: true,
+				vaultPasswordFillEnabled: false
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .normal,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: true
+			) == true)
 		// Scan-only mode still scans on lock/wake when enrolled and unpaused
-		#expect(LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
-			isEnrolled: true, isPaused: false, executionPolicy: .scanOnly,
-			unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
-			approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
-			vaultPasswordFillEnabled: false
-		) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldWarmModelsOnLaunch(
+				isEnrolled: true, isPaused: false, executionPolicy: .scanOnly,
+				unlockBackend: .none, walkAwayLock: false, appLockEnabled: false,
+				approveAdminPrompts: false, sudoInstalled: false, hasConnectedBrowser: false,
+				vaultPasswordFillEnabled: false
+			) == true)
 		// LockScreenSpace pre-creation only when scanning / keystroke unlock can run
-		#expect(LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
-			executionPolicy: .normal, passwordReplayEnabled: true, unlockBackend: .keystroke
-		) == true)
-		#expect(LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
-			executionPolicy: .normal, passwordReplayEnabled: false, unlockBackend: .keystroke
-		) == false)
-		#expect(LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
-			executionPolicy: .normal, passwordReplayEnabled: true, unlockBackend: .none
-		) == false)
-		#expect(LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
-			executionPolicy: .uiReview, passwordReplayEnabled: true, unlockBackend: .keystroke
-		) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+				executionPolicy: .normal, passwordReplayEnabled: true, unlockBackend: .keystroke
+			) == true)
+		#expect(
+			LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+				executionPolicy: .normal, passwordReplayEnabled: false, unlockBackend: .keystroke
+			) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+				executionPolicy: .normal, passwordReplayEnabled: true, unlockBackend: .none
+			) == false)
+		#expect(
+			LaunchWarmUpPolicy.shouldPrecreateLockScreenSpace(
+				executionPolicy: .uiReview, passwordReplayEnabled: true, unlockBackend: .keystroke
+			) == false)
 	}
 }

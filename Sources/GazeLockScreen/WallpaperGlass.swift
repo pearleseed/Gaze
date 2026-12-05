@@ -125,7 +125,8 @@ package struct WallpaperGlass<S: Shape>: View {
 				.offset(x: -frame.minX, y: -frame.minY)
 				.frame(
 					width: size.width + margin * 2, height: size.height + margin * 2,
-					alignment: .topLeading)
+					alignment: .topLeading
+				)
 				.clipped()
 				.layerEffect(
 					ShaderLibrary.liquidGlass(
@@ -138,7 +139,8 @@ package struct WallpaperGlass<S: Shape>: View {
 						.float(colorScheme == .dark ? 1 : 0),
 						.float(contrast == .increased ? 1 : 0),
 						.float(lightBehind ? 1 : 0)),
-					maxSampleOffset: CGSize(width: margin, height: margin))
+					maxSampleOffset: CGSize(width: margin, height: margin)
+				)
 				.frame(width: size.width, height: size.height)
 				.clipShape(shape)
 				.overlay {

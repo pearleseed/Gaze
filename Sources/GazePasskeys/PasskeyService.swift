@@ -25,21 +25,25 @@ package struct PasskeyService {
 			let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
 			PasskeyWebAuthn.isValidRelyingParty(identity.relyingPartyIdentifier),
 			(1...64).contains(identity.userHandle.count), request.clientDataHash.count == 32,
-			request.supportedAlgorithms.contains(.ES256) else { throw PasskeyError.invalidRequest }
+			request.supportedAlgorithms.contains(.ES256)
+		else { throw PasskeyError.invalidRequest }
 		return .register(request, identity)
 	}
 
 	package func assertion(from request: any ASCredentialRequest) throws -> Operation {
 		guard let request = request as? ASPasskeyCredentialRequest,
 			let identity = request.credentialIdentity as? ASPasskeyCredentialIdentity,
-			request.clientDataHash.count == 32 else { throw PasskeyError.invalidRequest }
-		let credential = try store.credential(id: identity.credentialID, relyingParty: identity.relyingPartyIdentifier,
+			request.clientDataHash.count == 32
+		else { throw PasskeyError.invalidRequest }
+		let credential = try store.credential(
+			id: identity.credentialID, relyingParty: identity.relyingPartyIdentifier,
 			profileID: profile().id, userHandle: identity.userHandle)
 		return .assert(credential, clientDataHash: request.clientDataHash)
 	}
 
 	package func matchingPasskeys(for request: ASPasskeyCredentialRequestParameters) throws -> [GazePasskey] {
-		guard PasskeyWebAuthn.isValidRelyingParty(request.relyingPartyIdentifier), request.clientDataHash.count == 32 else {
+		guard PasskeyWebAuthn.isValidRelyingParty(request.relyingPartyIdentifier), request.clientDataHash.count == 32
+		else {
 			throw PasskeyError.invalidRequest
 		}
 		let profileID = try profile().id
@@ -50,13 +54,17 @@ package struct PasskeyService {
 	}
 
 	func matchingPasswords(for identifiers: [ASCredentialServiceIdentifier]) throws -> [Operation] {
-		guard let host = WebsitePasswordSite.requestedHost(identifiers) else { throw WebsitePasswordError.unavailableWebsite }
+		guard let host = WebsitePasswordSite.requestedHost(identifiers) else {
+			throw WebsitePasswordError.unavailableWebsite
+		}
 		return try WebsitePasswordStore(keychain: store).candidates(host: host).map { .password($0, host: host) }
 	}
 
-	package func perform(_ operation: Operation, isCurrent: () -> Bool,
-		progress: (String) -> Void) async throws -> Response {
-		if case let .password(account, host) = operation {
+	package func perform(
+		_ operation: Operation, isCurrent: () -> Bool,
+		progress: (String) -> Void
+	) async throws -> Response {
+		if case .password(let account, let host) = operation {
 			let passwords = WebsitePasswordStore(keychain: store)
 			let face = try passwords.verifiedProfile(for: account, host: host)
 			try store.reserveScan()
@@ -66,19 +74,20 @@ package struct PasskeyService {
 		}
 		let profile = try profile()
 		guard SecureEnclave.isAvailable else { throw PasskeyError.keyUnavailable }
-		if case let .assert(credential, _) = operation, credential.profileID != profile.id {
+		if case .assert(let credential, _) = operation, credential.profileID != profile.id {
 			throw PasskeyError.profileChanged
 		}
 		try store.reserveScan()
 		return try await PasskeyFaceVerifier().run(profile: profile, isCurrent: isCurrent, progress: progress) {
 			switch operation {
-			case let .register(request, identity):
-				let (passkey, response) = try store.register(relyingParty: identity.relyingPartyIdentifier,
+			case .register(let request, let identity):
+				let (passkey, response) = try store.register(
+					relyingParty: identity.relyingPartyIdentifier,
 					username: identity.user, userHandle: identity.userHandle,
 					excluded: request.excludedCredentials?.map(\.credentialID) ?? [],
 					clientDataHash: request.clientDataHash, profileID: profile.id)
 				return .registration(passkey, response)
-			case let .assert(credential, hash):
+			case .assert(let credential, let hash):
 				return .assertion(try store.assert(credential, clientDataHash: hash))
 			case .password:
 				throw PasskeyError.invalidRequest

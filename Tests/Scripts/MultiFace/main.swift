@@ -16,9 +16,10 @@ import AppKit
 import CoreImage
 import CoreVideo
 import Foundation
+import Vision
+
 @testable import GazeCamera
 @testable import GazeRecognition
-import Vision
 
 // MARK: - Still-image detection
 
@@ -85,8 +86,8 @@ func detectFaces(in buffer: CVPixelBuffer) -> [FaceSample] {
 	return samples
 }
 
-private extension CGRect {
-	var area: CGFloat { width * height }
+extension CGRect {
+	fileprivate var area: CGFloat { width * height }
 }
 
 // MARK: - Fixture compositing
@@ -106,7 +107,8 @@ func loadImage(_ url: URL) -> NSImage? {
 /// the camera delivers.
 func writeJPEG(_ image: NSImage, to url: URL, longestSide: CGFloat = 1920) -> Bool {
 	let scale = min(1, longestSide / max(image.size.width, image.size.height))
-	let width = Int(image.size.width * scale), height = Int(image.size.height * scale)
+	let width = Int(image.size.width * scale)
+	let height = Int(image.size.height * scale)
 	guard
 		let rep = NSBitmapImageRep(
 			bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
@@ -146,7 +148,8 @@ func sideBySide(left: NSImage, right: NSImage, leftFraction: CGFloat) -> NSImage
 		in: NSRect(x: 0, y: (height - leftSize.height) / 2, width: leftSize.width, height: leftSize.height),
 		from: NSRect(origin: .zero, size: left.size), operation: .copy, fraction: 1)
 	right.draw(
-		in: NSRect(x: leftSize.width, y: (height - rightSize.height) / 2, width: rightSize.width, height: rightSize.height),
+		in: NSRect(
+			x: leftSize.width, y: (height - rightSize.height) / 2, width: rightSize.width, height: rightSize.height),
 		from: NSRect(origin: .zero, size: right.size), operation: .copy, fraction: 1)
 	composed.unlockFocus()
 	return composed
@@ -157,7 +160,8 @@ func sideBySide(left: NSImage, right: NSImage, leftFraction: CGFloat) -> NSImage
 func mirroredScaled(_ image: NSImage, scale: CGFloat) -> NSImage? {
 	let size = image.size
 	guard size.width > 0, size.height > 0 else { return nil }
-	let width = size.width * scale, height = size.height * scale
+	let width = size.width * scale
+	let height = size.height * scale
 	let dst = NSRect(
 		x: (size.width - width) / 2, y: (size.height - height) / 2,
 		width: width, height: height)
@@ -220,7 +224,8 @@ func bestScore(
 	guard let candidate = embedder.embed(sample) else { return nil }
 	let elapsed = ContinuousClock.now - start
 	embedCount += 1
-	embedSeconds += Double(elapsed.components.seconds)
+	embedSeconds +=
+		Double(elapsed.components.seconds)
 		+ Double(elapsed.components.attoseconds) / 1e18
 	return prints.reduce(Float(0)) { max($0, embedder.similarity($1, candidate)) }
 }
@@ -231,7 +236,8 @@ func boxString(_ box: CGRect) -> String {
 
 @MainActor
 func run() -> Int {
-	let dir: URL = CommandLine.arguments.count > 1
+	let dir: URL =
+		CommandLine.arguments.count > 1
 		? URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 		: URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
 	guard ensureComposites(in: dir) else { return 2 }
@@ -327,8 +333,10 @@ func run() -> Int {
 	checkPair("A_small_B.jpg", matchIndex: 0, matchLabel: "left small face A")
 
 	if embedCount > 0 {
-		print(String(format: "average %.1f ms per embedding over %d embeddings",
-			embedSeconds / Double(embedCount) * 1000, embedCount))
+		print(
+			String(
+				format: "average %.1f ms per embedding over %d embeddings",
+				embedSeconds / Double(embedCount) * 1000, embedCount))
 	}
 	if failures > 0 {
 		print("FAIL: \(failures) case(s) failed")

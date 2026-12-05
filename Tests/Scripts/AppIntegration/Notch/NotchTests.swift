@@ -1,26 +1,57 @@
 import AppKit
+import SwiftUI
+
 @testable import GazeCore
 @testable import GazeDesign
 @testable import GazeLockScreen
-import SwiftUI
 
 @main
 struct NotchTests {
+	private static let actions: [(String, NotchCapsuleModel.Phase, GazeFaceMotion)] = [
+		(
+			"left",
+			.challenge(
+				prompt: "Turn your head left", symbol: "arrowshape.left.fill", hintX: -1, hintY: 0, pulses: false),
+			.turnLeft
+		),
+		(
+			"right",
+			.challenge(
+				prompt: "Turn your head right", symbol: "arrowshape.right.fill", hintX: 1, hintY: 0, pulses: false),
+			.turnRight
+		),
+		(
+			"nod",
+			.challenge(prompt: "Nod your head", symbol: "arrowshape.down.fill", hintX: 0, hintY: 1, pulses: false),
+			.nod
+		),
+		("blink", .challenge(prompt: "Blink", symbol: "eye.fill", hintX: 0, hintY: 0, pulses: true), .blink),
+		(
+			"mouth", .challenge(prompt: "Open your mouth", symbol: "mouth.fill", hintX: 0, hintY: 0, pulses: true),
+			.openMouth
+		),
+	]
+
 	@MainActor static func main() throws {
 		verifyPanelAlignment()
 		let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
 		try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-		let actions: [(String, NotchCapsuleModel.Phase, GazeFaceMotion)] = [
-			("left", .challenge(prompt: "Turn your head left", symbol: "arrowshape.left.fill", hintX: -1, hintY: 0, pulses: false), .turnLeft),
-			("right", .challenge(prompt: "Turn your head right", symbol: "arrowshape.right.fill", hintX: 1, hintY: 0, pulses: false), .turnRight),
-			("nod", .challenge(prompt: "Nod your head", symbol: "arrowshape.down.fill", hintX: 0, hintY: 1, pulses: false), .nod),
-			("blink", .challenge(prompt: "Blink", symbol: "eye.fill", hintX: 0, hintY: 0, pulses: true), .blink),
-			("mouth", .challenge(prompt: "Open your mouth", symbol: "mouth.fill", hintX: 0, hintY: 0, pulses: true), .openMouth)
-		]
+		verifyVisualMotions()
+		verifyIdleAndInterruptionMotions()
+		try renderMotionContactSheets(to: directory)
+		verifyNotchSeamSamples()
+		try renderNotchStyleGallery(to: directory)
+	}
+
+	private static func verifyVisualMotions() {
 		for (_, phase, expected) in actions {
 			precondition(GazeFaceMotion(phase: phase) == expected)
 		}
-		precondition(GazeFaceMotion(phase: .challenge(prompt: "Look at the camera", symbol: "camera.fill", hintX: 0, hintY: 0, pulses: false)) == .resting)
+		precondition(
+			GazeFaceMotion(
+				phase: .challenge(
+					prompt: "Look at the camera", symbol: "camera.fill", hintX: 0, hintY: 0, pulses: false)) == .resting
+		)
 		precondition(GazeFaceMotion(phase: .success) == .accepted)
 		precondition(GazeFaceMotion(phase: .spoofRejected) == .rejected)
 		for frame in 0...336 {
@@ -46,7 +77,9 @@ struct NotchTests {
 		precondition(GazeFaceMotion.openMouth.pose(at: 1.2).mouthOpen == 1)
 		precondition(GazeFaceMotion.nod.pose(at: 2.79).nod == 0)
 		print("PASS: five visual action mappings, mirrored directions, smooth loops, distinct blink/mouth cues")
+	}
 
+	private static func verifyIdleAndInterruptionMotions() {
 		precondition(GazeFaceMotion.accepted.pose(at: 0.18).nod > 0.4)
 		precondition(GazeFaceMotion.accepted.pose(at: 0.45) == GazeFaceMotion.accepted.stillPose)
 		precondition(GazeFaceMotion.rejected.pose(at: 0.15).turn > 0)
@@ -58,7 +91,8 @@ struct NotchTests {
 		for motion in [GazeFaceMotion.resting, .scanning] {
 			for frame in 0...960 {
 				let idle = motion.pose(at: Double(frame) / 120)
-				precondition(idle.eyesOpen == 1 && abs(idle.turn) <= 0.18 && idle.gaze == 0 && idle.nod == 0 && idle.breath == 0)
+				precondition(
+					idle.eyesOpen == 1 && abs(idle.turn) <= 0.18 && idle.gaze == 0 && idle.nod == 0 && idle.breath == 0)
 			}
 			precondition(motion.pose(at: 1.7).turn > 0)
 			precondition(motion.pose(at: 5.7).turn < 0)
@@ -66,7 +100,10 @@ struct NotchTests {
 			precondition(motion.stillPose == GazeFacePose())
 		}
 		var playback = GazeFacePlayback(motion: .turnRight, at: 0)
-		for (time, motion) in [(1.2, GazeFaceMotion.accepted), (1.23, .rejected), (1.27, .turnLeft), (1.32, .scanning)] {
+		let steps: [(Double, GazeFaceMotion)] = [
+			(1.2, .accepted), (1.23, .rejected), (1.27, .turnLeft), (1.32, .scanning),
+		]
+		for (time, motion) in steps {
 			let before = playback.pose(at: time)
 			playback.retarget(to: motion, at: time)
 			precondition(playback.pose(at: time) == before)
@@ -84,25 +121,49 @@ struct NotchTests {
 				precondition(abs(current.eyesOpen - next.eyesOpen) < 0.14)
 			}
 		}
-		print("PASS: shared happy nod finishes within 480ms, sad shake settles, anchored-eye idle glance, interruption continuity, static expressions")
+		print(
+			"PASS: shared happy nod finishes within 480ms, sad shake settles, anchored-eye idle glance, interruption continuity, static expressions"
+		)
+	}
+
+	@MainActor private static func renderMotionContactSheets(to directory: URL) throws {
 		let expressions: [(String, GazeFaceMotion, [Double])] = [
 			("Idle", .scanning, [0, 1.7, 3.49, 5.7]),
 			("Happy", .accepted, [0.08, 0.21, 0.34, 0.6]),
-			("Sad", .rejected, [0.15, 0.28, 0.5, 0.9])
+			("Sad", .rejected, [0.15, 0.28, 0.5, 0.9]),
 		]
-		try render(VStack(spacing: 24) {
-			ForEach(expressions.indices, id: \.self) { index in
-				HStack(spacing: 30) {
-					Text(expressions[index].0).frame(width: 64, alignment: .leading)
-					ForEach(expressions[index].2, id: \.self) { time in
-						GazeFaceDrawing(pose: expressions[index].1.pose(at: time), motion: expressions[index].1)
+		try render(
+			VStack(spacing: 24) {
+				ForEach(expressions.indices, id: \.self) { index in
+					HStack(spacing: 30) {
+						Text(expressions[index].0).frame(width: 64, alignment: .leading)
+						ForEach(expressions[index].2, id: \.self) { time in
+							GazeFaceDrawing(pose: expressions[index].1.pose(at: time), motion: expressions[index].1)
+								.frame(width: 90, height: 90)
+						}
+					}
+				}
+			}.padding(32).foregroundStyle(.white).background(Color(white: 0.08)),
+			to: directory.appendingPathComponent("expressions-contact-sheet.png"))
+
+		let sheet = VStack(spacing: 24) {
+			ForEach(actions.indices, id: \.self) { index in
+				HStack(spacing: 24) {
+					Text(actions[index].0.capitalized).frame(width: 64, alignment: .leading)
+					ForEach([0.0, 0.6, 0.78, 1.2, 2.1], id: \.self) { time in
+						GazeFaceDrawing(pose: actions[index].2.pose(at: time), motion: actions[index].2)
 							.frame(width: 90, height: 90)
 					}
 				}
 			}
-		}.padding(32).foregroundStyle(.white).background(Color(white: 0.08)),
-			to: directory.appendingPathComponent("expressions-contact-sheet.png"))
+		}
+		.padding(32)
+		.foregroundStyle(.white)
+		.background(Color(white: 0.08))
+		try render(sheet, to: directory.appendingPathComponent("movement-contact-sheet.png"))
+	}
 
+	private static func verifyNotchSeamSamples() {
 		var samples = 0
 		for width: CGFloat in [200, 281.5, 346] {
 			for height: CGFloat in [35, 64.5, 128] {
@@ -121,22 +182,9 @@ struct NotchTests {
 			}
 		}
 		print("PASS: \(samples) notch seam samples")
+	}
 
-		let sheet = VStack(spacing: 24) {
-			ForEach(actions.indices, id: \.self) { index in
-				HStack(spacing: 24) {
-					Text(actions[index].0.capitalized).frame(width: 64, alignment: .leading)
-					ForEach([0.0, 0.6, 0.78, 1.2, 2.1], id: \.self) { time in
-						GazeFaceDrawing(pose: actions[index].2.pose(at: time), motion: actions[index].2)
-							.frame(width: 90, height: 90)
-					}
-				}
-			}
-		}
-		.padding(32)
-		.foregroundStyle(.white)
-		.background(Color(white: 0.08))
-		try render(sheet, to: directory.appendingPathComponent("movement-contact-sheet.png"))
+	@MainActor private static func renderNotchStyleGallery(to directory: URL) throws {
 		for shape in Preferences.PanelShape.allCases {
 			for style in Preferences.NotchStyle.allCases {
 				let model = NotchCapsuleModel()
@@ -152,31 +200,39 @@ struct NotchTests {
 				model.shape = shape
 				model.phase = phase
 				model.isExpanded = true
-				try render(NotchPreviewCanvas(model: model, widthAdjust: -40, heightAdjust: -20)
-					.frame(width: 620, height: 252).environment(\.notchReduceMotion, true),
+				try render(
+					NotchPreviewCanvas(model: model, widthAdjust: -40, heightAdjust: -20)
+						.frame(width: 620, height: 252).environment(\.notchReduceMotion, true),
 					to: directory.appendingPathComponent("\(shape.rawValue)-small-\(name).png"))
 			}
 		}
 		let ear = NotchCapsuleModel()
 		ear.glyphPlacement = .ear
 		ear.isExpanded = true
-		try render(NotchPreviewCanvas(model: ear).frame(width: 620, height: 252),
+		try render(
+			NotchPreviewCanvas(model: ear).frame(width: 620, height: 252),
 			to: directory.appendingPathComponent("ear-scanning.png"))
-		for (name, phase) in [("verified", NotchCapsuleModel.Phase.success), ("rejected", .notRecognised), ("spoof-rejected", .spoofRejected)] {
+		for (name, phase) in [
+			("verified", NotchCapsuleModel.Phase.success), ("rejected", .notRecognised),
+			("spoof-rejected", .spoofRejected),
+		] {
 			ear.phase = phase
-			try render(NotchPreviewCanvas(model: ear).frame(width: 620, height: 252),
+			try render(
+				NotchPreviewCanvas(model: ear).frame(width: 620, height: 252),
 				to: directory.appendingPathComponent("ear-\(name).png"))
 			let model = NotchCapsuleModel()
 			model.phase = phase
 			model.isExpanded = true
-			try render(NotchPreviewCanvas(model: model).frame(width: 620, height: 252),
+			try render(
+				NotchPreviewCanvas(model: model).frame(width: 620, height: 252),
 				to: directory.appendingPathComponent("connected-\(name).png"))
 		}
 		let reduced = NotchCapsuleModel()
 		reduced.isExpanded = true
 		reduced.phase = actions[0].1
-		try render(NotchPreviewCanvas(model: reduced).frame(width: 620, height: 252)
-			.environment(\.notchReduceMotion, true), to: directory.appendingPathComponent("reduced-motion.png"))
+		try render(
+			NotchPreviewCanvas(model: reduced).frame(width: 620, height: 252)
+				.environment(\.notchReduceMotion, true), to: directory.appendingPathComponent("reduced-motion.png"))
 		print("PASS: rendered all styles/shapes and Reduce Motion guidance to \(directory.path)")
 	}
 
@@ -188,8 +244,10 @@ struct NotchTests {
 		precondition(actual == CGRect(x: 595, y: 858, width: 280, height: 98))
 		var cases = 0
 		for scale: CGFloat in [1, 2] {
-			for screen in [screen, CGRect(x: -1920, y: -200, width: 1920, height: 1080),
-				CGRect(x: 1470, y: 140, width: 1512.5, height: 982)] {
+			for screen in [
+				screen, CGRect(x: -1920, y: -200, width: 1920, height: 1080),
+				CGRect(x: 1470, y: 140, width: 1512.5, height: 982),
+			] {
 				for width: CGFloat in [179, 239.24, 279.24, 319.24] {
 					for height: CGFloat in [32, 77.999, 98, 128.25, 256.4] {
 						let desired = CGSize(width: width, height: height)
@@ -199,8 +257,10 @@ struct NotchTests {
 						precondition((aligned.height - height) * scale < 1.000001)
 						precondition(aligned.maxY == screen.maxY)
 						precondition(abs(aligned.midX - screen.midX) * scale <= 0.5)
-						for edge in [(aligned.minX - screen.minX) * scale,
-							(aligned.maxX - screen.minX) * scale, aligned.height * scale] {
+						for edge in [
+							(aligned.minX - screen.minX) * scale,
+							(aligned.maxX - screen.minX) * scale, aligned.height * scale,
+						] {
 							precondition(abs(edge - edge.rounded()) < 0.000001)
 						}
 						cases += 1
@@ -208,7 +268,9 @@ struct NotchTests {
 				}
 			}
 		}
-		print("PASS: \(cases) outward pixel-aligned panel layouts, including current screen and fractional size adjustments")
+		print(
+			"PASS: \(cases) outward pixel-aligned panel layouts, including current screen and fractional size adjustments"
+		)
 	}
 
 	@MainActor private static func render<Content: View>(_ content: Content, to url: URL) throws {

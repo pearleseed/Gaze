@@ -1,8 +1,8 @@
 import AppKit
-import SwiftUI
-import UniformTypeIdentifiers
 import GazeDesign
 import GazeRecognition
+import SwiftUI
+import UniformTypeIdentifiers
 
 /// One enrolled face, as a tile.
 ///
@@ -84,72 +84,72 @@ struct FaceTile: View {
 					.contentShape(.circle)
 					.onTapGesture { showingAvatarPicker = true }
 
-			// A camera badge on hover or keyboard focus, because a context menu nobody
-			// right-clicks is a feature nobody finds. Bottom-leading so it cannot
-			// collide with the remove button in the opposite corner.
-			Group {
-				Button {
-					showingAvatarPicker = true
-				} label: {
-					Image(systemName: "camera.fill")
-						.font(.system(size: 10, weight: .semibold))
-						.foregroundStyle(.white)
-						.padding(5)
-						.background(Circle().fill(.black.opacity(0.55)))
-				}
-				.buttonStyle(.plain)
-				.help("Choose an avatar or photo for \(face.name)")
-				.accessibilityLabel("Choose a photo for \(face.name)")
-				.focused($portraitFocused)
-				.opacity(controlsVisible ? 1 : 0)
-				.allowsHitTesting(controlsVisible)
-				.accessibilityHidden(false)
-				.offset(x: -30, y: 30)
-				.transition(reduceMotion ? .identity : .opacity)
-			}
-
-			// On hover *or* keyboard focus: a control that only exists `if hovering`
-			// is in no accessibility tree and unreachable by Tab. Pointer visuals
-			// are unchanged; focus joins the same reveal condition.
-			Group {
-				Button(action: remove) {
-					Image(systemName: "minus.circle.fill")
-						.font(.system(size: 17))
-						.symbolRenderingMode(.palette)
-						.foregroundStyle(.white, Theme.danger)
-				}
-				.buttonStyle(.plain)
-				.help("Remove \(face.name)")
-				.accessibilityLabel("Remove \(face.name)")
-				.focused($removeFocused)
-				.opacity(controlsVisible ? 1 : 0)
-				.allowsHitTesting(controlsVisible)
-				.accessibilityHidden(false)
-				.offset(x: 7, y: -7)
-				.transition(reduceMotion ? .identity : .opacity)
-			}
-		}
-		.popover(isPresented: $showingAvatarPicker, arrowEdge: .bottom) {
-			FaceAvatarPicker(
-				faceName: face.name,
-				currentAvatar: avatar,
-				onSelectPreset: { setAvatarPreset($0) },
-				onChoosePhoto: {
-					showingAvatarPicker = false
-					Task { @MainActor in
-						choosePortrait()
+				// A camera badge on hover or keyboard focus, because a context menu nobody
+				// right-clicks is a feature nobody finds. Bottom-leading so it cannot
+				// collide with the remove button in the opposite corner.
+				Group {
+					Button {
+						showingAvatarPicker = true
+					} label: {
+						Image(systemName: "camera.fill")
+							.font(.system(size: 10, weight: .semibold))
+							.foregroundStyle(.white)
+							.padding(5)
+							.background(Circle().fill(.black.opacity(0.55)))
 					}
-				},
-				onReset: {
-					setAvatarPreset(nil)
-					showingAvatarPicker = false
+					.buttonStyle(.plain)
+					.help("Choose an avatar or photo for \(face.name)")
+					.accessibilityLabel("Choose a photo for \(face.name)")
+					.focused($portraitFocused)
+					.opacity(controlsVisible ? 1 : 0)
+					.allowsHitTesting(controlsVisible)
+					.accessibilityHidden(false)
+					.offset(x: -30, y: 30)
+					.transition(reduceMotion ? .identity : .opacity)
 				}
-			)
-		}
-		.animation(
-			reduceMotion || portraitFocused || removeFocused || isEditing
-				? nil : .easeOut(duration: 0.12),
-			value: controlsVisible)
+
+				// On hover *or* keyboard focus: a control that only exists `if hovering`
+				// is in no accessibility tree and unreachable by Tab. Pointer visuals
+				// are unchanged; focus joins the same reveal condition.
+				Group {
+					Button(action: remove) {
+						Image(systemName: "minus.circle.fill")
+							.font(.system(size: 17))
+							.symbolRenderingMode(.palette)
+							.foregroundStyle(.white, Theme.danger)
+					}
+					.buttonStyle(.plain)
+					.help("Remove \(face.name)")
+					.accessibilityLabel("Remove \(face.name)")
+					.focused($removeFocused)
+					.opacity(controlsVisible ? 1 : 0)
+					.allowsHitTesting(controlsVisible)
+					.accessibilityHidden(false)
+					.offset(x: 7, y: -7)
+					.transition(reduceMotion ? .identity : .opacity)
+				}
+			}
+			.popover(isPresented: $showingAvatarPicker, arrowEdge: .bottom) {
+				FaceAvatarPicker(
+					faceName: face.name,
+					currentAvatar: avatar,
+					onSelectPreset: { setAvatarPreset($0) },
+					onChoosePhoto: {
+						showingAvatarPicker = false
+						Task { @MainActor in
+							choosePortrait()
+						}
+					},
+					onReset: {
+						setAvatarPreset(nil)
+						showingAvatarPicker = false
+					}
+				)
+			}
+			.animation(
+				reduceMotion || portraitFocused || removeFocused || isEditing
+					? nil : .easeOut(duration: 0.12),
+				value: controlsVisible)
 
 			TextField("Name", text: $draft)
 				.textFieldStyle(.plain)

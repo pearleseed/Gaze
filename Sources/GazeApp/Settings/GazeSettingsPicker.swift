@@ -22,7 +22,8 @@ struct GazeToolbarGaze {
 
 	static func target(at point: CGPoint, in bounds: CGRect, eyeCenter: CGPoint) -> CGPoint {
 		guard bounds.contains(point) else { return .zero }
-		return CGPoint(x: min(1, max(-1, (point.x - eyeCenter.x) / 55)),
+		return CGPoint(
+			x: min(1, max(-1, (point.x - eyeCenter.x) / 55)),
 			y: min(1, max(-1, (point.y - eyeCenter.y) / 18)))
 	}
 }
@@ -56,7 +57,8 @@ struct GazeSettingsPicker: NSViewRepresentable {
 
 	func updateNSView(_ control: GazeToolbarControl, context: Context) {
 		control.onSelection = { selection = SettingsPane.toolbarPanes[$0] }
-		control.selectedSegment = SettingsPane.toolbarPanes.firstIndex(of: selection)
+		control.selectedSegment =
+			SettingsPane.toolbarPanes.firstIndex(of: selection)
 			?? SettingsPane.toolbarPanes.firstIndex(of: .about) ?? -1
 		control.configure(dark: colorScheme == .dark, reducedMotion: reduceMotion, opaque: reduceTransparency)
 	}
@@ -84,7 +86,10 @@ final class GazeToolbarControl: NSSegmentedControl {
 	}
 
 	func configure(dark: Bool, reducedMotion: Bool, opaque: Bool) {
-		guard self.dark != dark || self.reducedMotion != reducedMotion || opaqueBody != opaque || image(forSegment: 0) == nil else { return }
+		guard
+			self.dark != dark || self.reducedMotion != reducedMotion || opaqueBody != opaque
+				|| image(forSegment: 0) == nil
+		else { return }
 		self.dark = dark
 		self.reducedMotion = reducedMotion
 		opaqueBody = opaque
@@ -95,8 +100,11 @@ final class GazeToolbarControl: NSSegmentedControl {
 	override func updateTrackingAreas() {
 		super.updateTrackingAreas()
 		if let gazeTracking { removeTrackingArea(gazeTracking) }
-		let area = NSTrackingArea(rect: .zero,
-			options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .enabledDuringMouseDrag],
+		let area = NSTrackingArea(
+			rect: .zero,
+			options: [
+				.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect, .enabledDuringMouseDrag,
+			],
 			owner: self, userInfo: nil)
 		addTrackingArea(area)
 		gazeTracking = area
@@ -108,7 +116,9 @@ final class GazeToolbarControl: NSSegmentedControl {
 		if let resignation { NotificationCenter.default.removeObserver(resignation) }
 		resignation = nil
 		if let window {
-			resignation = NotificationCenter.default.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
+			resignation = NotificationCenter.default.addObserver(
+				forName: NSWindow.didResignKeyNotification, object: window, queue: .main
+			) { [weak self] _ in
 				MainActor.assumeIsolated { self?.stopFollowing() }
 			}
 		}
@@ -143,7 +153,8 @@ final class GazeToolbarControl: NSSegmentedControl {
 
 	private func follow(at point: CGPoint) {
 		let firstWidth = width(forSegment: 0)
-		let center = CGPoint(x: firstWidth > 0 ? firstWidth / 2 : bounds.width / CGFloat(max(1, segmentCount)) / 2, y: bounds.midY)
+		let center = CGPoint(
+			x: firstWidth > 0 ? firstWidth / 2 : bounds.width / CGFloat(max(1, segmentCount)) / 2, y: bounds.midY)
 		var target = GazeToolbarGaze.target(at: point, in: bounds, eyeCenter: center)
 		if !isFlipped { target.y = -target.y }
 		retarget(target)
@@ -167,7 +178,10 @@ final class GazeToolbarControl: NSSegmentedControl {
 
 	func advance(at time: Double = ProcessInfo.processInfo.systemUptime) {
 		if isTrackingDrag {
-			guard let window, window.isKeyWindow, !reducedMotion else { stopFollowing(); return }
+			guard let window, window.isKeyWindow, !reducedMotion else {
+				stopFollowing()
+				return
+			}
 			follow(at: convert(window.mouseLocationOutsideOfEventStream, from: nil))
 		}
 		drawGaze(at: time)

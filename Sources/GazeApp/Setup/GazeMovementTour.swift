@@ -1,5 +1,5 @@
-import SwiftUI
 import GazeTourKit
+import SwiftUI
 
 /// The movement guide: a seven-page camera-free introduction to the unlock prompts.
 ///
@@ -29,10 +29,11 @@ struct GazeMovementTour: View {
 			pageMedia: { index in
 				let lesson: GazeExpressionLesson? = index == 0 ? nil : Self.lessons[index - 1]
 				if lesson == .followLight {
-					return AnyView(ZStack {
-						GazeTourMovementPage(lesson: lesson)
-						GazeTourFollowLight()
-					})
+					return AnyView(
+						ZStack {
+							GazeTourMovementPage(lesson: lesson)
+							GazeTourFollowLight()
+						})
 				}
 				return AnyView(GazeTourMovementPage(lesson: lesson))
 			}
@@ -44,10 +45,12 @@ struct GazeMovementTour: View {
 	/// `GazeTourMovementPage`, so the page image is only ever the backdrop.
 	private static let backdrop = "Art/tour-backdrop.png"
 
-	private static let lessons: [GazeExpressionLesson] = [.turnLeft, .turnRight, .nod, .blink, .openMouth, .followLight]
+	private static let lessons: [GazeExpressionLesson] = [
+		.turnLeft, .turnRight, .nod, .blink, .openMouth, .followLight,
+	]
 
 	private static func pages(movementCount: Int) -> [TourPage] {
-		var pages = [
+		let practicePage =
 			TourPage(
 				imageName: Self.backdrop,
 				imageBundle: .main,
@@ -58,7 +61,7 @@ struct GazeMovementTour: View {
 						: "Gaze asks for \(movementCount == 1 ? "one small movement" : "two small movements") before unlocking. Try each one here. This guide keeps the camera off."
 				)
 			)
-		]
+		var pages = [practicePage]
 		pages += lessons.map { lesson in
 			TourPage(
 				imageName: Self.backdrop,
@@ -87,8 +90,11 @@ private struct GazeTourFollowLight: View {
 		TimelineView(.animation) { timeline in
 			ZStack {
 				Circle()
-					.fill(RadialGradient(colors: [.white.opacity(0.55), .white.opacity(0)],
-						center: .center, startRadius: 0, endRadius: Self.glowDiameter / 2))
+					.fill(
+						RadialGradient(
+							colors: [.white.opacity(0.55), .white.opacity(0)],
+							center: .center, startRadius: 0, endRadius: Self.glowDiameter / 2)
+					)
 					.frame(width: Self.glowDiameter, height: Self.glowDiameter)
 				Circle()
 					.fill(.white)
@@ -105,7 +111,10 @@ private struct GazeTourFollowLight: View {
 	/// LivenessChallenge.lookTargetPosition). Copied so setup builds without it.
 	private static let period = 1.3
 	private static func position(_ t: Double) -> Double {
-		func ease(_ u: Double) -> Double { let u = min(max(u, 0), 1); return u * u * (3 - 2 * u) }
+		func ease(_ u: Double) -> Double {
+			let u = min(max(u, 0), 1)
+			return u * u * (3 - 2 * u)
+		}
 		switch t {
 		case ..<0.1: return 0
 		case ..<0.55: return ease((t - 0.1) / 0.45)

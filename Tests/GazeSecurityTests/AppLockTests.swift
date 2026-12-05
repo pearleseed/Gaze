@@ -214,8 +214,10 @@ struct AppLockTests {
 	}
 
 	@Test func finderMenuTitlesToggleURLAndAuthorization() async throws {
-		#expect(FinderLockMenu.title(selectedCount: 1, appBundleID: Self.lockedApp, isLocked: true) == "Unlock with Gaze")
-		#expect(FinderLockMenu.title(selectedCount: 1, appBundleID: Self.lockedApp, isLocked: false) == "Lock with Gaze")
+		#expect(
+			FinderLockMenu.title(selectedCount: 1, appBundleID: Self.lockedApp, isLocked: true) == "Unlock with Gaze")
+		#expect(
+			FinderLockMenu.title(selectedCount: 1, appBundleID: Self.lockedApp, isLocked: false) == "Lock with Gaze")
 		for bundleID in Self.neverLockable {
 			#expect(FinderLockMenu.title(selectedCount: 1, appBundleID: bundleID, isLocked: false) == nil)
 			#expect(FinderLockMenu.title(selectedCount: 1, appBundleID: bundleID, isLocked: true) == nil)
@@ -299,7 +301,8 @@ struct AppLockTests {
 		}
 		let preferences = Preferences(defaults: defaults)
 		let embedder = LandmarkEmbedder()
-		let enrollment = FaceEnrollmentStore(baseEmbedder: embedder, preferences: preferences, defaults: defaults,
+		let enrollment = FaceEnrollmentStore(
+			baseEmbedder: embedder, preferences: preferences, defaults: defaults,
 			portraitsDirectory: portraits, loadVault: { _ in nil }, storeVault: { _, _ in }, removeVault: { _ in },
 			authorizeAdd: { true })
 		let print = Faceprint(values: [1, 0], source: embedder.identifier)
@@ -309,8 +312,10 @@ struct AppLockTests {
 		let recognizer = AppLockRecognizer(store: enrollment, machine: AppLockStateMachine(store: store))
 
 		func eligible(state: CameraController.State = .running, boundDeviceID: String? = "usb-camera") -> Bool {
-			recognizer.cameraRemainsEligible(pinnedCamera: originalPin, boundDeviceID: boundDeviceID,
-				state: state, preferences: preferences, isTrusted: { pin, allowExternal in
+			recognizer.cameraRemainsEligible(
+				pinnedCamera: originalPin, boundDeviceID: boundDeviceID,
+				state: state, preferences: preferences,
+				isTrusted: { pin, allowExternal in
 					pin == originalPin && allowExternal
 				})
 		}
@@ -374,16 +379,17 @@ struct AppLockTests {
 		let dir = FileManager.default.temporaryDirectory
 			.appendingPathComponent("gaze-finder-test-\(UUID().uuidString)", isDirectory: true)
 		let appURL = dir.appendingPathComponent("Sample.app", isDirectory: true)
-		try FileManager.default.createDirectory(at: appURL.appendingPathComponent("Contents"), withIntermediateDirectories: true)
+		try FileManager.default.createDirectory(
+			at: appURL.appendingPathComponent("Contents"), withIntermediateDirectories: true)
 		defer { try? FileManager.default.removeItem(at: dir) }
 
 		let plist = """
-		<?xml version="1.0" encoding="UTF-8"?>
-		<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-		<plist version="1.0"><dict>
-			<key>CFBundleIdentifier</key><string>com.example.finder.sample</string>
-		</dict></plist>
-		"""
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+			<plist version="1.0"><dict>
+				<key>CFBundleIdentifier</key><string>com.example.finder.sample</string>
+			</dict></plist>
+			"""
 		try plist.write(to: appURL.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
 
 		#expect(FinderLockMenu.bundleID(forAppURL: appURL) == "com.example.finder.sample")
@@ -393,15 +399,24 @@ struct AppLockTests {
 
 	@Test func appLockShieldFollowPolicyBacksOffWhenStationaryOrAXActive() {
 		// Before initial window appears -> fast 60 ms discovery
-		#expect(AppLockShieldFollowPolicy.pollInterval(shown: false, hasAXObserver: true, stationaryDuration: .zero).interval == .milliseconds(60))
+		#expect(
+			AppLockShieldFollowPolicy.pollInterval(shown: false, hasAXObserver: true, stationaryDuration: .zero)
+				.interval == .milliseconds(60))
 		// With AXObserver active -> slow 1.5 s toleranced safety poll
 		let axPoll = AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: true, stationaryDuration: .zero)
 		#expect(axPoll.interval == .milliseconds(1500))
 		#expect(axPoll.tolerance >= .milliseconds(250))
 		// Without AXObserver: 16 ms while moving -> 250 ms after 0.5 s stationary -> 500 ms after 2 s stationary
-		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .zero).interval == .milliseconds(16))
-		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .milliseconds(600)).interval == .milliseconds(250))
-		#expect(AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .seconds(2)).interval == .milliseconds(500))
+		#expect(
+			AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .zero)
+				.interval == .milliseconds(16))
+		#expect(
+			AppLockShieldFollowPolicy.pollInterval(
+				shown: true, hasAXObserver: false, stationaryDuration: .milliseconds(600)
+			).interval == .milliseconds(250))
+		#expect(
+			AppLockShieldFollowPolicy.pollInterval(shown: true, hasAXObserver: false, stationaryDuration: .seconds(2))
+				.interval == .milliseconds(500))
 		// Windowless app hide stops after bounded attempts instead of spinning 60 ms forever
 		#expect(AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: 0) == .milliseconds(500))
 		#expect(AppLockShieldFollowPolicy.windowlessHideDelay(hideAttempts: 2) == .seconds(2))

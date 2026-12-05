@@ -64,7 +64,9 @@ package struct LocalFillStorage: Sendable {
 		scope: Scope,
 		vault: any LocalFillVault = LiveLocalFillVault(),
 		lockDirectory: URL = FileManager.default.temporaryDirectory,
-		makeProfile: @escaping @Sendable (FaceEnrollment) throws -> PasskeyProfile = { try PasskeyProfile(enrollment: $0) }
+		makeProfile: @escaping @Sendable (FaceEnrollment) throws -> PasskeyProfile = {
+			try PasskeyProfile(enrollment: $0)
+		}
 	) {
 		self.scope = scope
 		self.vault = vault
@@ -75,7 +77,9 @@ package struct LocalFillStorage: Sendable {
 	private var indexKey: String { "fill-index-v1-\(scope.rawValue)" }
 	private func secretKey(_ id: UUID) -> String { "fill-secret-v1-\(scope.rawValue)-\(id.uuidString)" }
 	private func totpKey(_ id: UUID) -> String { "fill-totp-v1-\(scope.rawValue)-\(id.uuidString)" }
-	private var lockFileURL: URL { lockDirectory.appendingPathComponent("com.pearleseed.Gaze.local-fill-\(scope.rawValue).lock") }
+	private var lockFileURL: URL {
+		lockDirectory.appendingPathComponent("com.pearleseed.Gaze.local-fill-\(scope.rawValue).lock")
+	}
 
 	func withFileLock<T>(_ body: () throws -> T) throws -> T {
 		let fd = open(lockFileURL.path, O_CREAT | O_NOFOLLOW | O_CLOEXEC | O_RDWR, S_IRUSR | S_IWUSR)
@@ -105,7 +109,9 @@ package struct LocalFillStorage: Sendable {
 		try candidates(matchingHost: host, includeRelated: false).map(\.account)
 	}
 
-	package func candidates(matchingHost host: String, includeRelated: Bool = true) throws -> [WebsitePasswordStore.Match] {
+	package func candidates(matchingHost host: String, includeRelated: Bool = true) throws -> [WebsitePasswordStore
+		.Match]
+	{
 		let activeAccounts = try listings(for: nil).compactMap { $0.canFill ? $0.account : nil }
 		return WebsitePasswordStore.rankMatches(activeAccounts, forHost: host, includeRelated: includeRelated)
 	}
@@ -114,9 +120,11 @@ package struct LocalFillStorage: Sendable {
 		let snapshot = try index()
 		return snapshot.entries.lazy.filter { host == nil || $0.account.host == host }.map { entry in
 			let account = entry.account
-			return .init(account: account, canFill: snapshot.faces.contains {
-				$0.face.id == account.faceID && $0.id == account.profileID
-			})
+			return .init(
+				account: account,
+				canFill: snapshot.faces.contains {
+					$0.face.id == account.faceID && $0.id == account.profileID
+				})
 		}.sorted { ($0.account.host, $0.account.username) < ($1.account.host, $1.account.username) }
 	}
 
@@ -138,19 +146,22 @@ package struct LocalFillStorage: Sendable {
 				if password?.isEmpty != false && (old?.account.host != target || old?.account.username != username) {
 					throw WebsitePasswordError.missingPassword
 				}
-				if snapshot.entries.contains(where: { $0.account.id != previous?.id && $0.account.host == target && $0.account.username == username }) {
+				if snapshot.entries.contains(where: {
+					$0.account.id != previous?.id && $0.account.host == target && $0.account.username == username
+				}) {
 					throw WebsitePasswordError.duplicate
 				}
-				let parsedTOTP: TOTPConfiguration? = switch totp {
-				case .keep, .clear: nil
-				case .set(let rawSecret): try TOTPConfiguration.parse(rawSecret)
-				}
+				let parsedTOTP: TOTPConfiguration? =
+					switch totp {
+					case .keep, .clear: nil
+					case .set(let rawSecret): try TOTPConfiguration.parse(rawSecret)
+					}
 
 				let profile: PasskeyProfile
-				if let existing = snapshot.faces.first(where: { $0.face.id == face.id }) { profile = existing }
-				else {
-					do { profile = try makeProfile(face) }
-					catch { throw WebsitePasswordError.faceUnavailable }
+				if let existing = snapshot.faces.first(where: { $0.face.id == face.id }) {
+					profile = existing
+				} else {
+					do { profile = try makeProfile(face) } catch { throw WebsitePasswordError.faceUnavailable }
 					snapshot.faces.append(profile)
 				}
 
@@ -158,8 +169,11 @@ package struct LocalFillStorage: Sendable {
 				if let password, !password.isEmpty {
 					secretID = UUID()
 					try vault.store(password, as: secretKey(secretID))
-				} else if let old { secretID = old.secretID }
-				else { throw WebsitePasswordError.missingPassword }
+				} else if let old {
+					secretID = old.secretID
+				} else {
+					throw WebsitePasswordError.missingPassword
+				}
 
 				let totpSecretID: UUID?
 				switch totp {
@@ -191,14 +205,15 @@ package struct LocalFillStorage: Sendable {
 				snapshot.entries.removeAll { $0.account.id == account.id }
 				snapshot.entries.append(Entry(account: account, secretID: secretID, totpSecretID: totpSecretID))
 				discardUnusedFaces(in: &snapshot)
-				do { try vault.store(snapshot, as: indexKey) }
-				catch {
+				do { try vault.store(snapshot, as: indexKey) } catch {
 					if secretID != old?.secretID { try? vault.remove(secretKey(secretID)) }
 					if let totpSecretID, totpSecretID != old?.totpSecretID { try? vault.remove(totpKey(totpSecretID)) }
 					throw error
 				}
 				if let old, old.secretID != secretID { try? vault.remove(secretKey(old.secretID)) }
-				if let oldTOTPID = old?.totpSecretID, oldTOTPID != totpSecretID { try? vault.remove(totpKey(oldTOTPID)) }
+				if let oldTOTPID = old?.totpSecretID, oldTOTPID != totpSecretID {
+					try? vault.remove(totpKey(oldTOTPID))
+				}
 			}
 		}
 	}
@@ -207,7 +222,9 @@ package struct LocalFillStorage: Sendable {
 		try Self.lock.withLock {
 			try withFileLock {
 				var snapshot = try index()
-				guard let record = snapshot.entries.first(where: { $0.account == account }) else { throw WebsitePasswordError.changed }
+				guard let record = snapshot.entries.first(where: { $0.account == account }) else {
+					throw WebsitePasswordError.changed
+				}
 				snapshot.entries.removeAll { $0.account == account }
 				discardUnusedFaces(in: &snapshot)
 				try vault.store(snapshot, as: indexKey)
@@ -247,7 +264,9 @@ package struct LocalFillStorage: Sendable {
 		return password
 	}
 
-	package func totp(afterVerifying account: WebsitePasswordAccount, target: String, at date: Date = Date()) throws -> TOTPCode? {
+	package func totp(afterVerifying account: WebsitePasswordAccount, target: String, at date: Date = Date()) throws
+		-> TOTPCode?
+	{
 		let (entry, _) = try active(account, target: target, in: index())
 		guard let totpSecretID = entry.totpSecretID else {
 			if account.hasTOTP { throw WebsitePasswordError.changed }
@@ -260,9 +279,12 @@ package struct LocalFillStorage: Sendable {
 		return configuration.code(at: date)
 	}
 
-	private func active(_ account: WebsitePasswordAccount, target: String, in index: Index) throws -> (Entry, PasskeyProfile) {
+	private func active(_ account: WebsitePasswordAccount, target: String, in index: Index) throws -> (
+		Entry, PasskeyProfile
+	) {
 		guard account.host == target, let entry = index.entries.first(where: { $0.account == account }),
-			let profile = index.faces.first(where: { $0.id == account.profileID && $0.face.id == account.faceID }) else {
+			let profile = index.faces.first(where: { $0.id == account.profileID && $0.face.id == account.faceID })
+		else {
 			throw WebsitePasswordError.changed
 		}
 		return (entry, profile)

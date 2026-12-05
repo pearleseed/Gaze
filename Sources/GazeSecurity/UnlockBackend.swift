@@ -75,17 +75,21 @@ package struct KeystrokeUnlockBackend: UnlockBackend {
 		guard PasswordReplaySafety.isEnabled else { return .unavailable(PasswordReplaySafety.explanation) }
 		if let blocker = UnlockGuard.embedderBlocker() { return blocker }
 		if !SpoofDetector.isAvailable {
-			return .unavailable("Anti-spoof protection is enabled, but its model is unavailable. Use macOS authentication until the model is restored.")
+			return .unavailable(
+				"Anti-spoof protection is enabled, but its model is unavailable. Use macOS authentication until the model is restored."
+			)
 		}
 		do {
 			guard try PasswordVault.containsPassword() else {
 				return .needsSetup("Gaze needs your account password to unlock the Mac.")
 			}
 			guard !PasswordVault.isStale else {
-				return .needsSetup("Your Mac password changed. Choose Change to save the new one, and Gaze will unlock again.")
+				return .needsSetup(
+					"Your Mac password changed. Choose Change to save the new one, and Gaze will unlock again.")
 			}
 		} catch {
-			return .unavailable("The saved account password could not be accessed. Check Keychain access and try again.")
+			return .unavailable(
+				"The saved account password could not be accessed. Check Keychain access and try again.")
 		}
 		guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else {
 			return .needsSetup("Gaze needs Accessibility access to type your password.")
@@ -104,7 +108,10 @@ package struct KeystrokeUnlockBackend: UnlockBackend {
 		try LockScreenPasswordSubmission.submit(
 			readPassword: PasswordVault.password,
 			currentSession: LockedConsoleSession.current,
-			isEnabled: { PasswordReplaySafety.isEnabled && !Preferences.shared.isPaused && Preferences.shared.unlockBackend == .keystroke },
+			isEnabled: {
+				PasswordReplaySafety.isEnabled && !Preferences.shared.isPaused
+					&& Preferences.shared.unlockBackend == .keystroke
+			},
 			canPost: { AXIsProcessTrusted() && CGPreflightPostEventAccess() },
 			isVerified: evidenceIsCurrent,
 			prepare: {

@@ -193,13 +193,14 @@ package struct TOTPConfiguration: Codable, Equatable, Sendable {
 				throw TOTPError.invalidSecret
 			}
 			dataPart = stripped[..<padStart]
-			let expectedPadding: Int? = switch dataPart.count % 8 {
-			case 2: 6
-			case 4: 4
-			case 5: 3
-			case 7: 1
-			default: nil
-			}
+			let expectedPadding: Int? =
+				switch dataPart.count % 8 {
+				case 2: 6
+				case 4: 4
+				case 5: 3
+				case 7: 1
+				default: nil
+				}
 			guard padding.count == expectedPadding else {
 				throw TOTPError.invalidSecret
 			}
@@ -219,9 +220,9 @@ package struct TOTPConfiguration: Codable, Equatable, Sendable {
 		for scalar in dataPart.uppercased().unicodeScalars {
 			let symbol: UInt32
 			switch scalar.value {
-			case 65...90: // 'A'...'Z'
+			case 65...90:  // 'A'...'Z'
 				symbol = scalar.value - 65
-			case 50...55: // '2'...'7'
+			case 50...55:  // '2'...'7'
 				symbol = scalar.value - 50 + 26
 			default:
 				throw TOTPError.invalidSecret

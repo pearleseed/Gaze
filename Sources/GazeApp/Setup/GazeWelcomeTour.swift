@@ -1,6 +1,6 @@
 import AppKit
-import SwiftUI
 import GazeTourKit
+import SwiftUI
 
 /// The opening screen of first-run setup: a five-page introduction.
 ///
@@ -27,7 +27,8 @@ struct GazeWelcomeTour: View {
 			imageName: "Art/tour-backdrop.png",
 			imageBundle: .main,
 			title: "Unlock with a look",
-			description: "Use your Mac’s camera to recognize your face at the lock screen. Face data never leaves this Mac."
+			description:
+				"Use your Mac’s camera to recognize your face at the lock screen. Face data never leaves this Mac."
 		),
 		TourPage(
 			imageName: "Art/tour-backdrop.png",
@@ -39,7 +40,8 @@ struct GazeWelcomeTour: View {
 			imageName: "Art/tour-backdrop.png",
 			imageBundle: .main,
 			title: "How unlock works",
-			description: "Look at the camera and follow the movements. Gaze enters your saved login password after checking."
+			description:
+				"Look at the camera and follow the movements. Gaze enters your saved login password after checking."
 		),
 		TourPage(
 			imageName: "Art/tour-backdrop.png",
