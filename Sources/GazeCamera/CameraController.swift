@@ -251,6 +251,7 @@ package final class CameraController {
 	private struct FrameWaiter {
 		let continuation: CheckedContinuation<Bool, Never>
 		let timeout: Task<Void, Never>
+		let deadline: ContinuousClock.Instant
 	}
 	@ObservationIgnored private var frameWaiters: [UUID: FrameWaiter] = [:]
 	private let capture = CameraCaptureDriver()
@@ -498,7 +499,7 @@ package final class CameraController {
 					catch { return }
 					self?.finishFrameWait(id)
 				}
-				frameWaiters[id] = FrameWaiter(continuation: continuation, timeout: timeout)
+				frameWaiters[id] = FrameWaiter(continuation: continuation, timeout: timeout, deadline: deadline)
 			}
 		} onCancel: {
 			Task { @MainActor in self.finishFrameWait(id) }
@@ -513,11 +514,13 @@ package final class CameraController {
 	}
 
 	private func finishFrameWaits(received: Bool) {
+		guard !frameWaiters.isEmpty else { return }
+		let now = ContinuousClock.now
 		let waiters = frameWaiters.values
 		frameWaiters.removeAll()
 		for waiter in waiters {
 			waiter.timeout.cancel()
-			waiter.continuation.resume(returning: received)
+			waiter.continuation.resume(returning: received && now < waiter.deadline)
 		}
 	}
 

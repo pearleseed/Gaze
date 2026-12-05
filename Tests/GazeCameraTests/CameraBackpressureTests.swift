@@ -1,5 +1,6 @@
 import CoreGraphics
 import CoreVideo
+import Foundation
 import GazeCamera
 import GazeCore
 import Synchronization
@@ -521,6 +522,26 @@ struct CameraBackpressureTests {
 		let start = ContinuousClock.now
 		#expect(await !controller.waitForNextFrame(after: controller.frameID, timeout: .milliseconds(10)))
 		#expect(start.duration(to: .now) >= .milliseconds(10))
+	}
+
+	@Test @MainActor func cameraControllerWaitForNextFrameRejectsDeliveryAfterWaitDeadline() async {
+		var lease = CameraFrameLease()
+		let generation = lease.begin()
+		let controller = CameraController(lease: lease)
+		let cursor = controller.frameID
+		let capturedAt = ContinuousClock.now
+		let expired = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .milliseconds(10)) }
+		let pending = Task.immediate { await controller.waitForNextFrame(after: cursor, timeout: .seconds(2)) }
+
+		// Keep MainActor occupied until after the short deadline so delivery gets to
+		// resolve the waiter before its timeout task runs. The lease clock is separate.
+		func blockMainActor() { Thread.sleep(forTimeInterval: 0.03) }
+		blockMainActor()
+		controller.deliver(.full(sample: nil, absence: .noFace, capturedAt: capturedAt), generation: generation, now: capturedAt)
+
+		#expect(await !expired.value)
+		#expect(await pending.value)
+		#expect(controller.frameID != cursor)
 	}
 
 	@Test func sanitizeForQueueStripsStaleFullFramesAndPreservesFreshFullFrames() throws {

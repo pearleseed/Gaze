@@ -93,7 +93,7 @@ package final class AppLockRecognizer {
 	private var finishingTask: Task<Void, Never>?
 	private var scanGeneration: UInt64 = 0
 
-	/// How long to keep looking while the shield is up before resting the camera.
+	/// How long to start new search windows while the shield is up.
 	/// Clicking the face starts looking again.
 	package static let lookingLimit: Duration = .seconds(60)
 	/// Camera hiccups tolerated in a row before saying the camera is unavailable.
@@ -127,7 +127,7 @@ package final class AppLockRecognizer {
 			SpoofDetector.shared?.warmUp()
 		}
 		defer { warmUp.cancel() }
-		let deadline = ContinuousClock.now.advanced(by: Self.lookingLimit)
+		let lookingDeadline = ContinuousClock.now.advanced(by: Self.lookingLimit)
 		let camera = CameraController(accessScope: .lockScreen, allowsBystanders: false)
 		var frames = RecognitionFrameGate()
 		var hasClaim = false
@@ -140,7 +140,7 @@ package final class AppLockRecognizer {
 		}
 		defer { stopCapture() }
 		var failures = 0
-		while !Task.isCancelled, ContinuousClock.now < deadline {
+		while !Task.isCancelled, ContinuousClock.now < lookingDeadline {
 			if !hasClaim {
 				SceneBrightness.reset()
 				let alreadyHeld = ForegroundCameraClaim.shared.appLockIsScanning
@@ -159,7 +159,7 @@ package final class AppLockRecognizer {
 			let outcome: ScanOutcome
 			if camera.state == .running, camera.boundDeviceID == pinnedCamera {
 				outcome = await scanWindow(bundleID: bundleID, shield: shield, camera: camera, pinnedCamera: pinnedCamera,
-					detector: detector, frames: &frames, lookingDeadline: deadline)
+					detector: detector, frames: &frames)
 			} else {
 				Self.logger.error("App Lock camera failed to start; retrying")
 				outcome = .cameraProblem
@@ -194,7 +194,7 @@ package final class AppLockRecognizer {
 
 	/// A fresh face snapshot, hold, and spoof state for each search window on the same camera.
 	private func scanWindow(bundleID: String, shield: AppLockShield, camera: CameraController, pinnedCamera: String,
-		detector: AntiSpoofGate, frames: inout RecognitionFrameGate, lookingDeadline: ContinuousClock.Instant) async -> ScanOutcome {
+		detector: AntiSpoofGate, frames: inout RecognitionFrameGate) async -> ScanOutcome {
 		onScanState?(.scanning)
 		let evaluator = UnlockFrameEvaluator(
 			embedder: store.embedder,
@@ -203,8 +203,7 @@ package final class AppLockRecognizer {
 		var hold = RecognitionMatchHold()
 		var lastContinuity: UInt64?
 		var sawFace = false
-		let windowDeadline = ContinuousClock.now.advanced(by: Self.searchTimeout)
-		let deadline = min(windowDeadline, lookingDeadline)
+		let deadline = ContinuousClock.now.advanced(by: Self.searchTimeout)
 		while ContinuousClock.now < deadline {
 			_ = await camera.waitForNextFrame(after: frames.lastExaminedFrameID,
 				timeout: min(ContinuousClock.now.duration(to: deadline), .milliseconds(150)))
@@ -253,7 +252,7 @@ package final class AppLockRecognizer {
 			shield.unlockSucceeded()
 			return .unlocked
 		}
-		if sawFace, windowDeadline <= lookingDeadline { machine.recordFaceMiss(bundleID) }
+		if sawFace { machine.recordFaceMiss(bundleID) }
 		return .noMatch
 	}
 }

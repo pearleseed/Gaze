@@ -345,9 +345,7 @@ package final class FaceApprovalCheck {
 				gate.completeAction()
 				if !gate.isVerified { challenge.reset(); continue }
 			}
-			guard held, gate.isVerified,
-				(!recordsGlobalLockout || lockout.refreshAndMayAttempt()),
-				isStillWanted(), contextIsCurrent(),
+			guard held, gate.isVerified, contextIsCurrent(),
 				camera.state == .running, camera.boundDeviceID == pinnedCamera,
 				camera.evidenceContinuity.permits(continuity, at: .now),
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge else {
@@ -356,7 +354,9 @@ package final class FaceApprovalCheck {
 			}
 			camera.stop()
 			sheet?.hide()
-			guard contextIsCurrent(), session.isValid, ContinuousClock.now < deadline,
+			guard isStillWanted(), contextIsCurrent(),
+				(!recordsGlobalLockout || lockout.refreshAndMayAttempt()),
+				session.isValid, ContinuousClock.now < deadline,
 				capturedAt.duration(to: .now) <= CameraFrameLease.maximumAge,
 				await onApprovedFace(face) else { return .cancelled }
 			recordSuccessIfNeeded(recordsGlobalLockout: recordsGlobalLockout)
