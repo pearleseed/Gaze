@@ -641,7 +641,13 @@ package final class CameraController {
 /// `@unchecked Sendable`: wraps non-Sendable AVFoundation capture handles (`AVCaptureSession`,
 /// `AVCaptureVideoDataOutput`) and serialises all capture-session mutations on `sharedSessionQueue`
 /// (with `allowsBystanders`, `fastFrames`, and `analysisMode` configured once on `MainActor` before `start`).
-private final class CameraCaptureDriver: @unchecked Sendable {
+package final class CameraCaptureDriver: @unchecked Sendable {
+	package static let preferredPixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+
+	package static func pixelFormat(available formats: [OSType]) -> OSType {
+		formats.contains(preferredPixelFormat) ? preferredPixelFormat : kCVPixelFormatType_32BGRA
+	}
+
 	let session = AVCaptureSession()
 	private let output = AVCaptureVideoDataOutput()
 	private static let sharedSessionQueue = DispatchQueue(label: "com.pearleseed.gaze.camera.session", qos: .userInitiated)
@@ -676,6 +682,10 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 	private func configure(with device: AVCaptureDevice,
 		onOutput: @escaping @Sendable (SampleProxy.Output) -> Void) throws {
 		try configureSession(with: device, onOutput: onOutput)
+		// The available formats depend on the active input and format selected at commit.
+		output.videoSettings = [
+			kCVPixelBufferPixelFormatTypeKey as String: Self.pixelFormat(available: output.availableVideoPixelFormatTypes)
+		]
 		guard fastFrames else { return }
 
 		// Committing the preset selects the active format and resets frame durations.
@@ -693,6 +703,9 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 		session.beginConfiguration()
 		defer { session.commitConfiguration() }
 
+		session.outputs.forEach(session.removeOutput)
+		// Clear the previous device's pixel format request before reconnecting the output.
+		output.videoSettings = [:]
 		session.inputs.forEach(session.removeInput)
 		let input = try AVCaptureDeviceInput(device: device)
 		guard session.canAddInput(input) else {
@@ -707,14 +720,10 @@ private final class CameraCaptureDriver: @unchecked Sendable {
 		let proxy = SampleProxy(analysisMode: analysisMode, allowsBystanders: allowsBystanders, onOutput: onOutput)
 		self.proxy = proxy
 
-		output.videoSettings = [
-			kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-		]
 		// Analysing stale frames just delays recognition, so drop rather than queue.
 		output.alwaysDiscardsLateVideoFrames = true
 		output.setSampleBufferDelegate(proxy, queue: frameQueue)
 
-		session.outputs.forEach(session.removeOutput)
 		guard session.canAddOutput(output) else {
 			throw NSError(
 				domain: AppIdentity.bundleIdentifier, code: 2,

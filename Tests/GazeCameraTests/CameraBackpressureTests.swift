@@ -7,6 +7,15 @@ import Synchronization
 import Testing
 import Vision
 
+@Test func cameraCaptureDriverPrefersBiPlanarFullRangeYUV() {
+	let fullRange = kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+	let packed = kCVPixelFormatType_32BGRA
+	let videoRange = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+	#expect(CameraCaptureDriver.preferredPixelFormat == fullRange)
+	#expect(CameraCaptureDriver.pixelFormat(available: [packed, videoRange, fullRange]) == fullRange)
+	#expect(CameraCaptureDriver.pixelFormat(available: [packed, videoRange]) == packed)
+}
+
 private enum StubVisionError: Error {
 	case detectionFailed
 }

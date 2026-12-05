@@ -66,9 +66,8 @@ package enum SceneBrightness {
 /// Mean brightness of a camera frame, 0 (black) to 1 (white).
 ///
 /// The unlock loop samples this before the expensive embed to decide whether the
-/// scene is dark enough to need the edge light. Gaze's camera delivers 32BGRA,
-/// which has no luma plane, so both shapes are handled: planar formats read
-/// plane 0, packed formats average the colour channels. Either way the buffer is
+/// scene is dark enough to need the edge light. Native 420f frames use plane 0
+/// and packed BGRA frames average their colour channels. Either way the buffer is
 /// read strided — a 1080p frame touches a few thousand bytes, not two million.
 public enum FrameBrightness {
 

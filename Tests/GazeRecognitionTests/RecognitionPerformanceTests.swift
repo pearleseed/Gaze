@@ -93,6 +93,35 @@ private func makeStubLandmarks(pixelBuffer: CVPixelBuffer, boundingBox: CGRect) 
 	return try #require(request.results?.first?.landmarks)
 }
 
+private func makeNeutralCameraBuffers(luma: UInt8) throws -> (bgra: CVPixelBuffer, yuv: CVPixelBuffer) {
+	let width = 640, height = 480
+	let bgra = try makePixelBuffer(width: width, height: height, fillByte: luma, ioSurfaceBacked: true)
+	try #require(CVPixelBufferLockBaseAddress(bgra, []) == kCVReturnSuccess)
+	defer { CVPixelBufferUnlockBaseAddress(bgra, []) }
+	let bgraBase = try #require(CVPixelBufferGetBaseAddress(bgra)).assumingMemoryBound(to: UInt8.self)
+	let bgraStride = CVPixelBufferGetBytesPerRow(bgra)
+	for row in 0..<height {
+		for column in 0..<width {
+			bgraBase[row * bgraStride + column * 4 + 3] = 255
+		}
+	}
+
+	var planarBuffer: CVPixelBuffer?
+	try #require(CVPixelBufferCreate(kCFAllocatorDefault, width, height,
+		kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
+		[kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &planarBuffer) == kCVReturnSuccess)
+	let yuv = try #require(planarBuffer)
+	CVBufferSetAttachment(yuv, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_601_4, .shouldPropagate)
+	try #require(CVPixelBufferLockBaseAddress(yuv, []) == kCVReturnSuccess)
+	defer { CVPixelBufferUnlockBaseAddress(yuv, []) }
+	for (plane, value) in [(0, luma), (1, 128)] {
+		let base = try #require(CVPixelBufferGetBaseAddressOfPlane(yuv, plane))
+		let size = CVPixelBufferGetBytesPerRowOfPlane(yuv, plane) * CVPixelBufferGetHeightOfPlane(yuv, plane)
+		memset(base, Int32(value), size)
+	}
+	return (bgra, yuv)
+}
+
 private func makeDeviceBezelTestCrop(side: Int) throws -> CVPixelBuffer {
 	let crop = try makePixelBuffer(width: side, height: side, fillByte: 0)
 	try #require(CVPixelBufferLockBaseAddress(crop, []) == kCVReturnSuccess)
@@ -186,6 +215,34 @@ private func withStridedMultiArray<T>(
 
 @Suite("Face Aligner Rendering", .serialized)
 struct FaceAlignerRenderingTests {
+
+	@Test func faceAlignerProducesParityCropsFromBiPlanar420fAnd32BGRABuffers() throws {
+		let (bgra, yuv) = try makeNeutralCameraBuffers(luma: 140)
+		let box = CGRect(x: 0.25, y: 0.20, width: 0.50, height: 0.55)
+		let landmarks = try makeStubLandmarks(pixelBuffer: bgra, boundingBox: box)
+		let side = 112
+		func crop(_ buffer: CVPixelBuffer) throws -> [UInt8] {
+			let sample = FaceSample(landmarks: landmarks, boundingBox: box, pose: .zero,
+				quality: 1, hasQualityMeasurement: true, pixelBuffer: buffer)
+			let aligned = try #require(FaceAligner.alignedCrop(sample, side: side))
+			try #require(CVPixelBufferGetPixelFormatType(aligned) == kCVPixelFormatType_32BGRA)
+			try #require(CVPixelBufferGetWidth(aligned) == side && CVPixelBufferGetHeight(aligned) == side)
+			return try cropPixels(aligned)
+		}
+		let bgraPixels = try crop(bgra)
+		let yuvPixels = try crop(yuv)
+		let center = (side / 2 * side + side / 2) * 4
+		#expect(Array(bgraPixels[center..<(center + 4)]) == [140, 140, 140, 255])
+		let difference = zip(bgraPixels, yuvPixels).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+		#expect(Double(difference) / Double(bgraPixels.count) <= 2.0)
+	}
+
+	@Test func frameBrightnessMatchesNeutralLumaInBiPlanar420fAnd32BGRA() throws {
+		let (bgra, yuv) = try makeNeutralCameraBuffers(luma: 140)
+		let expected = Float(140) / 255
+		#expect(FrameBrightness.mean(bgra) == expected)
+		#expect(FrameBrightness.mean(yuv) == expected)
+	}
 
 	@Test func faceAlignerReturnsIOSurfacePooledBuffersAndMatchingCombinedFaceRect() throws {
 		FaceAligner.flushPoolsForTesting()
