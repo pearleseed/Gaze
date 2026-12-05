@@ -179,6 +179,10 @@ package final class AppLockRecognizer {
 				// A camera that hiccups usually comes back after a beat; keep the
 				// caption on "Looking for you" rather than flashing an error.
 				try? await Task.sleep(for: .milliseconds(400))
+			case .cameraUntrusted:
+				Self.logger.notice("App Lock pinned camera is no longer eligible")
+				onScanState?(.unavailable(reason: "Camera unavailable. Use your password."))
+				return
 			}
 			if machine.isFaceDisabled(bundleID) {
 				Self.logger.info("App Lock face disabled for \(bundleID, privacy: .public) after too many misses")
@@ -190,11 +194,33 @@ package final class AppLockRecognizer {
 		onScanState?(.resting)
 	}
 
-	private enum ScanOutcome { case unlocked, cancelled, noMatch, cameraProblem }
+	private enum ScanOutcome { case unlocked, cancelled, noMatch, cameraProblem, cameraUntrusted }
+
+	/// Reuse the capture only while its original pin still passes live camera policy.
+	package func cameraRemainsEligible(
+		pinnedCamera: String,
+		boundDeviceID: String?,
+		state: CameraController.State,
+		preferences: Preferences = .shared,
+		isTrusted: (String, Bool) -> Bool = { pin, allowExternal in
+			(try? CameraDevice.trusted(pinnedID: pin, allowExternal: allowExternal).isConnected) == true
+		}
+	) -> Bool {
+		guard state == .running, boundDeviceID == pinnedCamera, store.pinnedCameraID == pinnedCamera else { return false }
+		let allowExternal = preferences.allowExternalCamera
+		return isTrusted(pinnedCamera, allowExternal) && store.pinnedCameraID == pinnedCamera
+			&& preferences.allowExternalCamera == allowExternal
+	}
 
 	/// A fresh face snapshot, hold, and spoof state for each search window on the same camera.
 	private func scanWindow(bundleID: String, shield: AppLockShield, camera: CameraController, pinnedCamera: String,
 		detector: AntiSpoofGate, frames: inout RecognitionFrameGate) async -> ScanOutcome {
+		func cameraIsEligible() -> Bool {
+			cameraRemainsEligible(pinnedCamera: pinnedCamera, boundDeviceID: camera.boundDeviceID, state: camera.state)
+		}
+		let cameraEligibleAtStart = cameraIsEligible()
+		guard !Task.isCancelled else { return .cancelled }
+		guard cameraEligibleAtStart else { return .cameraUntrusted }
 		onScanState?(.scanning)
 		let evaluator = UnlockFrameEvaluator(
 			embedder: store.embedder,
@@ -248,7 +274,17 @@ package final class AppLockRecognizer {
 				continue
 			}
 			guard hold.consume(faceID: face.id, now: capturedAt, required: Self.matchHold) else { continue }
+			let cameraEligibleAtMatch = cameraIsEligible()
 			guard !Task.isCancelled else { return .cancelled }
+			guard cameraEligibleAtMatch else { return .cameraUntrusted }
+			guard camera.state == .running, camera.boundDeviceID == pinnedCamera else { return .cameraProblem }
+			let now = ContinuousClock.now
+			guard now < deadline else { break }
+			guard camera.evidenceContinuity.permits(continuity, at: now),
+				capturedAt <= now, capturedAt.duration(to: now) <= CameraFrameLease.maximumAge else {
+				hold.reset()
+				continue
+			}
 			shield.unlockSucceeded()
 			return .unlocked
 		}

@@ -1,4 +1,5 @@
 import Foundation
+import GazeCamera
 import GazeCore
 import GazeLockScreen
 import GazeRecognition
@@ -284,6 +285,49 @@ struct AppLockTests {
 		}
 		#expect(weakShield == nil)
 		#expect(weakRecognizer == nil)
+	}
+
+	@Test func appLockRechecksUSBPolicyAndEnrollmentPinForAnAlreadyBoundCamera() async throws {
+		let (store, cleanup) = try makeIsolatedStore()
+		defer { cleanup() }
+		let suiteName = "com.pearleseed.Gaze.AppLockCameraTrustTests.\(UUID().uuidString)"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		let portraits = FileManager.default.temporaryDirectory.appendingPathComponent(suiteName)
+		defer {
+			defaults.removePersistentDomain(forName: suiteName)
+			try? FileManager.default.removeItem(at: portraits)
+		}
+		let preferences = Preferences(defaults: defaults)
+		let embedder = LandmarkEmbedder()
+		let enrollment = FaceEnrollmentStore(baseEmbedder: embedder, preferences: preferences, defaults: defaults,
+			portraitsDirectory: portraits, loadVault: { _ in nil }, storeVault: { _, _ in }, removeVault: { _ in },
+			authorizeAdd: { true })
+		let print = Faceprint(values: [1, 0], source: embedder.identifier)
+		let originalPin = "usb-camera"
+		let replacementPin = "replacement-camera"
+		try await enrollment.add(prints: [print], cameraID: originalPin)
+		let recognizer = AppLockRecognizer(store: enrollment, machine: AppLockStateMachine(store: store))
+
+		func eligible(state: CameraController.State = .running, boundDeviceID: String? = "usb-camera") -> Bool {
+			recognizer.cameraRemainsEligible(pinnedCamera: originalPin, boundDeviceID: boundDeviceID,
+				state: state, preferences: preferences, isTrusted: { pin, allowExternal in
+					pin == originalPin && allowExternal
+				})
+		}
+
+		preferences.allowExternalCamera = true
+		#expect(eligible())
+		#expect(!eligible(state: .idle))
+		#expect(!eligible(boundDeviceID: replacementPin))
+		preferences.allowExternalCamera = false
+		#expect(!eligible())
+		preferences.allowExternalCamera = true
+		#expect(eligible())
+
+		try enrollment.removeAll()
+		try await enrollment.add(prints: [print], cameraID: replacementPin)
+		#expect(enrollment.pinnedCameraID == replacementPin)
+		#expect(!eligible())
 	}
 
 	@Test func mirroredAppLockReadsReflectLiveSharedGroupUpdatesWithoutStaleStandardDefaults() throws {
