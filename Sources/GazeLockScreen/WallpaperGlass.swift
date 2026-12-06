@@ -30,13 +30,24 @@ package struct GlassBackdrop: Sendable {
 	/// Coordinate space of the whole panel view, which the crop is cut to match.
 	package static let space = "gazeGlassPanel"
 
+	private static let sharedCIContext = CIContext(options: [
+		.useSoftwareRenderer: false,
+		.cacheIntermediates: false,
+	])
+
 	/// The crop for `rect`, in top-left points on a canvas of `canvas` points that the image
 	/// fills (aspect-fill, centred: the desktop's default "Fill Screen").
-	package static func make(from source: CGImage, canvas: CGSize, rect: CGRect) -> GlassBackdrop? {
+	package static func make(
+		from source: CGImage,
+		canvas: CGSize,
+		rect: CGRect,
+		maxScale: CGFloat = 2.0
+	) -> GlassBackdrop? {
 		let pixels = CGSize(width: source.width, height: source.height)
 		guard canvas.width > 0, canvas.height > 0, rect.width > 0, rect.height > 0 else { return nil }
 		// Aspect-fill: the axis with fewer pixels per point decides the scale.
 		let k = min(pixels.width / canvas.width, pixels.height / canvas.height)
+		guard k > 0 else { return nil }
 		let origin = CGPoint(
 			x: (pixels.width - canvas.width * k) / 2, y: (pixels.height - canvas.height * k) / 2)
 		let padded = rect.insetBy(dx: -margin, dy: -margin)
@@ -47,13 +58,33 @@ package struct GlassBackdrop: Sendable {
 		// CIImage is bottom-left; flip the crop rather than the picture.
 		let ciCrop = CGRect(
 			x: crop.minX, y: pixels.height - crop.maxY, width: crop.width, height: crop.height)
-		let blurred = CIImage(cgImage: source)
-			.clampedToExtent()
-			.applyingGaussianBlur(sigma: Double(blurRadius * k / 2))
-			.cropped(to: ciCrop)
-		let context = CIContext(options: [.cacheIntermediates: false])
-		guard let image = context.createCGImage(blurred, from: ciCrop) else { return nil }
-		return GlassBackdrop(image: image, scale: k, size: padded.size)
+
+		let outputScale = maxScale > 0 ? min(k, maxScale) : k
+		let downsample = outputScale / k
+		let clamped = CIImage(cgImage: source).clampedToExtent()
+		let scaled: CIImage
+		let renderCrop: CGRect
+		if downsample < 1 {
+			scaled = clamped.transformed(by: CGAffineTransform(scaleX: downsample, y: downsample))
+			renderCrop =
+				CGRect(
+					x: ciCrop.minX * downsample,
+					y: ciCrop.minY * downsample,
+					width: ciCrop.width * downsample,
+					height: ciCrop.height * downsample
+				).integral
+		} else {
+			scaled = clamped
+			renderCrop = ciCrop
+		}
+		guard !renderCrop.isEmpty else { return nil }
+
+		let blurred =
+			scaled
+			.applyingGaussianBlur(sigma: Double(blurRadius * outputScale / 2))
+			.cropped(to: renderCrop)
+		guard let image = sharedCIContext.createCGImage(blurred, from: renderCrop) else { return nil }
+		return GlassBackdrop(image: image, scale: outputScale, size: padded.size)
 	}
 
 	package static func loadImage(_ url: URL) -> CGImage? {

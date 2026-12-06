@@ -539,4 +539,181 @@ struct RenderCacheTests {
 		let second = try #require(TourImageCache.image(named: "Art/tour-backdrop.png", in: bundle))
 		#expect(first === second)
 	}
+
+	@Test func wallpaperBrightnessCachesByURLAndMtimeAndReadsDownsampledLuminance() throws {
+		WallpaperBrightness.clearCacheForTesting()
+		defer { WallpaperBrightness.clearCacheForTesting() }
+
+		let dir = FileManager.default.temporaryDirectory.appendingPathComponent(
+			"gaze-wb-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: dir) }
+
+		let url = try writeSolidTestPNG(
+			to: dir.appendingPathComponent("wall.png"), width: 800, height: 600, color: .white)
+		let fixedMtime = Date(timeIntervalSince1970: Double(Int(Date().timeIntervalSince1970)))
+		try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: url.path)
+
+		let first = try #require(WallpaperBrightness.luminance(of: url, screenWidth: 1512, notchWidth: 200))
+		#expect(first > 0.9)
+
+		// Overwrite with black while preserving the exact mtime to prove memory cache hit without re-reading disk.
+		try writeSolidTestPNG(to: url, width: 800, height: 600, color: .black)
+		try FileManager.default.setAttributes([.modificationDate: fixedMtime], ofItemAtPath: url.path)
+		let cachedHit = try #require(WallpaperBrightness.luminance(of: url, screenWidth: 1512, notchWidth: 200))
+		#expect(cachedHit == first)
+		#expect(cachedHit > 0.9)
+		#expect(WallpaperBrightness.cachedLuminance(for: url, screenWidth: 1512, notchWidth: 200) == first)
+
+		// Advancing mtime invalidates the cache entry and reads the new black image.
+		try FileManager.default.setAttributes(
+			[.modificationDate: fixedMtime.addingTimeInterval(10)], ofItemAtPath: url.path)
+		let second = try #require(WallpaperBrightness.luminance(of: url, screenWidth: 1512, notchWidth: 200))
+		#expect(second < 0.1)
+
+		// Distinct dimensions produce distinct keys and bounded cache caps at 4 entries.
+		for width in [1200, 1400, 1600, 1800, 2000] {
+			_ = WallpaperBrightness.luminance(of: url, screenWidth: CGFloat(width), notchWidth: 200)
+		}
+		#expect(WallpaperBrightness.cacheCountForTesting == 4)
+	}
+
+	@Test func glassBackdropCapsCropScaleToMaxScale() throws {
+		let huge = try makeTestCGImage(width: 6016, height: 3384)
+		let backdrop = try #require(
+			GlassBackdrop.make(
+				from: huge,
+				canvas: CGSize(width: 1504, height: 846),
+				rect: CGRect(x: 600, y: 0, width: 200, height: 100),
+				maxScale: 2.0
+			))
+		// Rect padded by 32 pt margin on each side -> 264x164 pt; at maxScale 2.0 <= 528x328 px (not 4x = 1056x656).
+		#expect(backdrop.image.width <= 532)
+		#expect(backdrop.image.height <= 332)
+		#expect(backdrop.scale == 2.0)
+	}
+
+	@Test func notchCapsuleControllerSkipsBrightnessSamplingForNormalStyleAndOffloadsMisses() async throws {
+		let controller = NotchCapsuleController(usesLockScreenSpace: false)
+		let sampleCount = Mutex(0)
+		let cacheLookupCount = Mutex(0)
+		let ranOffMain = Mutex(false)
+		let dummyURL = URL(fileURLWithPath: "/tmp/gaze-normal-skip-test.png")
+
+		controller.syncBrightnessForTesting(
+			style: .normal,
+			wallpaperURL: dummyURL,
+			screenWidth: 1512,
+			notchWidth: 200,
+			cachedLookup: { _, _, _ in
+				cacheLookupCount.withLock { $0 += 1 }
+				return 1.0
+			},
+			sampler: { _, _, _ in
+				sampleCount.withLock { $0 += 1 }
+				return 1.0
+			}
+		)
+		#expect(cacheLookupCount.withLock { $0 } == 0)
+		#expect(sampleCount.withLock { $0 } == 0)
+		#expect(controller.lightBehindForTesting == false)
+
+		// Cache miss on .liquidGlass must run sampler off @MainActor and update lightBehind on @MainActor.
+		controller.syncBrightnessForTesting(
+			style: .liquidGlass,
+			wallpaperURL: dummyURL,
+			screenWidth: 1512,
+			notchWidth: 200,
+			cachedLookup: { _, _, _ in
+				cacheLookupCount.withLock { $0 += 1 }
+				return nil
+			},
+			sampler: { _, _, _ in
+				ranOffMain.withLock { $0 = !Thread.isMainThread }
+				sampleCount.withLock { $0 += 1 }
+				return 0.9
+			}
+		)
+		let clock = ContinuousClock()
+		let deadline = clock.now + .seconds(2)
+		while !controller.lightBehindForTesting && clock.now < deadline {
+			try await Task.sleep(for: .milliseconds(10))
+		}
+		#expect(cacheLookupCount.withLock { $0 } == 1)
+		#expect(sampleCount.withLock { $0 } == 1)
+		#expect(ranOffMain.withLock { $0 } == true)
+		#expect(controller.lightBehindForTesting == true)
+
+		// Switching back to .normal immediately resets lightBehind and prevents a slow in-flight sample from overwriting it.
+		let slowSemaphore = DispatchSemaphore(value: 0)
+		controller.syncBrightnessForTesting(
+			style: .semiLiquidGlass,
+			wallpaperURL: dummyURL,
+			screenWidth: 1512,
+			notchWidth: 200,
+			cachedLookup: { _, _, _ in nil },
+			sampler: { _, _, _ in
+				slowSemaphore.wait()
+				return 0.95
+			}
+		)
+		controller.syncBrightnessForTesting(
+			style: .normal,
+			wallpaperURL: dummyURL,
+			screenWidth: 1512,
+			notchWidth: 200,
+			cachedLookup: { _, _, _ in 0.95 },
+			sampler: { _, _, _ in 0.95 }
+		)
+		slowSemaphore.signal()
+		try await Task.sleep(for: .milliseconds(50))
+		#expect(controller.lightBehindForTesting == false)
+	}
+
+	@Test func notchPreviewCanvasGatesBackdropToLiquidGlassAndRunsOffMain() async throws {
+		let cgImage = try makeTestCGImage(width: 400, height: 300)
+		let nsImage = NSImage(cgImage: cgImage, size: NSSize(width: 400, height: 300))
+		let canvas = CGSize(width: 400, height: 252)
+		let panel = CGRect(x: 60, y: 0, width: 280, height: 200)
+
+		let normalBackdrop = await NotchPreviewCanvas.resolveBackdrop(
+			style: .normal, wallpaper: nsImage, canvas: canvas, panel: panel)
+		#expect(normalBackdrop == nil)
+
+		let semiBackdrop = await NotchPreviewCanvas.resolveBackdrop(
+			style: .semiLiquidGlass, wallpaper: nsImage, canvas: canvas, panel: panel)
+		#expect(semiBackdrop == nil)
+
+		let liquidBackdrop = try #require(
+			await NotchPreviewCanvas.resolveBackdrop(
+				style: .liquidGlass, wallpaper: nsImage, canvas: canvas, panel: panel))
+		#expect(liquidBackdrop.image.width > 0)
+	}
+
+	private func makeTestCGImage(width: Int, height: Int, color: NSColor = .white) throws -> CGImage {
+		let rgb = try #require(color.usingColorSpace(.deviceRGB))
+		let colorSpace = CGColorSpaceCreateDeviceRGB()
+		let context = try #require(
+			CGContext(
+				data: nil,
+				width: width,
+				height: height,
+				bitsPerComponent: 8,
+				bytesPerRow: width * 4,
+				space: colorSpace,
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+			))
+		context.setFillColor(red: rgb.redComponent, green: rgb.greenComponent, blue: rgb.blueComponent, alpha: 1)
+		context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+		return try #require(context.makeImage())
+	}
+
+	@discardableResult
+	private func writeSolidTestPNG(to url: URL, width: Int, height: Int, color: NSColor) throws -> URL {
+		let cgImage = try makeTestCGImage(width: width, height: height, color: color)
+		let rep = NSBitmapImageRep(cgImage: cgImage)
+		let data = try #require(rep.representation(using: .png, properties: [:]))
+		try data.write(to: url)
+		return url
+	}
 }

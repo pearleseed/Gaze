@@ -28,6 +28,9 @@ package final class NotchCapsuleController {
 	private var host: NSHostingView<AnyView>?
 	private var expansionTask: Task<Void, Never>?
 	private var dismissalTask: Task<Void, Never>?
+	private var brightnessTask: Task<Void, Never>?
+	private var brightnessGeneration = 0
+	private var backdropTask: Task<Void, Never>?
 	private var screenObserver: NSObjectProtocol?
 	private var contentSize: CGSize = .zero
 	private var builtChallengeRoom: CGFloat = 0
@@ -108,7 +111,15 @@ package final class NotchCapsuleController {
 	private func repositionForScreenChange() {
 		guard let window, let screen = Self.targetScreen() else { return }
 		syncGeometry(on: screen, for: window)
-		syncBackdrop(for: window)
+		let wallpaperURL =
+			model.style == .normal ? nil : NSWorkspace.shared.desktopImageURL(for: screen)
+		syncBrightness(
+			style: model.style,
+			wallpaperURL: wallpaperURL,
+			screenWidth: screen.frame.width,
+			notchWidth: NotchMetrics.width(on: screen) ?? 180
+		)
+		syncBackdrop(for: window, on: screen, wallpaperURL: wallpaperURL)
 		window.orderFrontRegardless()
 		if usesLockScreenSpace { LockScreenSpace.shared.adopt(window) }
 	}
@@ -133,9 +144,6 @@ package final class NotchCapsuleController {
 		model.phase = phase
 		announce(phase: phase)
 
-		if let screen = Self.targetScreen() {
-			model.lightBehind = WallpaperBrightness.isLight(on: screen)
-		}
 		model.style = Preferences.shared.notchStyle
 		model.shape = Preferences.shared.panelShape
 		model.glyphPlacement = Preferences.shared.glyphPlacement
@@ -144,6 +152,27 @@ package final class NotchCapsuleController {
 		model.transparency = Preferences.shared.notchTransparency
 		model.showsCaptions = Preferences.shared.showNotchCaptions
 
+		let screen = Self.targetScreen()
+		let wallpaperURL: URL? =
+			if model.style == .normal {
+				nil
+			} else {
+				screen.flatMap { NSWorkspace.shared.desktopImageURL(for: $0) }
+			}
+		if let screen {
+			syncBrightness(
+				style: model.style,
+				wallpaperURL: wallpaperURL,
+				screenWidth: screen.frame.width,
+				notchWidth: NotchMetrics.width(on: screen) ?? 180
+			)
+		} else {
+			brightnessTask?.cancel()
+			brightnessTask = nil
+			brightnessGeneration += 1
+			model.lightBehind = false
+		}
+
 		let needsMount = window == nil
 		if needsMount {
 			model.isExpanded = false
@@ -151,10 +180,10 @@ package final class NotchCapsuleController {
 		}
 
 		guard let window else { return }
-		if !needsMount, let screen = Self.targetScreen() {
+		if !needsMount, let screen {
 			syncGeometry(on: screen, for: window)
 		}
-		syncBackdrop(for: window)
+		syncBackdrop(for: window, on: screen, wallpaperURL: wallpaperURL)
 		window.alphaValue = 1
 		window.orderFrontRegardless()
 		Self.logger.notice(
@@ -301,6 +330,10 @@ package final class NotchCapsuleController {
 				try await Task.sleep(for: .seconds(teardownDelay))
 			} catch { return }
 			guard self.window === window else { return }
+			self.brightnessTask?.cancel()
+			self.brightnessTask = nil
+			self.backdropTask?.cancel()
+			self.backdropTask = nil
 			LockScreenSpace.shared.release(window)
 			window.orderOut(nil)
 			self.window = nil
@@ -311,37 +344,6 @@ package final class NotchCapsuleController {
 
 	/// Which wallpaper and window frame the current backdrop was cut for.
 	private var backdropKey: String?
-
-	/// Cuts the wallpaper behind the window for hand-drawn Liquid Glass, once per wallpaper,
-	/// screen and window frame rather than per show or per frame. Decoded off the main
-	/// thread: a 6K HEIC takes long enough to hold up the panel appearing.
-	private func syncBackdrop(for window: NSWindow) {
-		guard model.style == .liquidGlass, let screen = Self.targetScreen() else {
-			model.backdrop = nil
-			backdropKey = nil
-			return
-		}
-		let frame = window.frame
-		let url = NSWorkspace.shared.desktopImageURL(for: screen)
-		let key = "\(url?.path ?? "")|\(NSStringFromRect(frame))|\(NSStringFromRect(screen.frame))"
-		guard key != backdropKey else { return }
-		backdropKey = key
-		model.backdrop = nil
-		let screenFrame = screen.frame
-		Task.detached(priority: .userInitiated) { [weak self] in
-			guard let url, let image = GlassBackdrop.loadImage(url) else { return }
-			let rect = CGRect(
-				x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,
-				width: frame.width, height: frame.height)
-			let backdrop = GlassBackdrop.make(from: image, canvas: screenFrame.size, rect: rect)
-			await self?.apply(backdrop, key: key)
-		}
-	}
-
-	private func apply(_ backdrop: GlassBackdrop?, key: String) {
-		guard backdropKey == key else { return }
-		model.backdrop = backdrop
-	}
 
 	// MARK: - Construction
 
@@ -488,6 +490,110 @@ package final class NotchCapsuleController {
 	}
 
 	// No render(): the model drives the view, so there is nothing to rebuild.
+}
+
+extension NotchCapsuleController {
+
+	package var lightBehindForTesting: Bool { model.lightBehind }
+
+	package func syncBrightnessForTesting(
+		style: Preferences.NotchStyle,
+		wallpaperURL: URL?,
+		screenWidth: CGFloat,
+		notchWidth: CGFloat,
+		cachedLookup: (URL, CGFloat, CGFloat) -> Double? = {
+			WallpaperBrightness.cachedLuminance(for: $0, screenWidth: $1, notchWidth: $2)
+		},
+		sampler: @Sendable @escaping (URL, CGFloat, CGFloat) -> Double? = {
+			WallpaperBrightness.luminance(of: $0, screenWidth: $1, notchWidth: $2)
+		}
+	) {
+		model.style = style
+		syncBrightness(
+			style: style,
+			wallpaperURL: wallpaperURL,
+			screenWidth: screenWidth,
+			notchWidth: notchWidth,
+			cachedLookup: cachedLookup,
+			sampler: sampler
+		)
+	}
+
+	private func syncBrightness(
+		style: Preferences.NotchStyle,
+		wallpaperURL: URL?,
+		screenWidth: CGFloat,
+		notchWidth: CGFloat,
+		cachedLookup: (URL, CGFloat, CGFloat) -> Double? = {
+			WallpaperBrightness.cachedLuminance(for: $0, screenWidth: $1, notchWidth: $2)
+		},
+		sampler: @Sendable @escaping (URL, CGFloat, CGFloat) -> Double? = {
+			WallpaperBrightness.luminance(of: $0, screenWidth: $1, notchWidth: $2)
+		}
+	) {
+		brightnessTask?.cancel()
+		brightnessTask = nil
+		brightnessGeneration += 1
+		guard style != .normal, let wallpaperURL else {
+			model.lightBehind = false
+			return
+		}
+		if let cached = cachedLookup(wallpaperURL, screenWidth, notchWidth) {
+			model.lightBehind = cached > 0.5
+			return
+		}
+		model.lightBehind = false
+		let generation = brightnessGeneration
+		brightnessTask = Task.detached(priority: .userInitiated) { [weak self] in
+			let luminance = sampler(wallpaperURL, screenWidth, notchWidth)
+			guard !Task.isCancelled else { return }
+			await self?.applyBrightness(luminance, generation: generation)
+		}
+	}
+
+	private func applyBrightness(_ luminance: Double?, generation: Int) {
+		guard brightnessGeneration == generation, model.style != .normal else { return }
+		model.lightBehind = (luminance ?? 0) > 0.5
+		brightnessTask = nil
+	}
+
+	/// Cuts the wallpaper behind the window for hand-drawn Liquid Glass, once per wallpaper,
+	/// screen and window frame rather than per show or per frame. Decoded off the main
+	/// thread: a 6K HEIC takes long enough to hold up the panel appearing.
+	private func syncBackdrop(for window: NSWindow, on screen: NSScreen?, wallpaperURL: URL?) {
+		guard model.style == .liquidGlass, let screen else {
+			backdropTask?.cancel()
+			backdropTask = nil
+			model.backdrop = nil
+			backdropKey = nil
+			return
+		}
+		let frame = window.frame
+		let scale = screen.backingScaleFactor
+		let key = "\(wallpaperURL?.path ?? "")|\(NSStringFromRect(frame))|\(NSStringFromRect(screen.frame))|\(scale)"
+		guard key != backdropKey else { return }
+		backdropTask?.cancel()
+		backdropKey = key
+		model.backdrop = nil
+		let screenFrame = screen.frame
+		backdropTask = Task.detached(priority: .userInitiated) { [weak self] in
+			guard let wallpaperURL, let image = GlassBackdrop.loadImage(wallpaperURL) else { return }
+			guard !Task.isCancelled else { return }
+			let rect = CGRect(
+				x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,
+				width: frame.width, height: frame.height)
+			let backdrop = GlassBackdrop.make(
+				from: image, canvas: screenFrame.size, rect: rect, maxScale: scale)
+			guard !Task.isCancelled else { return }
+			await self?.apply(backdrop, key: key)
+		}
+	}
+
+	private func apply(_ backdrop: GlassBackdrop?, key: String) {
+		guard backdropKey == key, model.style == .liquidGlass else { return }
+		model.backdrop = backdrop
+		backdropTask = nil
+	}
 }
 
 /// Posts a VoiceOver announcement, and does nothing when VoiceOver is off.

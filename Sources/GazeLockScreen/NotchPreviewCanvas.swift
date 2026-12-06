@@ -1,4 +1,5 @@
 import AppKit
+import GazeCore
 import SwiftUI
 
 package struct NotchPreviewCanvas: View {
@@ -63,16 +64,52 @@ package struct NotchPreviewCanvas: View {
 			.coordinateSpace(.named("notchPreview"))
 			// The lock screen draws its glass from the wallpaper (WallpaperGlass); give the
 			// preview the same backdrop, cut from the wallpaper shown here, so it matches.
-			.task(id: "\(geometry.size)|\(panelFrame)|\(wallpaper.map { ObjectIdentifier($0).hashValue } ?? 0)") {
-				model.backdrop =
-					panelFrame.isEmpty ? nil : Self.backdrop(wallpaper, canvas: geometry.size, panel: panelFrame)
+			.task(
+				id:
+					"\(model.style.rawValue)|\(geometry.size)|\(panelFrame)|\(wallpaper.map { ObjectIdentifier($0).hashValue } ?? 0)"
+			) {
+				guard model.style == .liquidGlass, !panelFrame.isEmpty else {
+					model.backdrop = nil
+					return
+				}
+				let backdrop = await Self.resolveBackdrop(
+					style: model.style,
+					wallpaper: wallpaper,
+					canvas: geometry.size,
+					panel: panelFrame
+				)
+				guard !Task.isCancelled else { return }
+				model.backdrop = backdrop
 			}
 		}
 	}
 
-	private static func backdrop(_ wallpaper: NSImage?, canvas: CGSize, panel: CGRect) -> GlassBackdrop? {
-		guard let wallpaper, let image = wallpaper.cgImage(forProposedRect: nil, context: nil, hints: nil)
+	@MainActor
+	package static func resolveBackdrop(
+		style: Preferences.NotchStyle,
+		wallpaper: NSImage?,
+		canvas: CGSize,
+		panel: CGRect
+	) async -> GlassBackdrop? {
+		guard style == .liquidGlass, !panel.isEmpty,
+			let image = wallpaper?.cgImage(forProposedRect: nil, context: nil, hints: nil)
 		else { return nil }
-		return GlassBackdrop.make(from: image, canvas: canvas, rect: panel)
+		return await computeBackdropOffMain(from: image, canvas: canvas, rect: panel)
+	}
+
+	nonisolated private static func computeBackdropOffMain(
+		from image: CGImage,
+		canvas: CGSize,
+		rect: CGRect
+	) async -> GlassBackdrop? {
+		let task = Task.detached(priority: .userInitiated) { () -> GlassBackdrop? in
+			guard !Task.isCancelled else { return nil }
+			return GlassBackdrop.make(from: image, canvas: canvas, rect: rect)
+		}
+		return await withTaskCancellationHandler {
+			await task.value
+		} onCancel: {
+			task.cancel()
+		}
 	}
 }
