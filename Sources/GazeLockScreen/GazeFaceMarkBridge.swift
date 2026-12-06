@@ -34,19 +34,33 @@ extension GazeFaceMotion {
 	}
 }
 
+private struct GazeCompanionRunsWhileInactiveKey: EnvironmentKey {
+	static let defaultValue = true
+}
+
+extension EnvironmentValues {
+	package var gazeCompanionRunsWhileInactive: Bool {
+		get { self[GazeCompanionRunsWhileInactiveKey.self] }
+		set { self[GazeCompanionRunsWhileInactiveKey.self] = newValue }
+	}
+}
+
 package struct GazeFaceMark: View {
 	package let phase: NotchCapsuleModel.Phase
 	package var active: Bool
+	package var runsWhileInactive: Bool
+	@Environment(\.gazeCompanionRunsWhileInactive) private var envRunsWhileInactive
 
-	package init(phase: NotchCapsuleModel.Phase, active: Bool = true) {
+	package init(phase: NotchCapsuleModel.Phase, active: Bool = true, runsWhileInactive: Bool = true) {
 		self.phase = phase
 		self.active = active
+		self.runsWhileInactive = runsWhileInactive
 	}
 
 	package var body: some View {
 		GazeCompanionView(
 			motion: GazeFaceMotion(phase: phase), active: active,
-			runsWhileInactive: true, presentation: .notch
+			runsWhileInactive: runsWhileInactive && envRunsWhileInactive, presentation: .notch
 		)
 		.scaleEffect(1.18)
 		.accessibilityElement(children: .ignore)

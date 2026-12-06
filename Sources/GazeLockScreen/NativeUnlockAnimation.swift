@@ -91,17 +91,20 @@ package struct NotchFaceMark: View {
 	package let usesNativeAnimation: Bool
 	package let colour: Preferences.UnlockAnimationColour
 	package var active = true
+	package var runsWhileInactive = true
 
 	package init(
 		phase: NotchCapsuleModel.Phase,
 		usesNativeAnimation: Bool,
 		colour: Preferences.UnlockAnimationColour,
-		active: Bool = true
+		active: Bool = true,
+		runsWhileInactive: Bool = true
 	) {
 		self.phase = phase
 		self.usesNativeAnimation = usesNativeAnimation
 		self.colour = colour
 		self.active = active
+		self.runsWhileInactive = runsWhileInactive
 	}
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -119,9 +122,11 @@ package struct NotchFaceMark: View {
 		if usesNativeAnimation && isChallenge {
 			NativeMovementMark(phase: phase, colour: colour, active: active)
 		} else if let clip {
-			NativeUnlockAnimation(clip: clip, colour: colour, phase: phase, active: active)
+			NativeUnlockAnimation(
+				clip: clip, colour: colour, phase: phase, active: active,
+				runsWhileInactive: runsWhileInactive)
 		} else {
-			GazeFaceMark(phase: phase, active: active)
+			GazeFaceMark(phase: phase, active: active, runsWhileInactive: runsWhileInactive)
 		}
 	}
 
@@ -158,17 +163,20 @@ package struct NativeUnlockAnimation: View {
 	package let colour: Preferences.UnlockAnimationColour
 	package let phase: NotchCapsuleModel.Phase
 	package var active = true
+	package var runsWhileInactive = true
 
 	package init(
 		clip: NativeUnlockAssets.Clip,
 		colour: Preferences.UnlockAnimationColour,
 		phase: NotchCapsuleModel.Phase,
-		active: Bool = true
+		active: Bool = true,
+		runsWhileInactive: Bool = true
 	) {
 		self.clip = clip
 		self.colour = colour
 		self.phase = phase
 		self.active = active
+		self.runsWhileInactive = runsWhileInactive
 	}
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -202,7 +210,7 @@ package struct NativeUnlockAnimation: View {
 		} else if let still = clip.stillURL(colour: colour) {
 			NativeUnlockStill(url: still)
 		} else {
-			GazeFaceMark(phase: phase, active: active)
+			GazeFaceMark(phase: phase, active: active, runsWhileInactive: runsWhileInactive)
 		}
 	}
 }

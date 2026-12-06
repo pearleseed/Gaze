@@ -48,6 +48,7 @@ package struct NotchPreviewCanvas: View {
 					height: panelSize.height,
 					notchInset: 32, cutoutWidth: 180, hasNotch: hasNotch
 				)
+				.environment(\.gazeCompanionRunsWhileInactive, false)
 				.onGeometryChange(for: CGRect.self) {
 					$0.frame(in: .named("notchPreview"))
 				} action: {

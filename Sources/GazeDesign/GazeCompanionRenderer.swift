@@ -144,6 +144,13 @@ package class TransparentFaceView: MTKView {
 	private let localNotificationCenter: NotificationCenter
 	private let workspaceNotificationCenter: NotificationCenter
 	private let observerStore = ObserverStore()
+	private var hasReceivedOcclusionUpdate = false
+	package var screenMaxFPSForTesting: Int?
+	package var windowOcclusionStateForTesting: NSWindow.OcclusionState?
+
+	package static func shouldRespectOcclusionState(for window: NSWindow) -> Bool {
+		window.level.rawValue < Int(CGWindowLevelForKey(.screenSaverWindow))
+	}
 
 	package init(
 		frame frameRect: CGRect = .zero,
@@ -174,8 +181,19 @@ package class TransparentFaceView: MTKView {
 		}
 	}
 
+	private func isWindowRenderable(_ window: NSWindow) -> Bool {
+		guard window.isVisible, !window.isMiniaturized else { return false }
+		guard Self.shouldRespectOcclusionState(for: window) else { return true }
+		guard window.isOnActiveSpace else { return false }
+		if hasReceivedOcclusionUpdate {
+			let state = windowOcclusionStateForTesting ?? window.occlusionState
+			return state.contains(.visible)
+		}
+		return true
+	}
+
 	package func updateRenderingState() {
-		let visibleInWindow = window.map { $0.isVisible && !$0.isMiniaturized } ?? false
+		let visibleInWindow = window.map(isWindowRenderable) ?? false
 		let paused = !wantsContinuousRendering || !visibleInWindow
 		let transition = isPaused != paused
 		if transition { isPaused = paused }
@@ -185,6 +203,7 @@ package class TransparentFaceView: MTKView {
 
 	override package func viewDidMoveToWindow() {
 		super.viewDidMoveToWindow()
+		hasReceivedOcclusionUpdate = false
 		matchBackingScale()
 		updateRenderingState()
 		observeDisplayChanges()
@@ -210,32 +229,47 @@ package class TransparentFaceView: MTKView {
 		let restart: @Sendable (Notification) -> Void = { [weak self] _ in
 			MainActor.assumeIsolated { self?.restartRendering() }
 		}
+		let updateState: @Sendable (Notification) -> Void = { [weak self] _ in
+			MainActor.assumeIsolated { self?.updateRenderingState() }
+		}
+		let occlusionChanged: @Sendable (Notification) -> Void = { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.hasReceivedOcclusionUpdate = true
+				self?.updateRenderingState()
+			}
+		}
+		let exposeOrDeminiaturize: @Sendable (Notification) -> Void = { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.hasReceivedOcclusionUpdate = false
+				self?.restartRendering()
+			}
+		}
 		let local = localNotificationCenter
 		let workspace = workspaceNotificationCenter
-		let registrations: [(NotificationCenter, Notification.Name, AnyObject?)] = [
-			(local, NSWindow.didChangeOcclusionStateNotification, window),
-			(local, NSWindow.didChangeScreenNotification, window),
-			(local, NSWindow.didMiniaturizeNotification, window),
-			(local, NSWindow.didDeminiaturizeNotification, window),
-			(local, NSWindow.didExposeNotification, window),
-			(workspace, NSWorkspace.screensDidWakeNotification, nil),
+		let registrations: [(NotificationCenter, Notification.Name, AnyObject?, @Sendable (Notification) -> Void)] = [
+			(local, NSWindow.didChangeOcclusionStateNotification, window, occlusionChanged),
+			(local, NSWindow.didChangeScreenNotification, window, restart),
+			(local, NSWindow.didMiniaturizeNotification, window, updateState),
+			(local, NSWindow.didDeminiaturizeNotification, window, exposeOrDeminiaturize),
+			(local, NSWindow.didExposeNotification, window, exposeOrDeminiaturize),
+			(workspace, NSWorkspace.screensDidWakeNotification, nil, restart),
 		]
 		var names: [Notification.Name] = []
-		let tokens: [(NotificationCenter, NSObjectProtocol)] = registrations.map { centre, name, object in
+		let tokens: [(NotificationCenter, NSObjectProtocol)] = registrations.map { centre, name, object, handler in
 			names.append(name)
-			return (centre, centre.addObserver(forName: name, object: object, queue: .main, using: restart))
+			return (centre, centre.addObserver(forName: name, object: object, queue: .main, using: handler))
 		}
 		observedNotificationNamesForTesting = names
 		observerStore.replace(with: tokens)
 	}
 
 	package func restartRendering() {
-		guard window != nil else { return }
+		guard let window else { return }
 		restartRenderingCountForTesting &+= 1
 		matchBackingScale()
 		updateRenderingState()
 		if isPaused {
-			if window?.isVisible == true, window?.isMiniaturized == false {
+			if isWindowRenderable(window) {
 				needsDisplay = true
 			}
 		} else {
@@ -250,6 +284,12 @@ package class TransparentFaceView: MTKView {
 	/// 1 — and on the borderless lock-screen window it was never raised, which drew
 	/// the companion at half resolution and let the compositor upscale it.
 	private func matchBackingScale() {
+		if let window {
+			let targetFPS = min(120, max(60, screenMaxFPSForTesting ?? window.screen?.maximumFramesPerSecond ?? 60))
+			if preferredFramesPerSecond != targetFPS {
+				preferredFramesPerSecond = targetFPS
+			}
+		}
 		guard let scale = window?.backingScaleFactor, layer?.contentsScale != scale else { return }
 		layer?.contentsScale = scale
 		needsDisplay = true
@@ -258,7 +298,7 @@ package class TransparentFaceView: MTKView {
 	override package func layout() {
 		super.layout()
 		updateRenderingState()
-		if isPaused, window?.isVisible == true, window?.isMiniaturized == false {
+		if isPaused, let window, isWindowRenderable(window) {
 			needsDisplay = true
 		}
 	}
@@ -271,7 +311,7 @@ package class TransparentFaceView: MTKView {
 	override package func viewDidChangeBackingProperties() {
 		super.viewDidChangeBackingProperties()
 		matchBackingScale()
-		if isPaused, window?.isVisible == true, window?.isMiniaturized == false {
+		if isPaused, let window, isWindowRenderable(window) {
 			needsDisplay = true
 		}
 	}
@@ -405,9 +445,6 @@ package struct GazeCompanionRenderer: NSViewRepresentable {
 			if coordinator.shouldRedrawWhenPaused(for: state) {
 				coordinator.recordPausedDrawTriggerForTesting()
 				view.needsDisplay = true
-				if let window = view.window, window.isVisible, !window.isMiniaturized {
-					view.draw()
-				}
 			}
 		}
 	}

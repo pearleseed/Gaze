@@ -967,3 +967,198 @@ struct RenderCacheTests {
 		return url
 	}
 }
+
+extension RenderCacheTests {
+	@Test @MainActor func transparentFaceViewUpdatesPreferredFPSAndRespectsDesktopVsLockScreenLevel() {
+		let desktopWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+			styleMask: [.titled], backing: .buffered, defer: false
+		)
+		desktopWindow.level = .normal
+		#expect(TransparentFaceView.shouldRespectOcclusionState(for: desktopWindow) == true)
+
+		let lockWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 100, height: 100),
+			styleMask: [.borderless], backing: .buffered, defer: false
+		)
+		lockWindow.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 4)
+		#expect(TransparentFaceView.shouldRespectOcclusionState(for: lockWindow) == false)
+
+		let localCenter = TrackingNotificationCenter()
+		let workspaceCenter = TrackingNotificationCenter()
+		let view = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120),
+			device: MTLCreateSystemDefaultDevice(),
+			localNotificationCenter: localCenter,
+			workspaceNotificationCenter: workspaceCenter
+		)
+		view.preferredFramesPerSecond = 30
+		view.screenMaxFPSForTesting = 120
+		desktopWindow.contentView = view
+		defer { desktopWindow.contentView = nil }
+		#expect(view.preferredFramesPerSecond == 120)
+
+		view.screenMaxFPSForTesting = 60
+		localCenter.post(name: NSWindow.didChangeScreenNotification, object: desktopWindow)
+		#expect(view.preferredFramesPerSecond == 60)
+
+		view.screenMaxFPSForTesting = 240
+		localCenter.post(name: NSWindow.didChangeScreenNotification, object: desktopWindow)
+		#expect(view.preferredFramesPerSecond == 120)
+
+		view.screenMaxFPSForTesting = 24
+		view.viewDidChangeBackingProperties()
+		#expect(view.preferredFramesPerSecond == 60)
+	}
+
+	@Test @MainActor func transparentFaceViewOcclusionUpdatesWithoutRestartChurnAndPreservesLockScreenVisibility() {
+		let localCenter = TrackingNotificationCenter()
+		let workspaceCenter = TrackingNotificationCenter()
+
+		// 1. Desktop window pauses when occluded after occlusion update without calling restartRendering().
+		let desktopView = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120),
+			device: MTLCreateSystemDefaultDevice(),
+			localNotificationCenter: localCenter,
+			workspaceNotificationCenter: workspaceCenter
+		)
+		desktopView.wantsContinuousRendering = true
+		desktopView.windowOcclusionStateForTesting = []
+		let desktopWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+			styleMask: [.titled, .miniaturizable],
+			backing: .buffered,
+			defer: false
+		)
+		desktopWindow.level = .normal
+		desktopWindow.contentView = desktopView
+		desktopWindow.orderFront(nil)
+		RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+		defer {
+			desktopWindow.orderOut(nil)
+			desktopWindow.contentView = nil
+		}
+
+		// Before didChangeOcclusionStateNotification fires, empty occlusionState does not falsely pause.
+		if desktopWindow.isVisible && !desktopWindow.isMiniaturized && desktopWindow.isOnActiveSpace {
+			#expect(desktopView.isPaused == false)
+		}
+
+		let restartsBeforeOcclusion = desktopView.restartRenderingCountForTesting
+		// Once didChangeOcclusionStateNotification fires, empty occlusionState pauses without restartRendering().
+		localCenter.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopView.restartRenderingCountForTesting == restartsBeforeOcclusion)
+		#expect(desktopView.isPaused == true)
+
+		// Uncovering the window resumes via updateRenderingState() without restartRendering() churn.
+		desktopView.windowOcclusionStateForTesting = [.visible]
+		localCenter.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopView.restartRenderingCountForTesting == restartsBeforeOcclusion)
+		if desktopWindow.isVisible && !desktopWindow.isMiniaturized && desktopWindow.isOnActiveSpace {
+			#expect(desktopView.isPaused == false)
+		}
+
+		// Occlude again, then verify miniaturize calls updateRenderingState() without restartRendering() churn.
+		desktopView.windowOcclusionStateForTesting = []
+		localCenter.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopView.isPaused == true)
+		localCenter.post(name: NSWindow.didMiniaturizeNotification, object: desktopWindow)
+		#expect(desktopView.restartRenderingCountForTesting == restartsBeforeOcclusion)
+
+		// Expose resets occlusion gate and restarts rendering if visible.
+		localCenter.post(name: NSWindow.didExposeNotification, object: desktopWindow)
+		#expect(desktopView.restartRenderingCountForTesting == restartsBeforeOcclusion + 1)
+		if desktopWindow.isVisible && !desktopWindow.isMiniaturized && desktopWindow.isOnActiveSpace {
+			#expect(desktopView.isPaused == false)
+		}
+
+		// 2. Lock-screen level window (>= screenSaverWindow) must never pause on occlusion notifications.
+		let lockView = TransparentFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120),
+			device: MTLCreateSystemDefaultDevice(),
+			localNotificationCenter: localCenter,
+			workspaceNotificationCenter: workspaceCenter
+		)
+		lockView.wantsContinuousRendering = true
+		lockView.windowOcclusionStateForTesting = []
+		let lockWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+			styleMask: [.borderless],
+			backing: .buffered,
+			defer: false
+		)
+		lockWindow.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 4)
+		lockWindow.contentView = lockView
+		lockWindow.orderFront(nil)
+		RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+		defer {
+			lockWindow.orderOut(nil)
+			lockWindow.contentView = nil
+		}
+
+		localCenter.post(name: NSWindow.didChangeOcclusionStateNotification, object: lockWindow)
+		if lockWindow.isVisible && !lockWindow.isMiniaturized {
+			#expect(lockView.isPaused == false)
+		}
+	}
+
+	@Test @MainActor func pausedRendererMarksNeedsDisplayWithoutSynchronousDrawCall() {
+		final class SpyFaceView: TransparentFaceView {
+			var syncDrawCount = 0
+			override func draw() {
+				syncDrawCount += 1
+				super.draw()
+			}
+		}
+
+		let coordinator = GazeCompanionRenderer.Coordinator()
+		let view = SpyFaceView(
+			frame: CGRect(x: 0, y: 0, width: 120, height: 120), device: MTLCreateSystemDefaultDevice())
+		view.delegate = coordinator
+
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		window.contentView = view
+		window.orderFront(nil)
+		defer {
+			window.orderOut(nil)
+			window.contentView = nil
+		}
+
+		view.syncDrawCount = 0
+		view.needsDisplay = false
+		let renderer = GazeCompanionRenderer(
+			pose: { _ in GazeCompanionPose() },
+			running: false,
+			revision: 1,
+			angle: 0.0,
+			material: .charcoal,
+			opacity: 0.68,
+			failure: { _ in }
+		)
+		renderer.applyStateForTesting(to: view, coordinator: coordinator)
+		#expect(coordinator.pausedDrawTriggerCountForTesting == 1)
+		#expect(view.needsDisplay == true)
+		#expect(view.syncDrawCount == 0)
+	}
+
+	@Test @MainActor func gazeFaceMarkAndNotchFaceMarkDefaultAndForwardRunsWhileInactive() {
+		let defaultGazeMark = GazeFaceMark(phase: .scanning)
+		#expect(defaultGazeMark.runsWhileInactive == true)
+
+		let previewGazeMark = GazeFaceMark(phase: .scanning, active: true, runsWhileInactive: false)
+		#expect(previewGazeMark.runsWhileInactive == false)
+
+		let defaultNotchMark = NotchFaceMark(
+			phase: .scanning, usesNativeAnimation: false, colour: .blue)
+		#expect(defaultNotchMark.runsWhileInactive == true)
+
+		let previewNotchMark = NotchFaceMark(
+			phase: .scanning, usesNativeAnimation: false, colour: .blue, active: true, runsWhileInactive: false)
+		#expect(previewNotchMark.runsWhileInactive == false)
+	}
+}
