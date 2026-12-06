@@ -7,6 +7,9 @@ package struct SoftFaceUniforms {
 	package var expression: SIMD4<Float>
 	package var transform: SIMD4<Float>
 	package var viewport: SIMD4<Float>
+	package var localRow0: SIMD4<Float>
+	package var localRow1: SIMD4<Float>
+	package var localRow2: SIMD4<Float>
 
 	package init(
 		pose: GazeCompanionPose, size: CGSize, angle: Double = 0, opacity: Float = 0.68,
@@ -18,6 +21,35 @@ package struct SoftFaceUniforms {
 			Float(pose.face.expression), Float(pose.face.gaze), material == .pearl ? 1 : 0, material == .ink ? 0.48 : 1)
 		transform = SIMD4(Float(pose.roll), Float(pose.stretch), Float(pose.lift), Float(pose.drift))
 		viewport = SIMD4(Float(size.width), Float(size.height), Float(angle), opacity)
+
+		let rollAngle = -(Float(pose.roll) - 3) * Float.pi / 180
+		let nodAngle = -Float(pose.face.nod) * 0.384
+		let turnAngle = Float(pose.face.turn) * 0.489 - Float(angle)
+		let cosRoll = cos(rollAngle)
+		let sinRoll = sin(rollAngle)
+		let cosNod = cos(nodAngle)
+		let sinNod = sin(nodAngle)
+		let cosTurn = cos(turnAngle)
+		let sinTurn = sin(turnAngle)
+		let scaleX = 1 / (1 - Float(pose.stretch) * 0.5)
+		let scaleY = 1 / (1 + Float(pose.stretch))
+
+		let row0 = SIMD3<Float>(
+			scaleX * (cosTurn * cosRoll - sinTurn * sinNod * sinRoll),
+			scaleX * (-cosTurn * sinRoll - sinTurn * sinNod * cosRoll),
+			scaleX * (-sinTurn * cosNod))
+		let row1 = SIMD3<Float>(
+			scaleY * (cosNod * sinRoll),
+			scaleY * (cosNod * cosRoll),
+			scaleY * (-sinNod))
+		let row2 = SIMD3<Float>(
+			sinTurn * cosRoll + cosTurn * sinNod * sinRoll,
+			-sinTurn * sinRoll + cosTurn * sinNod * cosRoll,
+			cosTurn * cosNod)
+		let translation = SIMD3<Float>(Float(pose.drift) * 2.2, -Float(pose.lift) * 2.2, 0)
+		localRow0 = SIMD4(row0, -simd_dot(row0, translation))
+		localRow1 = SIMD4(row1, -simd_dot(row1, translation))
+		localRow2 = SIMD4(row2, -simd_dot(row2, translation))
 	}
 }
 
@@ -52,7 +84,15 @@ final class SoftFaceGPU {
 		}
 		self.device = device
 		self.queue = queue
-		let library = try device.makeLibrary(source: GazeCompanionShader.source, options: nil)
+		let library: MTLLibrary
+		if let precompiled = try? device.makeDefaultLibrary(bundle: .main),
+			precompiled.makeFunction(name: "faceVertex") != nil,
+			precompiled.makeFunction(name: "faceFragment") != nil
+		{
+			library = precompiled
+		} else {
+			library = try device.makeLibrary(source: GazeCompanionShader.source, options: nil)
+		}
 		guard let vertex = library.makeFunction(name: "faceVertex"),
 			let fragment = library.makeFunction(name: "faceFragment")
 		else { throw SoftFaceError.shaderMissing }

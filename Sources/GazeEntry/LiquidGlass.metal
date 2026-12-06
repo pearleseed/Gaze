@@ -10,16 +10,32 @@ using namespace metal;
 // bottom radii; `openTop` pushes the top edge off-screen for panels attached to the screen
 // edge, where there is no glass edge to light.
 
-// Signed distance to a box from `lo` to `hi` with radius `rt` on the top corners and `rb`
-// on the bottom ones. Negative inside.
-static float roundedBox(float2 p, float2 lo, float2 hi, float rt, float rb) {
+// Signed distance and outward unit normal to a box from `lo` to `hi` with radius `rt` on
+// the top corners and `rb` on the bottom ones. Negative inside. Returns `float3(sd, nx, ny)`.
+static float3 roundedBoxWithNormal(float2 p, float2 lo, float2 hi, float rt, float rb) {
 	float2 c = (lo + hi) * 0.5;
 	float2 h = (hi - lo) * 0.5;
 	float2 q = p - c;
-	float r = q.y < 0 ? rt : rb;
+	float r = q.y < 0.0 ? rt : rb;
 	r = min(r, min(h.x, h.y));
 	float2 d = abs(q) - h + r;
-	return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - r;
+	float2 m = max(d, 0.0);
+	float mLen = length(m);
+	float sd = mLen + min(max(d.x, d.y), 0.0) - r;
+
+	float2 n;
+	if (mLen > 0.0) {
+		n = (m / mLen) * sign(q);
+	} else if (d.x > d.y) {
+		n = float2(sign(q.x), 0.0);
+	} else if (d.y > d.x) {
+		n = float2(0.0, sign(q.y));
+	} else {
+		n = sign(q);
+	}
+	float nLen = length(n);
+	n = nLen > 1e-4 ? (n / nLen) : float2(0.0, -1.0);
+	return float3(sd, n.x, n.y);
 }
 
 [[ stitchable ]] half4 liquidGlass(
@@ -28,18 +44,14 @@ static float roundedBox(float2 p, float2 lo, float2 hi, float rt, float rb) {
 	float margin, float dark, float contrast, float lightBehind
 ) {
 	float2 p = position - margin;
+	if (p.x < -1.0 || p.y < -1.0 || p.x > size.x + 1.0 || p.y > size.y + 1.0) {
+		return half4(0.0h);
+	}
 	float2 lo = float2(inset, openTop > 0.5 ? -400.0 : 0.0);
 	float2 hi = float2(size.x - inset, size.y);
-	float sd = roundedBox(p, lo, hi, topRadius, bottomRadius);
-
-	// Outward normal from the distance field's gradient.
-	const float e = 0.5;
-	float2 grad = float2(
-		roundedBox(p + float2(e, 0), lo, hi, topRadius, bottomRadius)
-			- roundedBox(p - float2(e, 0), lo, hi, topRadius, bottomRadius),
-		roundedBox(p + float2(0, e), lo, hi, topRadius, bottomRadius)
-			- roundedBox(p - float2(0, e), lo, hi, topRadius, bottomRadius));
-	float2 n = length(grad) > 1e-4 ? normalize(grad) : float2(0, -1);
+	float3 box = roundedBoxWithNormal(p, lo, hi, topRadius, bottomRadius);
+	float sd = box.x;
+	float2 n = box.yz;
 
 	// The visible part's centre: for an attached panel, the strip below the screen edge.
 	float2 visibleLo = float2(inset, 0);
@@ -65,7 +77,8 @@ static float roundedBox(float2 p, float2 lo, float2 hi, float rt, float rb) {
 	// Light frost, more in light mode, a little more over a busy light wallpaper.
 	float frost = dark > 0.5 ? 1.2 : 2.6;
 	float2 g = base + bend + margin;
-	half4 col = layer.sample(g) * 0.28h;
+	half4 center = layer.sample(g);
+	half4 col = center * 0.28h;
 	const float2 taps[6] = {
 		float2(1, 0), float2(0.5, 0.866), float2(-0.5, 0.866),
 		float2(-1, 0), float2(-0.5, -0.866), float2(0.5, -0.866) };
@@ -74,12 +87,13 @@ static float roundedBox(float2 p, float2 lo, float2 hi, float rt, float rb) {
 	}
 
 	// Dispersion: red bends a little less, blue a little more, only where the lens is.
-	half4 green = layer.sample(g);
-	float spread = 0.07 * lens;
-	half red = layer.sample(base + bend * (1.0 - spread) - n * lens * 1.2 + margin).r;
-	half blue = layer.sample(base + bend * (1.0 + spread) + n * lens * 1.2 + margin).b;
-	col.r += (red - green.r) * 0.9h;
-	col.b += (blue - green.b) * 0.9h;
+	if (lens > 1e-4) {
+		float spread = 0.07 * lens;
+		half red = layer.sample(base + bend * (1.0 - spread) - n * lens * 1.2 + margin).r;
+		half blue = layer.sample(base + bend * (1.0 + spread) + n * lens * 1.2 + margin).b;
+		col.r += (red - center.r) * 0.9h;
+		col.b += (blue - center.b) * 0.9h;
+	}
 
 	float3 rgb = float3(col.rgb);
 	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));

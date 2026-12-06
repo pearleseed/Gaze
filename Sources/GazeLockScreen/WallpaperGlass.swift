@@ -151,7 +151,6 @@ package struct WallpaperGlass<S: Shape>: View {
 			// The crop's origin is `margin` above and left of the window's.
 			Image(decorative: backdrop.image, scale: backdrop.scale)
 				.resizable()
-				.saturation(1.0)
 				.frame(width: backdrop.size.width, height: backdrop.size.height)
 				.offset(x: -frame.minX, y: -frame.minY)
 				.frame(
