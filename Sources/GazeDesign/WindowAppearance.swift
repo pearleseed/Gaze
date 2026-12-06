@@ -274,12 +274,19 @@ package final class OpaqueTitlebarHostView: NSView {
 
 	package func applyWindowAppearance() {
 		guard let window else { return }
-		window.isOpaque = true
-		window.backgroundColor = .windowBackgroundColor
-		window.titlebarAppearsTransparent = true
-		window.styleMask.insert(.fullSizeContentView)
-		window.titleVisibility = hidesTitle ? .hidden : .visible
-		window.isMovableByWindowBackground = true
+		if !window.isOpaque { window.isOpaque = true }
+		if window.backgroundColor != .windowBackgroundColor {
+			window.backgroundColor = .windowBackgroundColor
+		}
+		if !window.titlebarAppearsTransparent { window.titlebarAppearsTransparent = true }
+		if !window.styleMask.contains(.fullSizeContentView) {
+			window.styleMask.insert(.fullSizeContentView)
+		}
+		let desiredTitleVisibility: NSWindow.TitleVisibility = hidesTitle ? .hidden : .visible
+		if window.titleVisibility != desiredTitleVisibility {
+			window.titleVisibility = desiredTitleVisibility
+		}
+		if !window.isMovableByWindowBackground { window.isMovableByWindowBackground = true }
 	}
 }
 

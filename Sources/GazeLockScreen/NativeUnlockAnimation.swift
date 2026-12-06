@@ -384,7 +384,11 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 
 		func attachOcclusionObserver(to window: NSWindow?) {
 			removeOcclusionObserver()
-			guard let window, Self.shouldRespectOcclusionState(for: window) else {
+			guard let window else {
+				player?.pause()
+				return
+			}
+			guard Self.shouldRespectOcclusionState(for: window) else {
 				isOccluded = false
 				syncPlayback()
 				return

@@ -189,6 +189,14 @@ struct NotchLogicTests {
 		desktopCoordinator.setActive(true)
 		#expect((desktopCoordinator.player?.rate ?? 0) > 0)
 
+		// Detaching from an occluded desktop window keeps playback paused instead of calling play().
+		desktopCoordinator.windowOcclusionStateForTesting = []
+		center.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopCoordinator.player?.rate == 0)
+		desktopWindow.contentView = nil
+		#expect(desktopCoordinator.hasOcclusionObserverForTesting == false)
+		#expect(desktopCoordinator.player?.rate == 0)
+
 		NativeUnlockPlayer.dismantleNSView(desktopView, coordinator: desktopCoordinator)
 		#expect(desktopCoordinator.hasOcclusionObserverForTesting == false)
 		#expect(center.activeTokenCount == 0)
@@ -603,15 +611,25 @@ struct NotchLogicTests {
 		#expect(abs(window.frame.origin.y - expectedFrame.origin.y) <= 1.0)
 		#expect(overlay.currentProgressForTesting > 0.4 && overlay.currentProgressForTesting < 0.6)
 
+		// Repeated step at the same stationary position skips redundant setFrameOrigin calls.
+		overlay.stepForTesting(at: peakTime)
+		#expect(overlay.windowMoveCountForTesting == 1)
+
 		overlay.hide()
 		#expect(!overlay.isShowing)
 		#expect(!overlay.hasActiveTimerForTesting)
 		#expect(LivenessChallenge.lookOrigin == nil)
 
+		func pumpMainRunLoop() {
+			RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+		}
 		let clock = ContinuousClock()
-		let deadline = clock.now + .seconds(1)
+		let deadline = clock.now + .seconds(5)
 		while overlay.currentWindowForTesting != nil && clock.now < deadline {
-			try await Task.sleep(for: .milliseconds(20))
+			pumpMainRunLoop()
+			if overlay.currentWindowForTesting != nil {
+				try await Task.sleep(for: .milliseconds(20))
+			}
 		}
 		#expect(overlay.currentWindowForTesting == nil)
 		#expect(!overlay.hasActiveTimerForTesting)

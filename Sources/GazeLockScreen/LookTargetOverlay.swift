@@ -83,6 +83,7 @@ package final class LookTargetOverlay {
 	private var timer: Timer?
 	private var screenFrame: NSRect = .zero
 	private var side: HorizontalEdge = .leading
+	private var lastRequestedOrigin: NSPoint?
 	package private(set) var isShowing = false
 	package private(set) var windowMoveCountForTesting = 0
 
@@ -169,6 +170,7 @@ package final class LookTargetOverlay {
 		window.alphaValue = 0
 		self.window = window
 		self.host = host
+		self.lastRequestedOrigin = nil
 	}
 
 	private func startTimerIfNeeded() {
@@ -206,7 +208,9 @@ package final class LookTargetOverlay {
 		let frame = Self.windowFrame(on: screenFrame, elapsed: elapsed, seed: seed, isWaiting: false)
 		model.progress =
 			elapsed.truncatingRemainder(dividingBy: LivenessChallenge.lookPeriod) / LivenessChallenge.lookPeriod
-		guard let window, window.frame.origin != frame.origin else { return }
+		guard let window, lastRequestedOrigin != frame.origin else { return }
+		lastRequestedOrigin = frame.origin
+		guard window.frame.origin != frame.origin else { return }
 		window.setFrameOrigin(frame.origin)
 		windowMoveCountForTesting += 1
 	}
@@ -234,6 +238,7 @@ package final class LookTargetOverlay {
 			LivenessChallenge.lookLeadInUntil = ProcessInfo.processInfo.systemUptime + LivenessChallenge.lookLeadIn
 			model.progress = 0
 			windowMoveCountForTesting = 0
+			lastRequestedOrigin = nil
 		}
 		self.side = side
 		self.screenFrame = screenFrame
@@ -247,6 +252,7 @@ package final class LookTargetOverlay {
 				isWaiting: true
 			)
 			window?.setFrame(centered, display: false)
+			lastRequestedOrigin = nil
 		} else {
 			step(at: ProcessInfo.processInfo.systemUptime)
 		}
@@ -291,6 +297,7 @@ package final class LookTargetOverlay {
 		if self.window === window {
 			self.window = nil
 			self.host = nil
+			self.lastRequestedOrigin = nil
 		}
 	}
 
