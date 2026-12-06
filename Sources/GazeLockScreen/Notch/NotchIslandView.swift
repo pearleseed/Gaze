@@ -397,9 +397,12 @@ internal struct NotchAttachedBackgroundView: View {
 	@ViewBuilder
 	private func maskedDropSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
 		if barIsTheDrop {
-			content().mask { fade }
+			content()
+				.mask { fade }
+				.transition(.identity)
 		} else {
 			content()
+				.transition(.identity)
 		}
 	}
 
