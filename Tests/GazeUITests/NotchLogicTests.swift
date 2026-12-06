@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import GazeDesign
+import GazeRecognition
 import SwiftUI
 import Testing
 
@@ -289,5 +290,136 @@ struct NotchLogicTests {
 		center.post(name: NSApplication.didChangeScreenParametersNotification, object: nil)
 		_ = cache.contains(CGPoint(x: 600, y: 820))
 		#expect(screenQueries == 3)
+	}
+
+	@Test func lookTargetOverlayUsesCompact64PtWindowCenteredWhenWaitingAndTrackingPursuitPath() {
+		let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
+		let waiting = LookTargetOverlay.windowFrame(on: screen, elapsed: 0, seed: 42, isWaiting: true)
+		#expect(waiting.width == 64 && waiting.height == 64)
+		#expect(abs(waiting.midX - screen.midX) < 0.5)
+		#expect(abs(waiting.midY - screen.midY) < 0.5)
+
+		// Halfway through a pass (peak excursion) stays inside the 56 pt edge inset and stays 64x64.
+		let moving = LookTargetOverlay.windowFrame(
+			on: screen,
+			elapsed: LivenessChallenge.lookPeriod / 2,
+			seed: 42,
+			isWaiting: false
+		)
+		#expect(moving.width == 64 && moving.height == 64)
+		#expect(moving.minX >= screen.minX + 30 && moving.maxX <= screen.maxX - 30)
+		#expect(moving.minY >= screen.minY + 30 && moving.maxY <= screen.maxY - 30)
+	}
+
+	@Test func lookTargetOverlayMatchesAppKitYUpSignParityAndNonZeroScreenOrigins() {
+		let screens = [
+			NSRect(x: 0, y: 0, width: 1512, height: 982),
+			NSRect(x: -1920, y: 200, width: 1920, height: 1080),
+			NSRect(x: 1512, y: -300, width: 2560, height: 1440),
+		]
+		var sawPositiveSin = false
+		var sawNegativeSin = false
+
+		for screen in screens {
+			let waiting = LookTargetOverlay.windowFrame(on: screen, elapsed: 0, seed: 7, isWaiting: true)
+			#expect(waiting.width == LookTargetOverlay.windowSide && waiting.height == LookTargetOverlay.windowSide)
+			#expect(abs(waiting.midX - screen.midX) < 0.001)
+			#expect(abs(waiting.midY - screen.midY) < 0.001)
+
+			let reachX = max(0, screen.width / 2 - 56 - 22)
+			let reachY = max(0, screen.height / 2 - 56 - 22)
+
+			for seed: UInt64 in 0..<20 {
+				for cycle in 0..<3 {
+					let elapsed = Double(cycle) * LivenessChallenge.lookPeriod + LivenessChallenge.lookPeriod / 2
+					let frame = LookTargetOverlay.windowFrame(
+						on: screen, elapsed: elapsed, seed: seed, isWaiting: false)
+					let position = LivenessChallenge.lookTargetPosition(elapsed: elapsed)
+					let angle = LivenessChallenge.lookAngle(cycle: cycle, seed: seed)
+					let dx = frame.midX - screen.midX
+					let dy = frame.midY - screen.midY
+
+					#expect(frame.width == LookTargetOverlay.windowSide)
+					#expect(frame.height == LookTargetOverlay.windowSide)
+					#expect(abs(dx - cos(angle) * reachX * position) < 0.001)
+					#expect(abs(dy - sin(angle) * reachY * position) < 0.001)
+
+					let verticalTerm = sin(angle) * position
+					if abs(verticalTerm) > 1e-6 {
+						// AppKit y-up (positive dy = up) matches SwiftUI .offset(y: -sin(angle) * ...).
+						#expect(dy * verticalTerm > 0)
+						if verticalTerm > 0 { sawPositiveSin = true }
+						if verticalTerm < 0 { sawNegativeSin = true }
+					}
+				}
+			}
+		}
+
+		#expect(sawPositiveSin && sawNegativeSin)
+	}
+
+	@Test @MainActor func lookTargetOverlayStaysCenteredDuringIdleLeadInAndInvalidatesTimerOnHide() async throws {
+		let savedOrigin = LivenessChallenge.lookOrigin
+		let savedSeed = LivenessChallenge.lookSeed
+		let savedWaiting = LivenessChallenge.lookOverlayWaiting
+		let savedLeadInUntil = LivenessChallenge.lookLeadInUntil
+		defer {
+			LivenessChallenge.lookOrigin = savedOrigin
+			LivenessChallenge.lookSeed = savedSeed
+			LivenessChallenge.lookOverlayWaiting = savedWaiting
+			LivenessChallenge.lookLeadInUntil = savedLeadInUntil
+		}
+
+		let screen = NSRect(x: 0, y: 0, width: 1512, height: 982)
+		let overlay = LookTargetOverlay(usesLockScreenSpace: false)
+		defer { overlay.hide() }
+
+		overlay.show(side: .trailing, screenFrame: screen)
+		#expect(overlay.isShowing)
+		#expect(overlay.hasActiveTimerForTesting)
+		#expect(LivenessChallenge.lookOrigin == nil)
+
+		let window = try #require(overlay.currentWindowForTesting)
+		#expect(window.frame.size == NSSize(width: 64, height: 64))
+		#expect(abs(window.frame.midX - screen.midX) < 0.5)
+		#expect(abs(window.frame.midY - screen.midY) < 0.5)
+
+		let centeredOrigin = window.frame.origin
+		overlay.stepForTesting(at: ProcessInfo.processInfo.systemUptime + 0.4)
+		overlay.stepForTesting(at: ProcessInfo.processInfo.systemUptime + 2.0)
+		#expect(overlay.windowMoveCountForTesting == 0)
+		#expect(window.frame.origin == centeredOrigin)
+		#expect(overlay.currentProgressForTesting == 0)
+
+		let origin = ProcessInfo.processInfo.systemUptime
+		LivenessChallenge.lookOrigin = origin
+		LivenessChallenge.lookSeed = 42
+		let peakTime = origin + LivenessChallenge.lookPeriod / 2
+		overlay.stepForTesting(at: peakTime)
+
+		let expectedFrame = LookTargetOverlay.windowFrame(
+			on: screen,
+			elapsed: LivenessChallenge.lookPeriod / 2,
+			seed: 42,
+			isWaiting: false
+		)
+		#expect(overlay.windowMoveCountForTesting == 1)
+		#expect(window.frame.size == NSSize(width: 64, height: 64))
+		#expect(abs(window.frame.origin.x - expectedFrame.origin.x) <= 1.0)
+		#expect(abs(window.frame.origin.y - expectedFrame.origin.y) <= 1.0)
+		#expect(overlay.currentProgressForTesting > 0.4 && overlay.currentProgressForTesting < 0.6)
+
+		overlay.hide()
+		#expect(!overlay.isShowing)
+		#expect(!overlay.hasActiveTimerForTesting)
+		#expect(LivenessChallenge.lookOrigin == nil)
+
+		let clock = ContinuousClock()
+		let deadline = clock.now + .seconds(1)
+		while overlay.currentWindowForTesting != nil && clock.now < deadline {
+			try await Task.sleep(for: .milliseconds(20))
+		}
+		#expect(overlay.currentWindowForTesting == nil)
+		#expect(!overlay.hasActiveTimerForTesting)
 	}
 }

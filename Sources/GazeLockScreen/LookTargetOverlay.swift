@@ -1,6 +1,13 @@
 import AppKit
 import GazeRecognition
+import Observation
 import SwiftUI
+
+@MainActor
+@Observable
+private final class LookTargetModel {
+	var progress: Double = 0
+}
 
 /// The edge light the look challenge asks the person to look at.
 ///
@@ -13,6 +20,7 @@ import SwiftUI
 package final class LookTargetOverlay {
 
 	package static let shared = LookTargetOverlay()
+	package static let windowSide: CGFloat = 64
 
 	private final class UnfocusableWindow: NSWindow {
 		override var canBecomeKey: Bool { false }
@@ -27,8 +35,7 @@ package final class LookTargetOverlay {
 		private static let coreDiameter: CGFloat = 18
 		private static let ringDiameter: CGFloat = 30
 
-		/// How far through the current pass, 0 to 1. Zero while the light waits.
-		var progress: Double = 0
+		let model: LookTargetModel
 
 		@State private var breathing = false
 
@@ -49,7 +56,7 @@ package final class LookTargetOverlay {
 					.stroke(.white.opacity(0.25), lineWidth: 2)
 					.frame(width: Self.ringDiameter, height: Self.ringDiameter)
 				Circle()
-					.trim(from: 0, to: progress)
+					.trim(from: 0, to: model.progress)
 					.stroke(.white, style: StrokeStyle(lineWidth: 2, lineCap: .round))
 					.rotationEffect(.degrees(-90))
 					.frame(width: Self.ringDiameter, height: Self.ringDiameter)
@@ -62,16 +69,34 @@ package final class LookTargetOverlay {
 				reduceMotion ? nil : .easeInOut(duration: 1.2).repeatForever(autoreverses: true),
 				value: breathing
 			)
+			.frame(width: LookTargetOverlay.windowSide, height: LookTargetOverlay.windowSide)
 			.accessibilityHidden(true)
 			.onAppear { breathing = true }
 			.onDisappear { breathing = false }
 		}
 	}
 
+	private let usesLockScreenSpace: Bool
+	private let model = LookTargetModel()
 	private var window: NSWindow?
-	private var host: NSHostingView<AnyView>?
+	private var host: NSHostingView<Target>?
+	private var timer: Timer?
+	private var screenFrame: NSRect = .zero
 	private var side: HorizontalEdge = .leading
 	package private(set) var isShowing = false
+	package private(set) var windowMoveCountForTesting = 0
+
+	package var hasActiveTimerForTesting: Bool { timer != nil }
+	package var currentWindowForTesting: NSWindow? { window }
+	package var currentProgressForTesting: Double { model.progress }
+
+	package init(usesLockScreenSpace: Bool = true) {
+		self.usesLockScreenSpace = usesLockScreenSpace
+	}
+
+	isolated deinit {
+		timer?.invalidate()
+	}
 
 	private var reduceMotion: Bool {
 		NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
@@ -82,34 +107,49 @@ package final class LookTargetOverlay {
 		NSScreen.screens.first(where: { NotchMetrics.hasNotch(on: $0) }) ?? NSScreen.main
 	}
 
-	/// A full-screen clear view carrying the light along the pursuit path: it rests at
-	/// the centre, glides to 56pt inside the prompted edge, and glides back, on the
-	/// same clock `LivenessChallenge` scores the eyes against.
-	private func content(size: CGSize, side: HorizontalEdge) -> some View {
+	/// Computes the compact 64×64 pt window frame on `screenFrame` along the pursuit path:
+	/// centred while waiting, otherwise gliding to 56 pt inside the prompted edge and back
+	/// on the same clock `LivenessChallenge` scores the eyes against.
+	package static func windowFrame(
+		on screenFrame: NSRect, elapsed: TimeInterval, seed: UInt64, isWaiting: Bool
+	) -> NSRect {
+		let halfSide = windowSide / 2
+		if isWaiting {
+			return NSRect(
+				x: screenFrame.midX - halfSide,
+				y: screenFrame.midY - halfSide,
+				width: windowSide,
+				height: windowSide
+			)
+		}
 		// Each pass starts at the centre and heads for the screen's edge in the pass's own
 		// direction, so the ellipse of reach follows the screen's shape.
-		let reachX = max(0, size.width / 2 - 56 - 22)
-		let reachY = max(0, size.height / 2 - 56 - 22)
-		return TimelineView(.animation) { _ in
-			let now = ProcessInfo.processInfo.systemUptime
-			let elapsed = max(0, now - (LivenessChallenge.lookOrigin ?? now))
-			let position = LivenessChallenge.lookTargetPosition(elapsed: elapsed)
-			let angle = LivenessChallenge.lookAngle(
-				cycle: Int(elapsed / LivenessChallenge.lookPeriod), seed: LivenessChallenge.lookSeed ?? 0)
-			let progress =
-				LivenessChallenge.lookOrigin == nil
-				? 0
-				: elapsed.truncatingRemainder(dividingBy: LivenessChallenge.lookPeriod) / LivenessChallenge.lookPeriod
-			Target(progress: progress)
-				.offset(x: cos(angle) * reachX * position, y: -sin(angle) * reachY * position)
-		}
-		.frame(width: size.width, height: size.height)
-		.background(.clear)
+		let reachX = max(0, screenFrame.width / 2 - 56 - 22)
+		let reachY = max(0, screenFrame.height / 2 - 56 - 22)
+		let clampedElapsed = max(0, elapsed)
+		let position = LivenessChallenge.lookTargetPosition(elapsed: clampedElapsed)
+		let cycle = Int(clampedElapsed / LivenessChallenge.lookPeriod)
+		let angle = LivenessChallenge.lookAngle(cycle: cycle, seed: seed)
+		let centerX = screenFrame.midX + cos(angle) * reachX * position
+		// AppKit screen coordinates are y-up, matching SwiftUI `.offset(y: -sin(angle) * ...)`.
+		let centerY = screenFrame.midY + sin(angle) * reachY * position
+		return NSRect(
+			x: centerX - halfSide,
+			y: centerY - halfSide,
+			width: windowSide,
+			height: windowSide
+		)
 	}
 
-	private func build(on screen: NSScreen) {
+	private func build(on screenFrame: NSRect) {
+		let initialFrame = Self.windowFrame(
+			on: screenFrame,
+			elapsed: 0,
+			seed: LivenessChallenge.lookSeed ?? 0,
+			isWaiting: LivenessChallenge.lookOrigin == nil
+		)
 		let window = UnfocusableWindow(
-			contentRect: screen.frame, styleMask: .borderless, backing: .buffered, defer: false)
+			contentRect: initialFrame, styleMask: .borderless, backing: .buffered, defer: false)
 		window.isOpaque = false
 		window.backgroundColor = .clear
 		window.hasShadow = false
@@ -120,11 +160,10 @@ package final class LookTargetOverlay {
 		window.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
 		window.hidesOnDeactivate = false
 
-		// The window is the screen's own frame, never .zero, so the backing
-		// scale is right and the light stays crisp on Retina.
-		let host = NSHostingView(
-			rootView: AnyView(content(size: screen.frame.size, side: side)))
-		host.frame = NSRect(origin: .zero, size: screen.frame.size)
+		// Sized to 64×64 pt on the target screen, never .zero, so the backing
+		// scale is right and the light stays crisp on Retina without a full-screen surface.
+		let host = NSHostingView(rootView: Target(model: model))
+		host.frame = NSRect(origin: .zero, size: initialFrame.size)
 		host.autoresizingMask = [.width, .height]
 		window.contentView = host
 		window.alphaValue = 0
@@ -132,42 +171,97 @@ package final class LookTargetOverlay {
 		self.host = host
 	}
 
-	private func refreshContent(on screen: NSScreen) {
-		host?.rootView = AnyView(content(size: screen.frame.size, side: side))
+	private func startTimerIfNeeded() {
+		guard timer == nil else { return }
+		let timer = Timer(timeInterval: 1.0 / 60.0, repeats: true) { [weak self] _ in
+			MainActor.assumeIsolated {
+				self?.tick()
+			}
+		}
+		timer.tolerance = 0.002
+		RunLoop.main.add(timer, forMode: .common)
+		self.timer = timer
+	}
+
+	private func stopTimer() {
+		timer?.invalidate()
+		timer = nil
+	}
+
+	private func tick() {
+		step(at: ProcessInfo.processInfo.systemUptime)
+	}
+
+	package func stepForTesting(at now: TimeInterval) {
+		step(at: now)
+	}
+
+	private func step(at now: TimeInterval) {
+		guard isShowing, let lookOrigin = LivenessChallenge.lookOrigin else {
+			if model.progress != 0 { model.progress = 0 }
+			return
+		}
+		let elapsed = max(0, now - lookOrigin)
+		let seed = LivenessChallenge.lookSeed ?? 0
+		let frame = Self.windowFrame(on: screenFrame, elapsed: elapsed, seed: seed, isWaiting: false)
+		model.progress =
+			elapsed.truncatingRemainder(dividingBy: LivenessChallenge.lookPeriod) / LivenessChallenge.lookPeriod
+		guard let window, window.frame.origin != frame.origin else { return }
+		window.setFrameOrigin(frame.origin)
+		windowMoveCountForTesting += 1
 	}
 
 	/// Fades the light in over 0.2 s, or shows it instantly under Reduce Motion.
 	package func show(side: HorizontalEdge) {
-		let wasShowing = isShowing
-		isShowing = true
 		guard let screen = Self.targetScreen() else { return }
+		show(side: side, screenFrame: screen.frame)
+	}
+
+	package func show(side: HorizontalEdge, screenFrame: NSRect) {
+		let wasShowing = isShowing
+		let screenChanged = self.screenFrame != screenFrame
+		isShowing = true
 		// A new prompt, or the other side, starts the path from the centre again.
 		// The light waits at the centre until the eyes are being read: the challenge
 		// starts its clock on the first steady frame, so the first pass is never half
 		// over before scoring begins (which wasted it and made every unlock two passes).
 		// It also waits out the lead-in, so the prompt is read before anything moves.
-		if !wasShowing || side != self.side {
+		let resetPath = !wasShowing || side != self.side
+		if resetPath {
 			LivenessChallenge.lookOrigin = nil
 			LivenessChallenge.lookSeed = UInt64.random(in: .min ... .max)
 			LivenessChallenge.lookOverlayWaiting = true
 			LivenessChallenge.lookLeadInUntil = ProcessInfo.processInfo.systemUptime + LivenessChallenge.lookLeadIn
+			model.progress = 0
+			windowMoveCountForTesting = 0
 		}
 		self.side = side
+		self.screenFrame = screenFrame
 		if window == nil {
-			build(on: screen)
+			build(on: screenFrame)
+		} else if resetPath || (screenChanged && LivenessChallenge.lookOrigin == nil) {
+			let centered = Self.windowFrame(
+				on: screenFrame,
+				elapsed: 0,
+				seed: LivenessChallenge.lookSeed ?? 0,
+				isWaiting: true
+			)
+			window?.setFrame(centered, display: false)
 		} else {
-			refreshContent(on: screen)
+			step(at: ProcessInfo.processInfo.systemUptime)
 		}
 		guard let window else { return }
 		window.orderFrontRegardless()
 		// After ordering in, never before: the window number does not exist until then.
-		LockScreenSpace.shared.adopt(window)
+		if usesLockScreenSpace { LockScreenSpace.shared.adopt(window) }
+		startTimerIfNeeded()
 		fade(window, to: 1, duration: 0.2)
 	}
 
 	/// Fades the light out and removes the window.
 	package func hide() {
 		isShowing = false
+		stopTimer()
 		LivenessChallenge.lookOrigin = nil
 		LivenessChallenge.lookOverlayWaiting = false
 		LivenessChallenge.lookLeadInUntil = nil
@@ -180,9 +274,10 @@ package final class LookTargetOverlay {
 		NSAnimationContext.runAnimationGroup { context in
 			context.duration = 0.15
 			window.animator().alphaValue = 0
-		} completionHandler: {
+		} completionHandler: { [weak self, weak window] in
 			MainActor.assumeIsolated {
-				if !self.isShowing { self.remove(window) }
+				guard let self, let window, !self.isShowing else { return }
+				self.remove(window)
 			}
 		}
 	}
@@ -190,7 +285,8 @@ package final class LookTargetOverlay {
 	/// Out of the lock screen space and off screen, and forgotten, the way the
 	/// notch capsule tears its window down: a window left adopted lingers.
 	private func remove(_ window: NSWindow) {
-		LockScreenSpace.shared.release(window)
+		stopTimer()
+		if usesLockScreenSpace { LockScreenSpace.shared.release(window) }
 		window.orderOut(nil)
 		if self.window === window {
 			self.window = nil
