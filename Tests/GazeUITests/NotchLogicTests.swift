@@ -33,6 +33,18 @@ private final class PlayerTrackingNotificationCenter: NotificationCenter, @unche
 	}
 }
 
+@Observable
+@MainActor
+private final class NativeMarkTestHost {
+	var phase: NotchCapsuleModel.Phase
+	var active: Bool
+
+	init(phase: NotchCapsuleModel.Phase, active: Bool) {
+		self.phase = phase
+		self.active = active
+	}
+}
+
 @Suite("Notch Panel Alignment, Companion Motion & Seam Geometry")
 @MainActor
 struct NotchLogicTests {
@@ -611,7 +623,7 @@ struct NotchLogicTests {
 		#expect(NativeMovementMark.shouldRunTimeline(canAnimate: true, isSettled: false) == true)
 	}
 
-	@Test func nativeMovementMarkSettlesNonLoopingPosesAndNeverFreezesLoopingMotions() {
+	@Test func nativeMovementMarkSettlesNonLoopingPosesAndNeverFreezesLoopingMotions() throws {
 		// Looping motions (scanning, resting idle glance, and challenge demos) never settle.
 		let looping: [(GazeFaceMotion, CGFloat?)] = [
 			(.scanning, nil),
@@ -627,6 +639,7 @@ struct NotchLogicTests {
 			let playback = GazeCompanionPlayback(motion: motion, at: 10, presentation: .notch)
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10) == false)
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 1_000) == false)
+			#expect(NativeMovementMark.remainingSettleDelay(for: playback, look: look, at: 10) == nil)
 		}
 
 		// Non-looping motions settle after their duration / blend completes, and retargeting wakes immediately.
@@ -643,10 +656,177 @@ struct NotchLogicTests {
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10) == false)
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10 + duration - 0.01) == false)
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10 + duration) == true)
+			let startDelay = try #require(NativeMovementMark.remainingSettleDelay(for: playback, look: look, at: 10))
+			#expect(abs(startDelay - (duration + 0.04)) < 0.0001)
+			#expect(NativeMovementMark.remainingSettleDelay(for: playback, look: look, at: 10 + duration) == 0)
 
 			// Retargeting to a looping motion wakes playback immediately.
 			playback.retarget(to: .turnLeft, at: 20)
 			#expect(NativeMovementMark.isPlaybackSettled(playback, look: nil, at: 20) == false)
+			#expect(NativeMovementMark.remainingSettleDelay(for: playback, look: nil, at: 20) == nil)
+		}
+	}
+
+	@Test @MainActor func nativeMovementMarkResetsStartAndSettlesLiveOnWakeAndResume() async throws {
+		struct HostedMark: View {
+			let host: NativeMarkTestHost
+			let onState: @MainActor @Sendable (NativeMovementMark.TimelineState) -> Void
+
+			var body: some View {
+				NativeMovementMark(phase: host.phase, colour: .blue, active: host.active)
+					.frame(width: 64, height: 64)
+					.environment(\.nativeMovementMarkObserverForTesting, onState)
+			}
+		}
+
+		let returnToCenter = NotchCapsuleModel.Phase.challenge(
+			prompt: "Hold still", symbol: "viewfinder", hintX: 0, hintY: 0, pulses: false)
+		let host = NativeMarkTestHost(phase: returnToCenter, active: false)
+		var states: [NativeMovementMark.TimelineState] = []
+
+		let hostingView = NSHostingView(
+			rootView: HostedMark(host: host) { state in
+				states.append(state)
+			})
+		hostingView.frame = NSRect(x: 0, y: 0, width: 64, height: 64)
+		let window = NSWindow(
+			contentRect: hostingView.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+		window.isReleasedWhenClosed = false
+		window.contentView = hostingView
+		defer { window.contentView = nil }
+
+		func pumpUntil(timeout: TimeInterval = 2.0, condition: () -> Bool) async {
+			let deadline = Date.timeIntervalSinceReferenceDate + timeout
+			while !condition() && Date.timeIntervalSinceReferenceDate < deadline {
+				hostingView.layoutSubtreeIfNeeded()
+				try? await Task.sleep(for: .milliseconds(15))
+			}
+			hostingView.layoutSubtreeIfNeeded()
+		}
+
+		// Wait longer than `.returnToCenter` duration (0.24s) while inactive: must stay paused & unsettled.
+		await pumpUntil(timeout: 0.35) { false }
+		let inactiveState = try #require(states.last)
+		#expect(inactiveState.running == false)
+		#expect(inactiveState.isSettled == false)
+		#expect(inactiveState.startedAt == nil)
+
+		// Wake (`canAnimate` false -> true): must reset `startedAt` and NOT immediately settle.
+		let wakeTime = Date.timeIntervalSinceReferenceDate
+		host.active = true
+		await pumpUntil(timeout: 1.0) { states.last?.startedAt != nil }
+		let wokeState = try #require(states.last)
+		let wokeStartedAt = try #require(wokeState.startedAt)
+		#expect(wokeStartedAt >= wakeTime - 0.05)
+		#expect(wokeState.running == true)
+		#expect(wokeState.isSettled == false)
+
+		// Live settlement completes after ~0.28s.
+		await pumpUntil(timeout: 1.5) { states.last?.isSettled == true }
+		let settledState = try #require(states.last)
+		#expect(settledState.isSettled == true)
+		#expect(settledState.running == false)
+		#expect(settledState.motion == .returnToCenter)
+
+		// Transitioning out of a settled phase to a looping motion wakes immediately.
+		host.phase = .scanning
+		await pumpUntil(timeout: 1.0) {
+			states.last?.motion == .scanning && states.last?.running == true
+		}
+		let scanningState = try #require(states.last)
+		#expect(scanningState.isSettled == false)
+		#expect(scanningState.running == true)
+
+		// Pausing mid-motion (`active` true -> false -> true) resets `startedAt` on resume.
+		host.phase = .notRecognised
+		await pumpUntil(timeout: 1.0) {
+			states.last?.motion == .rejected && states.last?.startedAt != nil
+		}
+		await pumpUntil(timeout: 0.20) { false }
+		host.active = false
+		await pumpUntil(timeout: 1.0) {
+			states.last?.running == false && states.last?.startedAt == nil
+		}
+		// Stay paused longer than `.rejected` duration (0.80s) so a stale clock would immediately settle.
+		await pumpUntil(timeout: 0.70) { false }
+
+		let resumeTime = Date.timeIntervalSinceReferenceDate
+		host.active = true
+		await pumpUntil(timeout: 1.0) {
+			states.last?.running == true && (states.last?.startedAt ?? 0) >= resumeTime - 0.05
+		}
+		let resumedState = try #require(states.last)
+		#expect(resumedState.isSettled == false)
+		#expect(resumedState.running == true)
+
+		// Must remain running well past a stale-clock deadline, then settle after full duration.
+		await pumpUntil(timeout: 0.20) { false }
+		#expect(states.last?.isSettled == false)
+		#expect(states.last?.running == true)
+
+		await pumpUntil(timeout: 1.5) { states.last?.isSettled == true }
+		#expect(states.last?.isSettled == true)
+		#expect(states.last?.running == false)
+	}
+
+	@Test @MainActor func notchAttachedBackgroundViewPreservesStructuralIdentityAcrossBarIsTheDrop() throws {
+		#expect(NotchAttachedBackgroundView.dropMaskMode(shape: .island, barIsTheDrop: false) == .omitted)
+		#expect(NotchAttachedBackgroundView.dropMaskMode(shape: .island, barIsTheDrop: true) == .omitted)
+		#expect(NotchAttachedBackgroundView.dropMaskMode(shape: .attached, barIsTheDrop: false) == .solid)
+		#expect(NotchAttachedBackgroundView.dropMaskMode(shape: .attached, barIsTheDrop: true) == .fade)
+
+		func activeNodeTypes(in value: Any) -> [String] {
+			let mirror = Mirror(reflecting: value)
+			let typeName = String(describing: type(of: value))
+			var result = [typeName]
+			if mirror.displayStyle == .enum {
+				for child in mirror.children {
+					result.append(contentsOf: activeNodeTypes(in: child.value))
+				}
+				return result
+			}
+			for child in mirror.children {
+				if child.label == "content" || child.label == "storage" {
+					result.append(contentsOf: activeNodeTypes(in: child.value))
+				}
+			}
+			return result
+		}
+
+		struct ProbeContainer: View {
+			let model: NotchCapsuleModel
+			let barIsTheDrop: Bool
+			@Namespace var panelGlass
+
+			var activeTypes: [String] {
+				let view = NotchAttachedBackgroundView(
+					model: model,
+					shape: NotchPanelShape(topRadius: 17, bottomRadius: 36),
+					width: 280,
+					height: barIsTheDrop ? 200 : 33,
+					barIsTheDrop: barIsTheDrop,
+					panelGlass: panelGlass)
+				return activeNodeTypes(in: view.body)
+			}
+
+			var body: some View { EmptyView() }
+		}
+
+		for style in [Preferences.NotchStyle.semiLiquidGlass, .liquidGlass] {
+			let attachedModel = NotchCapsuleModel()
+			attachedModel.shape = .attached
+			attachedModel.style = style
+			let restingTypes = ProbeContainer(model: attachedModel, barIsTheDrop: false).activeTypes
+			let dropTypes = ProbeContainer(model: attachedModel, barIsTheDrop: true).activeTypes
+			#expect(restingTypes == dropTypes)
+			#expect(restingTypes.contains { $0.hasSuffix("_MaskAlignmentEffect<LinearGradient>>") })
+			#expect(dropTypes.contains { $0.hasSuffix("_MaskAlignmentEffect<LinearGradient>>") })
+
+			let islandModel = NotchCapsuleModel()
+			islandModel.shape = .island
+			islandModel.style = style
+			let islandTypes = ProbeContainer(model: islandModel, barIsTheDrop: false).activeTypes
+			#expect(!islandTypes.contains { $0.hasSuffix("_MaskAlignmentEffect<LinearGradient>>") })
 		}
 	}
 

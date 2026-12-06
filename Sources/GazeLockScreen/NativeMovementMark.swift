@@ -178,12 +178,32 @@ package struct NativeGlyph: View {
 	}()
 }
 
+private struct NativeMovementMarkObserverKey: EnvironmentKey {
+	static let defaultValue: NativeMovementMark.StateObserver? = nil
+}
+
+extension EnvironmentValues {
+	package var nativeMovementMarkObserverForTesting: NativeMovementMark.StateObserver? {
+		get { self[NativeMovementMarkObserverKey.self] }
+		set { self[NativeMovementMarkObserverKey.self] = newValue }
+	}
+}
+
 /// The animated movement prompt.
 ///
 /// Driven the same way `GazeCompanionView` drives the drawn head — the same playback
 /// object, retargeted when the action changes, so a prompt that moves from turning to
 /// blinking blends between them instead of cutting.
 package struct NativeMovementMark: View {
+
+	package typealias StateObserver = @MainActor @Sendable (TimelineState) -> Void
+
+	package struct TimelineState: Equatable, Sendable {
+		package let running: Bool
+		package let isSettled: Bool
+		package let startedAt: TimeInterval?
+		package let motion: GazeFaceMotion
+	}
 
 	package let phase: NotchCapsuleModel.Phase
 	package let colour: Preferences.UnlockAnimationColour
@@ -196,20 +216,15 @@ package struct NativeMovementMark: View {
 	}
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
+	@Environment(\.nativeMovementMarkObserverForTesting) private var stateObserver
 	@State private var playback: GazeCompanionPlayback?
-	@State private var isSettled = false
+	@State private var settledKey: PlaybackKey?
 
 	/// The drawn head overscales itself, so this does too — swapping one mark for the
 	/// other should not change how large it reads in the panel.
 	private static let overscale = 1.30
 
 	private struct PlaybackKey: Equatable {
-		let motion: GazeFaceMotion
-		let look: CGFloat?
-	}
-
-	private struct SettlementKey: Equatable {
-		let startedAt: Double?
 		let motion: GazeFaceMotion
 		let look: CGFloat?
 		let canAnimate: Bool
@@ -232,39 +247,63 @@ package struct NativeMovementMark: View {
 		return time >= playback.startedAt + duration
 	}
 
+	package static func remainingSettleDelay(
+		for playback: GazeCompanionPlayback,
+		look: CGFloat?,
+		at time: TimeInterval,
+		tolerance: Double = 0.04
+	) -> Double? {
+		guard let duration = settleDuration(for: playback.motion, look: look) else { return nil }
+		if isPlaybackSettled(playback, look: look, at: time) { return 0 }
+		return max(0, playback.startedAt + duration - time + tolerance)
+	}
+
 	package var body: some View {
-		let key = PlaybackKey(motion: motion, look: look)
+		let key = PlaybackKey(motion: motion, look: look, canAnimate: canAnimate)
+		let isSettled = settledKey == key && playback?.motion == motion
+		let isRunning = Self.shouldRunTimeline(canAnimate: canAnimate, isSettled: isSettled)
+		let timelineState = TimelineState(
+			running: isRunning, isSettled: isSettled, startedAt: playback?.startedAt, motion: motion)
 		TimelineView(
 			.animation(
 				minimumInterval: 1.0 / 60,
-				paused: !Self.shouldRunTimeline(canAnimate: canAnimate, isSettled: isSettled))
+				paused: !isRunning)
 		) { context in
 			let face =
-				isSettled
+				(!canAnimate || isSettled)
 				? motion.stillPose
 				: pose(at: context.date.timeIntervalSinceReferenceDate).face
 			NativeGlyph(face: face, tint: colour.glyphTint)
 		}
 		.scaleEffect(Self.overscale)
 		.onChange(of: key) {
-			isSettled = false
+			settledKey = nil
+		}
+		.onChange(of: timelineState, initial: true) { _, state in
+			stateObserver?(state)
 		}
 		.task(id: key) {
-			let time = Date.timeIntervalSinceReferenceDate
-			if playback != nil {
-				playback?.retarget(to: motion, at: time)
-			} else {
-				playback = GazeCompanionPlayback(motion: motion, at: time, presentation: .notch)
+			guard canAnimate else {
+				playback = nil
+				settledKey = nil
+				return
 			}
-			isSettled = false
-		}
-		.task(id: SettlementKey(startedAt: playback?.startedAt, motion: motion, look: look, canAnimate: canAnimate)) {
-			guard canAnimate, let playback,
-				let duration = Self.settleDuration(for: playback.motion, look: look)
+			let time = Date.timeIntervalSinceReferenceDate
+			var nextPlayback: GazeCompanionPlayback
+			if var current = playback {
+				current.retarget(to: motion, at: time)
+				nextPlayback = current
+			} else {
+				nextPlayback = GazeCompanionPlayback(motion: motion, at: time, presentation: .notch)
+			}
+			playback = nextPlayback
+			settledKey = nil
+			guard nextPlayback.motion == motion,
+				let remaining = Self.remainingSettleDelay(for: nextPlayback, look: look, at: time)
 			else { return }
-			let remaining = max(0, duration - (Date.timeIntervalSinceReferenceDate - playback.startedAt) + 0.04)
 			do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
-			isSettled = true
+			guard !Task.isCancelled else { return }
+			settledKey = key
 		}
 		.accessibilityElement(children: .ignore)
 		.accessibilityHidden(false)

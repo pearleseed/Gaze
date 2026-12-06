@@ -329,8 +329,10 @@ private struct NotchIslandSurfaceView: View {
 
 /// The attached/resting bar background, isolated from phase/caption observation.
 ///
-/// Only wraps translucent drop styles in the fade `.mask` when `barIsTheDrop` is true;
-/// resting bars skip the opaque mask pass altogether.
+/// Omits the `.mask` pass statically in `.island` mode (where `barIsTheDrop` is always
+/// `false`), and keeps a single structurally stable `.mask` modifier node in attached mode
+/// so `NotchPanelShape.animatableData` and `WallpaperGlass` interpolate continuously when
+/// `barIsTheDrop` toggles during expand/retract transitions.
 internal struct NotchAttachedBackgroundView: View {
 	let model: NotchCapsuleModel
 	let shape: NotchPanelShape
@@ -338,6 +340,17 @@ internal struct NotchAttachedBackgroundView: View {
 	let height: CGFloat
 	let barIsTheDrop: Bool
 	let panelGlass: Namespace.ID
+
+	internal enum DropMaskMode: Equatable {
+		case omitted
+		case solid
+		case fade
+	}
+
+	internal static func dropMaskMode(shape: Preferences.PanelShape, barIsTheDrop: Bool) -> DropMaskMode {
+		if shape == .island { return .omitted }
+		return barIsTheDrop ? .fade : .solid
+	}
 
 	private var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
 	private var glassTint: Double {
@@ -396,15 +409,31 @@ internal struct NotchAttachedBackgroundView: View {
 
 	@ViewBuilder
 	private func maskedDropSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
-		if barIsTheDrop {
+		if Self.dropMaskMode(shape: model.shape, barIsTheDrop: barIsTheDrop) == .omitted {
 			content()
-				.mask { fade }
-				.transition(.identity)
 		} else {
 			content()
-				.transition(.identity)
+				.mask { fade }
 		}
 	}
+
+	private static let dropFadeStops: [Gradient.Stop] = [
+		.init(color: .black, location: 0),
+		.init(color: .black, location: 0.36),
+		.init(color: .black.opacity(0.72), location: 0.55),
+		.init(color: .black.opacity(0.38), location: 0.76),
+		.init(color: .black.opacity(0.12), location: 0.92),
+		.init(color: .clear, location: 1),
+	]
+
+	private static let solidMaskStops: [Gradient.Stop] = [
+		.init(color: .black, location: 0),
+		.init(color: .black, location: 0.36),
+		.init(color: .black, location: 0.55),
+		.init(color: .black, location: 0.76),
+		.init(color: .black, location: 0.92),
+		.init(color: .black, location: 1),
+	]
 
 	/// Fades to clear toward the bottom, so a glass panel has no visible end and reads as
 	/// the notch extending rather than a rectangle stuck under it.
@@ -412,16 +441,13 @@ internal struct NotchAttachedBackgroundView: View {
 	/// Only while it is extending. The resting bar sits inside the menu bar band, where a
 	/// fade has nothing to resolve into — it just softens the one edge that should be as
 	/// crisp as the housing it continues, and every other notch app's bar is crisp there.
+	/// Keeping the same `LinearGradient` mask node with solid stops avoids swapping view
+	/// identity mid-morph.
 	private var fade: some View {
 		LinearGradient(
-			stops: [
-				.init(color: .black, location: 0),
-				.init(color: .black, location: 0.36),
-				.init(color: .black.opacity(0.72), location: 0.55),
-				.init(color: .black.opacity(0.38), location: 0.76),
-				.init(color: .black.opacity(0.12), location: 0.92),
-				.init(color: .clear, location: 1),
-			],
+			stops: Self.dropMaskMode(shape: model.shape, barIsTheDrop: barIsTheDrop) == .fade
+				? Self.dropFadeStops
+				: Self.solidMaskStops,
 			startPoint: .top,
 			endPoint: .bottom)
 	}
