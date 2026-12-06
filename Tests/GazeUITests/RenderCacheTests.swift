@@ -4,6 +4,7 @@ import GazeCore
 import GazeLockScreen
 import GazeTourKit
 import MetalKit
+import SwiftUI
 import Synchronization
 import Testing
 
@@ -1160,5 +1161,64 @@ extension RenderCacheTests {
 		let previewNotchMark = NotchFaceMark(
 			phase: .scanning, usesNativeAnimation: false, colour: .blue, active: true, runsWhileInactive: false)
 		#expect(previewNotchMark.runsWhileInactive == false)
+	}
+
+	@Test @MainActor func windowGlassUsesOpaqueHostWhenNotExtraTranslucent() {
+		let host = OpaqueTitlebarHostView(hidesTitle: true)
+		let window = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 200, height: 200),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		window.isOpaque = false
+		window.contentView?.addSubview(host)
+		#expect(window.isOpaque == true)
+		#expect(window.titlebarAppearsTransparent == true)
+		#expect(window.styleMask.contains(.fullSizeContentView) == true)
+		#expect(window.titleVisibility == .hidden)
+		#expect(window.isMovableByWindowBackground == true)
+
+		// Hosting WindowGlass(extraTranslucent: false) mounts OpaqueTitlebarHostView with zero NSVisualEffectView.
+		let opaqueWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 240, height: 180),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		opaqueWindow.isOpaque = false
+		let opaqueHosting = NSHostingView(rootView: WindowGlass(keepsTitle: true, extraTranslucent: false))
+		opaqueHosting.frame = NSRect(x: 0, y: 0, width: 240, height: 180)
+		opaqueWindow.contentView = opaqueHosting
+		opaqueHosting.layoutSubtreeIfNeeded()
+		defer { opaqueWindow.contentView = nil }
+
+		func containsSubview<T: NSView>(ofType _: T.Type, in root: NSView) -> Bool {
+			if root is T { return true }
+			return root.subviews.contains { containsSubview(ofType: T.self, in: $0) }
+		}
+
+		#expect(opaqueWindow.isOpaque == true)
+		#expect(opaqueWindow.titlebarAppearsTransparent == true)
+		#expect(opaqueWindow.titleVisibility == .visible)
+		#expect(containsSubview(ofType: OpaqueTitlebarHostView.self, in: opaqueHosting) == true)
+		#expect(containsSubview(ofType: NSVisualEffectView.self, in: opaqueHosting) == false)
+
+		// Hosting WindowGlass(extraTranslucent: true) uses VibrantBackground (NSVisualEffectView) and non-opaque window.
+		let glassWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 240, height: 180),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		let glassHosting = NSHostingView(rootView: WindowGlass(keepsTitle: true, extraTranslucent: true))
+		glassHosting.frame = NSRect(x: 0, y: 0, width: 240, height: 180)
+		glassWindow.contentView = glassHosting
+		glassHosting.layoutSubtreeIfNeeded()
+		defer { glassWindow.contentView = nil }
+
+		#expect(glassWindow.isOpaque == false)
+		#expect(containsSubview(ofType: NSVisualEffectView.self, in: glassHosting) == true)
+		#expect(containsSubview(ofType: OpaqueTitlebarHostView.self, in: glassHosting) == false)
 	}
 }

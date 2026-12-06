@@ -35,8 +35,8 @@ package struct WindowGlass: View {
 		extraTranslucent ? .black.opacity(opacity) : Theme.scrim(opacity)
 	}
 
-	/// A plain solid ground: graphite in dark, pale grey in light. `VibrantBackground` stays underneath purely
-	/// for its title-bar handling; the opaque colour on top of it is what you actually see.
+	/// A plain solid ground: graphite in dark, pale grey in light. `OpaqueTitlebarBackground` handles
+	/// the transparent titlebar and window dragging without adding behind-window vibrancy blur.
 	/// Semi Liquid Glass (`extraTranslucent`) still gets the real material for anyone who
 	/// wants it.
 	private static let solidGround = Theme.dynamic(
@@ -45,21 +45,21 @@ package struct WindowGlass: View {
 
 	package var body: some View {
 		ZStack {
-			// `.behindWindow` on both paths: the material samples the desktop, which is the
-			// only way a window is actually glazed rather than painted.
-			//
-			// This briefly used `.withinWindow` on the glass theme so the material would
-			// frost `WallpaperBackdrop`'s copy of the desktop picture. That did make the
-			// wallpaper visible, but it was the wrong wallpaper — an image scaled to the
-			// window, sitting still while the real one moved. Sampling the desktop means
-			// what shows through is what is behind, in the right place, at the right scale,
-			// updating as the window moves.
-			VibrantBackground(
-				material: extraTranslucent ? .hudWindow : .underWindowBackground,
-				hidesTitle: !keepsTitle,
-				blending: .behindWindow)
-
 			if extraTranslucent {
+				// `.behindWindow`: the material samples the desktop, which is the
+				// only way a window is actually glazed rather than painted.
+				//
+				// This briefly used `.withinWindow` on the glass theme so the material would
+				// frost `WallpaperBackdrop`'s copy of the desktop picture. That did make the
+				// wallpaper visible, but it was the wrong wallpaper — an image scaled to the
+				// window, sitting still while the real one moved. Sampling the desktop means
+				// what shows through is what is behind, in the right place, at the right scale,
+				// updating as the window moves.
+				VibrantBackground(
+					material: .hudWindow,
+					hidesTitle: !keepsTitle,
+					blending: .behindWindow)
+
 				// A fall from top to bottom, not a blackout.
 				//
 				// These stops used to start at 0.94, which is opaque black in all but name.
@@ -94,6 +94,7 @@ package struct WindowGlass: View {
 				.blendMode(.plusLighter)
 				.opacity(0.5)
 			} else {
+				OpaqueTitlebarBackground(hidesTitle: !keepsTitle)
 				Self.solidGround
 			}
 		}
@@ -229,6 +230,56 @@ package struct VibrantBackground: NSViewRepresentable {
 			// strip the user cannot see.
 			window.isMovableByWindowBackground = true
 		}
+	}
+}
+
+/// Configures an opaque window's titlebar and drag behavior without an `NSVisualEffectView`,
+/// avoiding behind-window WindowServer blur under solid grounds.
+package struct OpaqueTitlebarBackground: NSViewRepresentable {
+	package var hidesTitle: Bool
+
+	package init(hidesTitle: Bool = true) {
+		self.hidesTitle = hidesTitle
+	}
+
+	package func makeNSView(context: Context) -> OpaqueTitlebarHostView {
+		OpaqueTitlebarHostView(hidesTitle: hidesTitle)
+	}
+
+	package func updateNSView(_ view: OpaqueTitlebarHostView, context: Context) {
+		view.hidesTitle = hidesTitle
+		view.applyWindowAppearance()
+	}
+}
+
+/// Plain `NSView` that marks its host window opaque and configures full-size transparent titlebar
+/// chrome without introducing behind-window vibrancy.
+package final class OpaqueTitlebarHostView: NSView {
+	package var hidesTitle: Bool
+
+	package init(hidesTitle: Bool = true) {
+		self.hidesTitle = hidesTitle
+		super.init(frame: .zero)
+	}
+
+	@available(*, unavailable)
+	required init?(coder: NSCoder) {
+		fatalError("init(coder:) has not been implemented")
+	}
+
+	override package func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		applyWindowAppearance()
+	}
+
+	package func applyWindowAppearance() {
+		guard let window else { return }
+		window.isOpaque = true
+		window.backgroundColor = .windowBackgroundColor
+		window.titlebarAppearsTransparent = true
+		window.styleMask.insert(.fullSizeContentView)
+		window.titleVisibility = hidesTitle ? .hidden : .visible
+		window.isMovableByWindowBackground = true
 	}
 }
 

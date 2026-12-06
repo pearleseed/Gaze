@@ -4,6 +4,7 @@ import Combine
 import GazeCore
 import GazeDesign
 import SwiftUI
+import Synchronization
 
 /// The native unlock animation: the iOS-style Face ID mark, shipped as clips.
 ///
@@ -18,6 +19,33 @@ import SwiftUI
 /// square on a translucent panel, which is the one thing that would give the setting away
 /// as an add-on rather than part of the notch.
 package enum NativeUnlockAssets {
+
+	private struct AssetCacheKey: Hashable, Sendable {
+		let bundlePath: String
+		let name: String
+		let ext: String
+	}
+
+	private static let urlCache = Mutex<[AssetCacheKey: URL?]>([:])
+
+	private static func cachedURL(
+		forResource name: String,
+		withExtension ext: String,
+		in bundle: Bundle
+	) -> URL? {
+		let key = AssetCacheKey(bundlePath: bundle.bundleURL.path, name: name, ext: ext)
+		if let cached = urlCache.withLock({ $0[key] }) {
+			return cached
+		}
+		let resolved = bundle.url(forResource: name, withExtension: ext, subdirectory: "Art")
+		return urlCache.withLock { cache in
+			if let existing = cache[key] {
+				return existing
+			}
+			cache.updateValue(resolved, forKey: key)
+			return resolved
+		}
+	}
 
 	/// Which clip a phase plays.
 	package enum Clip: String, Sendable {
@@ -37,21 +65,30 @@ package enum NativeUnlockAssets {
 		/// Nil when the clips are not in the bundle — a build from a tree that predates
 		/// them, or one where they were not copied. Callers fall back rather than showing
 		/// an empty panel.
-		package func url(colour: Preferences.UnlockAnimationColour) -> URL? {
-			Bundle.main.url(
+		package func url(colour: Preferences.UnlockAnimationColour, bundle: Bundle = .main) -> URL? {
+			NativeUnlockAssets.cachedURL(
 				forResource: "unlock-native-\(rawValue)-\(colour.rawValue)",
-				withExtension: "mp4", subdirectory: "Art")
+				withExtension: "mp4",
+				in: bundle)
 		}
 
 		/// The mark's resting frame: shown under Reduce Motion, and used when a clip
 		/// will not load.
-		package func stillURL(colour: Preferences.UnlockAnimationColour) -> URL? {
-			Bundle.main.url(
-				forResource: "unlock-native-static-\(colour.rawValue)",
-				withExtension: "png", subdirectory: "Art")
+		package func stillURL(colour: Preferences.UnlockAnimationColour, bundle: Bundle = .main) -> URL? {
+			NativeUnlockAssets.stillURL(colour: colour, bundle: bundle)
 		}
 
 		package var isLooping: Bool { self == .idle }
+	}
+
+	/// The mark's resting frame: shown under Reduce Motion, and used when a clip
+	/// will not load.
+	package static func stillURL(colour: Preferences.UnlockAnimationColour, bundle: Bundle = .main) -> URL? {
+		cachedURL(forResource: "unlock-native-static-\(colour.rawValue)", withExtension: "png", in: bundle)
+	}
+
+	package static func clearCacheForTesting() {
+		urlCache.withLock { $0.removeAll() }
 	}
 
 	/// Which clip a phase plays.
@@ -247,6 +284,7 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 
 		context.coordinator.layer = layer
 		context.coordinator.load(url: url, looping: looping, active: active, onCompletion: onCompletion)
+		view.coordinator = context.coordinator
 		return view
 	}
 
@@ -254,13 +292,15 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 		let coordinator = context.coordinator
 		if coordinator.url != url || coordinator.looping != looping {
 			coordinator.load(url: url, looping: looping, active: active, onCompletion: onCompletion)
+		} else {
+			// Paused, never torn down. The panel goes compact between phases, and a rebuild
+			// on every one of those would restart the clip from frame zero each time.
+			coordinator.setActive(active)
 		}
-		// Paused, never torn down. The panel goes compact between phases, and a rebuild
-		// on every one of those would restart the clip from frame zero each time.
-		if active { coordinator.player?.play() } else { coordinator.player?.pause() }
 	}
 
 	static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+		(nsView as? PlayerHostingView)?.coordinator = nil
 		coordinator.teardown()
 	}
 
@@ -275,16 +315,33 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 		var layer: AVPlayerLayer?
 		var url: URL?
 		var looping: Bool?
+		var windowOcclusionStateForTesting: NSWindow.OcclusionState?
+		private let notificationCenter: NotificationCenter
 		private var completionObserver: AnyCancellable?
+		private var occlusionObserver: (any NSObjectProtocol)?
+		private weak var observedWindow: NSWindow?
+		private var isActive = true
+		private var isOccluded = false
+
+		var hasOcclusionObserverForTesting: Bool { occlusionObserver != nil }
+
+		static func shouldRespectOcclusionState(for window: NSWindow) -> Bool {
+			window.level.rawValue < Int(CGWindowLevelForKey(.screenSaverWindow))
+		}
+
+		init(notificationCenter: NotificationCenter = .default) {
+			self.notificationCenter = notificationCenter
+		}
 
 		isolated deinit {
 			teardown()
 		}
 
 		func load(url: URL, looping: Bool, active: Bool = true, onCompletion: (@MainActor @Sendable () -> Void)?) {
-			teardown()
+			teardownPlayer()
 			self.url = url
 			self.looping = looping
+			self.isActive = active
 
 			let player = AVQueuePlayer()
 			player.isMuted = true
@@ -317,14 +374,71 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 
 			self.player = player
 			layer?.player = player
-			if active {
-				player.play()
+			syncPlayback()
+		}
+
+		func setActive(_ active: Bool) {
+			isActive = active
+			syncPlayback()
+		}
+
+		func attachOcclusionObserver(to window: NSWindow?) {
+			removeOcclusionObserver()
+			guard let window, Self.shouldRespectOcclusionState(for: window) else {
+				isOccluded = false
+				syncPlayback()
+				return
+			}
+			observedWindow = window
+			occlusionObserver = notificationCenter.addObserver(
+				forName: NSWindow.didChangeOcclusionStateNotification,
+				object: window,
+				queue: .main
+			) { [weak self] _ in
+				MainActor.assumeIsolated {
+					self?.updateOcclusionState()
+				}
+			}
+			updateOcclusionState()
+		}
+
+		func updateOcclusionState() {
+			guard let window = observedWindow, Self.shouldRespectOcclusionState(for: window) else {
+				isOccluded = false
+				syncPlayback()
+				return
+			}
+			let state = windowOcclusionStateForTesting ?? window.occlusionState
+			isOccluded = !state.contains(.visible)
+			syncPlayback()
+		}
+
+		private func syncPlayback() {
+			guard let player else { return }
+			if isActive && !isOccluded {
+				if player.rate == 0 {
+					player.play()
+				}
 			} else {
 				player.pause()
 			}
 		}
 
+		func removeOcclusionObserver() {
+			if let occlusionObserver {
+				notificationCenter.removeObserver(occlusionObserver)
+				self.occlusionObserver = nil
+			}
+			observedWindow = nil
+			isOccluded = false
+		}
+
 		func teardown() {
+			removeOcclusionObserver()
+			teardownPlayer()
+		}
+
+		private func teardownPlayer() {
 			completionObserver = nil
 			looper?.disableLooping()
 			looper = nil
@@ -342,7 +456,14 @@ struct NativeUnlockPlayer: NSViewRepresentable {
 ///
 /// Pinning rather than autoresizing is the whole point: autoresizing drifted a pixel per
 /// pass from the layer's zero-sized origin and left the mark drawing outside its frame.
-private final class PlayerHostingView: NSView {
+final class PlayerHostingView: NSView {
+	weak var coordinator: NativeUnlockPlayer.Coordinator?
+
+	override func viewDidMoveToWindow() {
+		super.viewDidMoveToWindow()
+		coordinator?.attachOcclusionObserver(to: window)
+	}
+
 	override func layout() {
 		super.layout()
 		for sub in layer?.sublayers ?? [] {

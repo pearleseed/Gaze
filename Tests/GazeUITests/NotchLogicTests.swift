@@ -3,9 +3,34 @@ import AppKit
 import GazeDesign
 import GazeRecognition
 import SwiftUI
+import Synchronization
 import Testing
 
 @testable import GazeLockScreen
+
+private final class PlayerTrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+	private let activeIDs = Mutex<Set<ObjectIdentifier>>([])
+
+	var activeTokenCount: Int {
+		activeIDs.withLock { $0.count }
+	}
+
+	override func addObserver(
+		forName name: NSNotification.Name?,
+		object obj: Any?,
+		queue: OperationQueue?,
+		using block: @escaping @Sendable (Notification) -> Void
+	) -> any NSObjectProtocol {
+		let token = super.addObserver(forName: name, object: obj, queue: queue, using: block)
+		activeIDs.withLock { _ = $0.insert(ObjectIdentifier(token as AnyObject)) }
+		return token
+	}
+
+	override func removeObserver(_ observer: Any) {
+		activeIDs.withLock { _ = $0.remove(ObjectIdentifier(observer as AnyObject)) }
+		super.removeObserver(observer)
+	}
+}
 
 @Suite("Notch Panel Alignment, Companion Motion & Seam Geometry")
 @MainActor
@@ -48,6 +73,162 @@ struct NotchLogicTests {
 		#expect(layer.player == nil)
 		#expect(coordinator.url == nil)
 		#expect(coordinator.looping == nil)
+	}
+
+	@Test func nativeUnlockAssetsCachesResolvedURLsAcrossRepeatedLookups() throws {
+		NativeUnlockAssets.clearCacheForTesting()
+		defer { NativeUnlockAssets.clearCacheForTesting() }
+
+		let bundleDir = FileManager.default.temporaryDirectory
+			.appendingPathComponent("gaze-unlock-assets-\(UUID().uuidString).bundle", isDirectory: true)
+		let artDir = bundleDir.appendingPathComponent("Contents/Resources/Art", isDirectory: true)
+		try FileManager.default.createDirectory(at: artDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: bundleDir) }
+
+		let plist = """
+			<?xml version="1.0" encoding="UTF-8"?>
+			<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+			<plist version="1.0"><dict>
+				<key>CFBundleIdentifier</key><string>com.pearleseed.gaze.test.unlockassets</string>
+				<key>CFBundleName</key><string>UnlockAssetsTest</string>
+			</dict></plist>
+			"""
+		try plist.write(to: bundleDir.appendingPathComponent("Contents/Info.plist"), atomically: true, encoding: .utf8)
+
+		for filename in [
+			"unlock-native-success-blue.mp4",
+			"unlock-native-static-blue.png",
+			"unlock-native-static-green.png",
+		] {
+			try Data([0x00]).write(to: artDir.appendingPathComponent(filename))
+		}
+
+		let bundle = try #require(Bundle(url: bundleDir))
+		let first = try #require(NativeUnlockAssets.Clip.success.url(colour: .blue, bundle: bundle))
+		let blueStill = try #require(NativeUnlockAssets.stillURL(colour: .blue, bundle: bundle))
+		let greenStill = try #require(NativeUnlockAssets.stillURL(colour: .green, bundle: bundle))
+		#expect(blueStill != greenStill)
+		#expect(NativeUnlockAssets.Clip.success.stillURL(colour: .blue, bundle: bundle) == blueStill)
+
+		// Remove the files from disk to prove subsequent lookups hit the static cache rather than Bundle disk stats.
+		try FileManager.default.removeItem(at: artDir)
+
+		let second = try #require(NativeUnlockAssets.Clip.success.url(colour: .blue, bundle: bundle))
+		let blueStillCached = try #require(NativeUnlockAssets.stillURL(colour: .blue, bundle: bundle))
+		let greenStillCached = try #require(NativeUnlockAssets.stillURL(colour: .green, bundle: bundle))
+		#expect(first == second)
+		#expect(blueStillCached == blueStill)
+		#expect(greenStillCached == greenStill)
+	}
+
+	@Test @MainActor func nativeUnlockPlayerPausesOnDesktopOcclusionPreservesLockScreenAndRemovesObserver() {
+		let project = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+		let url = project.appending(path: "Resources/Art/unlock-native-idle-blue.mp4")
+
+		let center = PlayerTrackingNotificationCenter()
+
+		// 1. Desktop window pauses when occluded, respects active flag, resumes when visible, and tears down cleanly.
+		let desktopCoordinator = NativeUnlockPlayer.Coordinator(notificationCenter: center)
+		let desktopView = PlayerHostingView()
+		desktopView.coordinator = desktopCoordinator
+		desktopCoordinator.load(url: url, looping: true, active: true, onCompletion: nil)
+
+		let desktopWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+			styleMask: [.titled],
+			backing: .buffered,
+			defer: false
+		)
+		desktopWindow.level = .normal
+		desktopWindow.contentView = desktopView
+		defer { desktopWindow.contentView = nil }
+
+		#expect(desktopCoordinator.hasOcclusionObserverForTesting == true)
+		#expect(center.activeTokenCount == 1)
+
+		// Occluded desktop window pauses playback.
+		desktopCoordinator.windowOcclusionStateForTesting = []
+		center.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopCoordinator.player?.rate == 0)
+
+		// Toggling active while occluded must not resume playback.
+		desktopCoordinator.setActive(false)
+		desktopCoordinator.setActive(true)
+		#expect(desktopCoordinator.player?.rate == 0)
+
+		// Reloading a clip while occluded preserves the occlusion observer and keeps the new player paused.
+		desktopCoordinator.load(url: url, looping: false, active: true, onCompletion: nil)
+		#expect(desktopCoordinator.hasOcclusionObserverForTesting == true)
+		#expect(desktopCoordinator.player?.rate == 0)
+
+		// Becoming visible resumes playback when active == true.
+		desktopCoordinator.windowOcclusionStateForTesting = [.visible]
+		center.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect((desktopCoordinator.player?.rate ?? 0) > 0)
+
+		// Becoming inactive pauses even when visible, and visible occlusion notifications keep it paused.
+		desktopCoordinator.setActive(false)
+		#expect(desktopCoordinator.player?.rate == 0)
+		center.post(name: NSWindow.didChangeOcclusionStateNotification, object: desktopWindow)
+		#expect(desktopCoordinator.player?.rate == 0)
+
+		desktopCoordinator.setActive(true)
+		#expect((desktopCoordinator.player?.rate ?? 0) > 0)
+
+		NativeUnlockPlayer.dismantleNSView(desktopView, coordinator: desktopCoordinator)
+		#expect(desktopCoordinator.hasOcclusionObserverForTesting == false)
+		#expect(center.activeTokenCount == 0)
+		#expect(desktopCoordinator.player == nil)
+
+		// 1b. Coordinator deallocation without viewDidMoveToWindow(nil) or dismantleNSView removes the observer via isolated deinit.
+		weak var weakCoordinator: NativeUnlockPlayer.Coordinator?
+		autoreleasepool {
+			let tempWindow = NSWindow(
+				contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+				styleMask: [.titled],
+				backing: .buffered,
+				defer: false
+			)
+			tempWindow.isReleasedWhenClosed = false
+			tempWindow.level = .normal
+			let tempView = PlayerHostingView()
+			let tempCoordinator = NativeUnlockPlayer.Coordinator(notificationCenter: center)
+			weakCoordinator = tempCoordinator
+			tempView.coordinator = tempCoordinator
+			tempCoordinator.load(url: url, looping: true, active: true, onCompletion: nil)
+			tempWindow.contentView = tempView
+			#expect(center.activeTokenCount == 1)
+		}
+		RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+		#expect(weakCoordinator == nil)
+		#expect(center.activeTokenCount == 0)
+
+		// 2. Lock-screen window (>= screenSaverWindow) never attaches occlusion pause or pauses on occlusion.
+		let lockCoordinator = NativeUnlockPlayer.Coordinator(notificationCenter: center)
+		let lockView = PlayerHostingView()
+		lockView.coordinator = lockCoordinator
+		lockCoordinator.load(url: url, looping: true, active: true, onCompletion: nil)
+
+		let lockWindow = NSWindow(
+			contentRect: NSRect(x: 0, y: 0, width: 120, height: 120),
+			styleMask: [.borderless],
+			backing: .buffered,
+			defer: false
+		)
+		lockWindow.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.screenSaverWindow)) + 4)
+		lockWindow.contentView = lockView
+		defer { lockWindow.contentView = nil }
+
+		#expect(lockCoordinator.hasOcclusionObserverForTesting == false)
+		#expect(center.activeTokenCount == 0)
+
+		lockCoordinator.windowOcclusionStateForTesting = []
+		center.post(name: NSWindow.didChangeOcclusionStateNotification, object: lockWindow)
+		#expect((lockCoordinator.player?.rate ?? 0) > 0)
+
+		NativeUnlockPlayer.dismantleNSView(lockView, coordinator: lockCoordinator)
+		#expect(center.activeTokenCount == 0)
 	}
 
 	@Test func hoverZoneCoversTheNotchAndItsTopEdge() {
