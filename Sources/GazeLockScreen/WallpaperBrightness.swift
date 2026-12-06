@@ -79,7 +79,7 @@ package enum WallpaperBrightness {
 	}
 
 	package static func luminance(of url: URL, screenWidth: CGFloat, notchWidth: CGFloat) -> Double? {
-		guard screenWidth > 0, notchWidth > 0 else { return nil }
+		guard screenWidth.isFinite, notchWidth.isFinite, screenWidth > 0, notchWidth > 0 else { return nil }
 		let mtime = modificationTime(for: url)
 		let key = mtime.map {
 			CacheKey(url: url, modificationTime: $0, screenWidth: screenWidth, notchWidth: notchWidth)

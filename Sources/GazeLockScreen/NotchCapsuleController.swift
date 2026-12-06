@@ -577,7 +577,10 @@ extension NotchCapsuleController {
 		model.backdrop = nil
 		let screenFrame = screen.frame
 		backdropTask = Task.detached(priority: .userInitiated) { [weak self] in
-			guard let wallpaperURL, let image = GlassBackdrop.loadImage(wallpaperURL) else { return }
+			guard let wallpaperURL, let image = GlassBackdrop.loadImage(wallpaperURL) else {
+				await self?.apply(nil, key: key)
+				return
+			}
 			guard !Task.isCancelled else { return }
 			let rect = CGRect(
 				x: frame.minX - screenFrame.minX, y: screenFrame.maxY - frame.maxY,

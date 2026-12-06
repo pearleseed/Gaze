@@ -77,7 +77,7 @@ static float segmentDistance(float2 point, float2 start, float2 end) {
 static float eyeDistance(float2 point, float sadness, float eyesOpen, float side) {
     point = rotatePlane(point, side * sadness * 0.16);
     point.y /= max(0.09, eyesOpen);
-    float halfLen = 0.110 - sadness * 0.022;
+    float halfLen = max(0.0, 0.110 - sadness * 0.022);
     float d = length(float2(point.x, point.y - clamp(point.y, -halfLen, halfLen)));
     return d - 0.110;
 }

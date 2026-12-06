@@ -84,18 +84,16 @@ final class SoftFaceGPU {
 		}
 		self.device = device
 		self.queue = queue
-		let library: MTLLibrary
-		if let precompiled = try? device.makeDefaultLibrary(bundle: .main),
-			precompiled.makeFunction(name: "faceVertex") != nil,
-			precompiled.makeFunction(name: "faceFragment") != nil
-		{
-			library = precompiled
-		} else {
-			library = try device.makeLibrary(source: GazeCompanionShader.source, options: nil)
+		func functions(in library: MTLLibrary) -> (MTLFunction, MTLFunction)? {
+			guard let vertex = library.makeFunction(name: "faceVertex"),
+				let fragment = library.makeFunction(name: "faceFragment")
+			else { return nil }
+			return (vertex, fragment)
 		}
-		guard let vertex = library.makeFunction(name: "faceVertex"),
-			let fragment = library.makeFunction(name: "faceFragment")
-		else { throw SoftFaceError.shaderMissing }
+		let precompiled = (try? device.makeDefaultLibrary(bundle: .main)).flatMap(functions(in:))
+		let runtime =
+			try precompiled ?? functions(in: device.makeLibrary(source: GazeCompanionShader.source, options: nil))
+		guard let (vertex, fragment) = runtime else { throw SoftFaceError.shaderMissing }
 		let descriptor = MTLRenderPipelineDescriptor()
 		descriptor.vertexFunction = vertex
 		descriptor.fragmentFunction = fragment

@@ -14,8 +14,8 @@ struct ExportBodies {
 		for white in [false, true] {
 			var source = GazeCompanionShader.source
 			for (original, replacement) in [
-				("float feature = max(eyes, smile) * front;", "float feature = 0;"),
-				("encoded += glow;", "encoded += 0;"),
+				("feature = max(eyes, smile) * front;", "feature = 0.0;"),
+				("encoded += glow * float3(1.0);", "encoded += 0;"),
 				("float shellAlpha = clamp(uniforms.viewport.w + rim * 0.16, 0.0, 1.0);", "float shellAlpha = 1;"),
 				(
 					"return float4(encoded * alpha, alpha);",
@@ -49,9 +49,13 @@ struct ExportBodies {
 			guard let encoder = command.makeRenderCommandEncoder(descriptor: pass) else {
 				throw NSError(domain: "Gaze.ToolbarAssets", code: 3)
 			}
-			let uniforms: [SIMD4<Float>] = [.init(0, 0, 1, 0), .zero, .zero, .init(Float(size), Float(size), 0, 1)]
+			// SoftFaceUniforms carries the CPU-computed transform rows the shader reads. The
+			// body is flat-coloured (expression zeroed), so only the white variant gets a tint.
+			var uniforms = SoftFaceUniforms(
+				pose: GazeCompanionPose(), size: CGSize(width: size, height: size), opacity: 1)
+			uniforms.expression = .zero
 			encoder.setRenderPipelineState(state)
-			uniforms.withUnsafeBytes { encoder.setFragmentBytes($0.baseAddress!, length: $0.count, index: 0) }
+			encoder.setFragmentBytes(&uniforms, length: MemoryLayout<SoftFaceUniforms>.stride, index: 0)
 			encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
 			encoder.endEncoding()
 			command.commit()

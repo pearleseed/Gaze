@@ -232,7 +232,9 @@ extension LockScreenLight {
 		}
 
 		static func render(size: CGSize, scale: CGFloat, notch: CGRect?) -> CGImage? {
-			guard size.width > 0, size.height > 0, scale > 0 else { return nil }
+			guard size.width.isFinite, size.height.isFinite, scale.isFinite,
+				size.width > 0, size.height > 0, scale > 0
+			else { return nil }
 			// The light reaches about seven percent of the short side inwards.
 			let reach = min(size.width, size.height) * 0.07
 			let effectiveScale = max(0.25, scale * LockScreenLight.glowRenderScale)

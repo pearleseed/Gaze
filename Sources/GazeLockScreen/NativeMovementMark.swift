@@ -311,7 +311,7 @@ package struct NativeMovementMark: View {
 	}
 
 	/// Follow the light keeps its head still, so it needs a pose of its own: the eyes
-	/// sweep one way and back on the same 3.2 second loop the other actions use.
+	/// sweep one way and back over a single 2.55 second pulse.
 	///
 	/// Timed from when the prompt appeared rather than from the clock, so the sweep
 	/// starts where a turn or a nod would start instead of joining the loop at whatever
