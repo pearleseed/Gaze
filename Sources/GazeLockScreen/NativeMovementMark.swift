@@ -197,6 +197,7 @@ package struct NativeMovementMark: View {
 
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 	@State private var playback: GazeCompanionPlayback?
+	@State private var isSettled = false
 
 	/// The drawn head overscales itself, so this does too — swapping one mark for the
 	/// other should not change how large it reads in the panel.
@@ -207,12 +208,47 @@ package struct NativeMovementMark: View {
 		let look: CGFloat?
 	}
 
+	private struct SettlementKey: Equatable {
+		let startedAt: Double?
+		let motion: GazeFaceMotion
+		let look: CGFloat?
+		let canAnimate: Bool
+	}
+
+	package static func shouldRunTimeline(canAnimate: Bool, isSettled: Bool) -> Bool {
+		canAnimate && !isSettled
+	}
+
+	package static func settleDuration(for motion: GazeFaceMotion, look: CGFloat?) -> Double? {
+		if look != nil { return 2.55 }
+		if motion == .returnToCenter { return 0.24 }
+		return GazeCompanionPresentation.notch.duration(for: motion)
+	}
+
+	package static func isPlaybackSettled(
+		_ playback: GazeCompanionPlayback, look: CGFloat?, at time: TimeInterval
+	) -> Bool {
+		guard let duration = settleDuration(for: playback.motion, look: look) else { return false }
+		return time >= playback.startedAt + duration
+	}
+
 	package var body: some View {
 		let key = PlaybackKey(motion: motion, look: look)
-		TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !canAnimate)) { context in
-			NativeGlyph(face: pose(at: context.date.timeIntervalSinceReferenceDate).face, tint: colour.glyphTint)
+		TimelineView(
+			.animation(
+				minimumInterval: 1.0 / 60,
+				paused: !Self.shouldRunTimeline(canAnimate: canAnimate, isSettled: isSettled))
+		) { context in
+			let face =
+				isSettled
+				? motion.stillPose
+				: pose(at: context.date.timeIntervalSinceReferenceDate).face
+			NativeGlyph(face: face, tint: colour.glyphTint)
 		}
 		.scaleEffect(Self.overscale)
+		.onChange(of: key) {
+			isSettled = false
+		}
 		.task(id: key) {
 			let time = Date.timeIntervalSinceReferenceDate
 			if playback != nil {
@@ -220,6 +256,15 @@ package struct NativeMovementMark: View {
 			} else {
 				playback = GazeCompanionPlayback(motion: motion, at: time, presentation: .notch)
 			}
+			isSettled = false
+		}
+		.task(id: SettlementKey(startedAt: playback?.startedAt, motion: motion, look: look, canAnimate: canAnimate)) {
+			guard canAnimate, let playback,
+				let duration = Self.settleDuration(for: playback.motion, look: look)
+			else { return }
+			let remaining = max(0, duration - (Date.timeIntervalSinceReferenceDate - playback.startedAt) + 0.04)
+			do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+			isSettled = true
 		}
 		.accessibilityElement(children: .ignore)
 		.accessibilityHidden(false)

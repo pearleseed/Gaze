@@ -40,8 +40,6 @@ package struct NotchCapsule: View {
 	}
 
 	@Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-	@Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-	@Environment(\.colorSchemeContrast) private var contrast
 	@Environment(\.notchReduceMotion) private var previewReduceMotion
 	/// Shared morph space for the panel's glass pieces, so splits and rejoins reshape
 	/// rather than swap. Visuals, shapes and timings are unchanged; this only coordinates.
@@ -89,113 +87,86 @@ package struct NotchCapsule: View {
 		// the glassEffectID identities while layout and timings stay as they are.
 		GlassEffectContainer(spacing: 12) {
 			ZStack(alignment: .top) {
-				// Grows downward out of the cutout and retracts back into it. Collapsed, the
-				// shape is exactly the notch's height, so it is completely hidden behind the
-				// physical cutout — nothing appears or disappears, it emerges.
-				// The bar is always drawn in the attached and island modes. The ear flank
-				// draws its own flanking silhouette instead (see earBody), and the
-				// dynamic island draws its own floating capsule (see dynamicBody).
-				//
-				// Island mode used to draw the island *instead* of it, which left the padlock
-				// standing on bare menu bar with nothing behind it — the chip's ground is the
-				// bar, and taking the bar away took the ground with it. The bar is the notch;
-				// the island is a thing the notch hands down. Both, always.
 				if isEarFlank {
-					earBody
+					NotchEarFlankView(
+						model: model,
+						notchInset: notchInset,
+						cutoutWidth: cutoutWidth,
+						expanded: expanded,
+						isCompactPhase: isCompactPhase,
+						reduceMotion: reduceMotion,
+						panelGlass: panelGlass)
 				} else if isDynamicIsland {
-					dynamicBody
+					NotchDynamicIslandView(
+						model: model,
+						notchInset: notchInset,
+						expanded: expanded,
+						isCompactPhase: isCompactPhase,
+						reduceMotion: reduceMotion,
+						panelGlass: panelGlass)
 				} else {
-					background
-						.glassEffectID("panel", in: panelGlass)
-						.glassEffectUnion(id: "panel", namespace: panelGlass)
-						.glassEffectTransition(.identity)
-						// Widened by the flare on each side, not narrowed by it.
-						//
-						// `NotchPanelShape` insets its body to leave room for the flares, so
-						// passing `backgroundWidth` straight through made the panel's body 2×12pt
-						// narrower than it had been — the walls moved inward and the panel stopped
-						// lining up with the cutout. Adding the flare back on means the body stays
-						// exactly `backgroundWidth` and the wings extend beyond it, which is what
-						// "flared" is supposed to mean.
-						.frame(
-							width: (expanded && usesCompactBar ? compactBarWidth : backgroundWidth) + flareRadius * 2,
-							height: expanded
-								? (isIsland ? restingBarHeight : currentHeight)
-								: notchInset)
-				}
+					// Grows downward out of the cutout and retracts back into it. Collapsed, the
+					// shape is exactly the notch's height, so it is completely hidden behind the
+					// physical cutout — nothing appears or disappears, it emerges.
+					//
+					// Island mode used to draw the island *instead* of it, which left the padlock
+					// standing on bare menu bar with nothing behind it — the chip's ground is the
+					// bar, and taking the bar away took the ground with it. The bar is the notch;
+					// the island is a thing the notch hands down. Both, always.
+					NotchAttachedBackgroundView(
+						model: model,
+						shape: panelShape,
+						width: (expanded && usesCompactBar ? compactBarWidth : backgroundWidth) + flareRadius * 2,
+						height: expanded ? (isIsland ? restingBarHeight : currentHeight) : notchInset,
+						barIsTheDrop: barIsTheDrop,
+						panelGlass: panelGlass)
 
-				// Always in the hierarchy while this is island mode, shown or not.
-				//
-				// It used to be inserted the moment scanning began, so its offset and scale were
-				// already at their final values when it appeared — it popped into place with no
-				// travel at all, while the attached panel got the full spring. Keeping the view
-				// mounted and animating a *value* is what gives both shapes the same timing.
-				if model.shape == .island {
-					islandBody.glassEffectID("island", in: panelGlass)
-						.glassEffectTransition(.materialize)
-						.frame(width: islandWidth, height: islandHeight)
-						// The mark rides *inside* the island rather than being positioned against
-						// the window. Drawn separately it stayed at its final place while the
-						// island travelled, so the two came apart mid-animation and the glyph
-						// hung below a panel that had not arrived yet.
-						.overlay { content.frame(width: glyphSide, height: glyphSide) }
-						.overlay(alignment: .bottom) {
-							challengeCaption
-								.padding(.horizontal, 10)
-								.padding(.bottom, 14)
-						}
-						.scaleEffect(islandIsOut || reduceMotion ? 1 : 0.96, anchor: .top)
-						.offset(y: islandIsOut || reduceMotion ? 0 : islandHiddenOffset)
-						.opacity(islandIsOut ? 1 : 0)
-						.padding(.top, notchInset + Self.islandGap)
-						.animation(
-							reduceMotion
-								? nil
-								: (islandIsOut ? NotchAnimation.islandExpand : NotchAnimation.retract),
-							value: islandIsOut)
-				}
-
-				// Locked: a padlock beside the cutout, at menu bar height.
-				//
-				// It used to hang below the notch on a stub of panel, which is the one place it
-				// could not go — the drop is the *active* state, so a resting padlock sitting in
-				// it said the panel was doing something when it was doing nothing. Notch apps
-				// put a resting indicator in the screen either side of the housing instead, and
-				// that is space this window already covers.
-				// The padlock stays closed for the wait: pending shows the waiting words in the
-				// drop and the same padlock shut where it has sat all along. Only the confirmed
-				// unlock opens it.
-				if !isEarFlank && !isDynamicIsland {
-					lockChip
-						// Always positioned against the *resting* bar, never the panel.
-						//
-						// This used `backgroundWidth`, which is the resting bar while compact and
-						// the full window once a panel drops — so the padlock slid outward the
-						// moment scanning began, ending up further left than the ear it had been
-						// sitting in. The bar it belongs to does not move, so neither should it.
-						.frame(width: compactBarWidth, alignment: .leading)
-						.opacity(expanded ? 1 : 0)
-						.transition(.opacity)
-				}
-
-				if showsDrop && !isIsland && !isEarFlank && !isDynamicIsland {
-					VStack(spacing: 9) {
-						content
-							.frame(width: glyphSide, height: glyphSide)
-						challengeCaption
-							.padding(.horizontal, 16)
+					// Always in the hierarchy while this is island mode, shown or not.
+					//
+					// It used to be inserted the moment scanning began, so its offset and scale were
+					// already at their final values when it appeared — it popped into place with no
+					// travel at all, while the attached panel got the full spring. Keeping the view
+					// mounted and animating a *value* is what gives both shapes the same timing.
+					if model.shape == .island {
+						NotchIslandPanelView(
+							model: model,
+							width: islandWidth,
+							height: islandHeight,
+							glyphSide: glyphSide,
+							topPadding: notchInset + Self.islandGap,
+							hiddenOffset: islandHiddenOffset,
+							isOut: islandIsOut,
+							isCompactPhase: isCompactPhase,
+							reduceMotion: reduceMotion,
+							panelGlass: panelGlass)
 					}
-					.animation(reduceMotion ? nil : NotchAnimation.feedback, value: model.phase.captionText)
-					// Centred in the solid band — not the whole window (whose top third is
-					// behind the cutout) and not the whole visible drop (whose lower part
-					// fades to clear, which would dissolve the glyph along with it).
-					.padding(.top, glyphTop)
-					.opacity(expanded ? 1 : 0)
-					.scaleEffect(expanded || reduceMotion ? 1 : 0.94, anchor: .top)
-					// Out before the panel is, so the panel never closes over a glyph that
-					// is still solid — that overlap is what made the retract look like two
-					// separate events instead of one.
-					.animation(reduceMotion ? nil : NotchAnimation.feedback, value: expanded)
+
+					// Locked: a padlock beside the cutout, at menu bar height.
+					//
+					// It used to hang below the notch on a stub of panel, which is the one place it
+					// could not go — the drop is the *active* state, so a resting padlock sitting in
+					// it said the panel was doing something when it was doing nothing. Notch apps
+					// put a resting indicator in the screen either side of the housing instead, and
+					// that is space this window already covers.
+					// The padlock stays closed for the wait: pending shows the waiting words in the
+					// drop and the same padlock shut where it has sat all along. Only the confirmed
+					// unlock opens it.
+					NotchLockChipView(
+						model: model,
+						earWidth: earWidth,
+						restingBarHeight: restingBarHeight,
+						compactBarWidth: compactBarWidth,
+						expanded: expanded)
+
+					if showsDrop && !isIsland {
+						NotchDropOverlayView(
+							model: model,
+							glyphSide: glyphSide,
+							glyphTop: glyphTop,
+							isCompactPhase: isCompactPhase,
+							expanded: expanded,
+							reduceMotion: reduceMotion)
+					}
 				}
 			}
 			.frame(width: width, height: height, alignment: .top)
@@ -217,25 +188,100 @@ package struct NotchCapsule: View {
 		(text as NSString).size(withAttributes: [.font: NSFont.systemFont(ofSize: size, weight: weight)]).width.rounded(
 			.up)
 	}
+}
 
-	internal var glassTint: Double {
+/// Phase-driven mark isolated in its own view so backdrop/brightness updates never re-evaluate it.
+internal struct NotchPhaseMarkView: View {
+	let model: NotchCapsuleModel
+	let side: CGFloat
+	let isCompactPhase: Bool
+
+	var body: some View {
+		NotchFaceMark(
+			phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
+			colour: model.animationColour, active: model.isExpanded && !isCompactPhase
+		)
+		.frame(width: side, height: side)
+	}
+}
+
+/// Drop glyph + caption overlay isolated from surface/backdrop observation.
+private struct NotchDropOverlayView: View {
+	let model: NotchCapsuleModel
+	let glyphSide: CGFloat
+	let glyphTop: CGFloat
+	let isCompactPhase: Bool
+	let expanded: Bool
+	let reduceMotion: Bool
+
+	var body: some View {
+		VStack(spacing: 9) {
+			NotchPhaseMarkView(model: model, side: glyphSide, isCompactPhase: isCompactPhase)
+			NotchChallengeCaptionView(model: model, reduceMotion: reduceMotion)
+				.padding(.horizontal, 16)
+		}
+		.animation(reduceMotion ? nil : NotchAnimation.feedback, value: model.phase.captionText)
+		// Centred in the solid band — not the whole window (whose top third is
+		// behind the cutout) and not the whole visible drop (whose lower part
+		// fades to clear, which would dissolve the glyph along with it).
+		.padding(.top, glyphTop)
+		.opacity(expanded ? 1 : 0)
+		.scaleEffect(expanded || reduceMotion ? 1 : 0.94, anchor: .top)
+		// Out before the panel is, so the panel never closes over a glyph that
+		// is still solid — that overlap is what made the retract look like two
+		// separate events instead of one.
+		.animation(reduceMotion ? nil : NotchAnimation.feedback, value: expanded)
+	}
+}
+
+/// Shared Solid / Frosted / Liquid Glass surface isolated from phase/caption observation.
+internal struct NotchStyledSurface<S: Shape>: View {
+	let model: NotchCapsuleModel
+	let shape: S
+	let outline: GlassOutline
+
+	private var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
+	private var glassTint: Double {
 		NotchGlass.semiTint(transparency: model.transparency, boost: lightWallpaperBoost)
 	}
 
+	var body: some View {
+		switch model.style {
+		case .normal:
+			shape.fill(.black)
+		case .semiLiquidGlass:
+			shape
+				.fill(.black.opacity(glassTint))
+				.background { shape.fill(.ultraThinMaterial) }
+		case .liquidGlass:
+			NotchLiquidSurface(model: model, shape: shape, outline: outline)
+		}
+	}
+}
+
+/// The Liquid Glass surface in any of the panel's shapes.
+///
+/// Drawn from the wallpaper when the controller has one: this window sits in the lock
+/// screen's own space, where `.glassEffect` samples nothing and renders as an opaque slab.
+/// The settings preview has no backdrop and a real window behind it, so it keeps the
+/// system glass. Reduce Transparency or Increase Contrast gets the solid panel.
+internal struct NotchLiquidSurface<S: Shape>: View {
+	let model: NotchCapsuleModel
+	let shape: S
+	let outline: GlassOutline
+
+	@Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+	@Environment(\.colorSchemeContrast) private var contrast
+
+	private var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
+
 	/// Liquid glass follows the Transparency slider too: clearer as it rises.
 	/// Scaled rather than direct, so full transparency stays a panel, not a hole.
-	internal var liquidTint: Double {
+	private var liquidTint: Double {
 		min(0.6, max(0, NotchGlass.liquidTint(boost: lightWallpaperBoost) * (1.2 - model.transparency)))
 	}
 
-	/// The Liquid Glass surface in any of the panel's shapes.
-	///
-	/// Drawn from the wallpaper when the controller has one: this window sits in the lock
-	/// screen's own space, where `.glassEffect` samples nothing and renders as an opaque slab.
-	/// The settings preview has no backdrop and a real window behind it, so it keeps the
-	/// system glass. Reduce Transparency or Increase Contrast gets the solid panel.
-	@ViewBuilder
-	internal func liquidSurface<S: Shape>(_ shape: S, outline: GlassOutline) -> some View {
+	var body: some View {
 		if reduceTransparency || contrast == .increased {
 			shape.fill(.black)
 				.overlay { shape.stroke(.white.opacity(0.18), lineWidth: 1).clipShape(shape) }
@@ -247,12 +293,16 @@ package struct NotchCapsule: View {
 				.clear.tint(.black.opacity(liquidTint)),
 				in: shape
 			)
-			.overlay { liquidEdge(over: shape) }
+			.overlay { NotchLiquidEdge(shape: shape) }
 		}
 	}
+}
 
-	/// Specular edge over liquid glass, so the clearer tint still reads as a panel.
-	internal func liquidEdge<S: Shape>(over shape: S) -> some View {
+/// Specular edge over liquid glass, so the clearer tint still reads as a panel.
+internal struct NotchLiquidEdge<S: Shape>: View {
+	let shape: S
+
+	var body: some View {
 		// The dark panel recipe from the macOS 27 Figma kit, kept to what reads on a tinted
 		// panel: light bands inside the top and bottom edges and thin side rims. Centred
 		// strokes clipped to the shape, so they sit inside like strokeBorder but work for
@@ -278,13 +328,4 @@ package struct NotchCapsule: View {
 		}
 		.allowsHitTesting(false)
 	}
-
-	/// Extra black mixed in when the wallpaper behind the panel is bright.
-	///
-	/// `lightBehind` was computed on every show — `WallpaperBrightness.isLight(on:)`, set
-	/// on the model, and then read by nothing at all. The whole point of measuring it is
-	/// this: over a pale wallpaper both glass styles wash out and a white glyph on them has
-	/// almost no contrast left. Only the two translucent styles use it; `.normal` is already
-	/// solid black and has nothing to gain.
-	internal var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
 }

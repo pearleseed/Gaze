@@ -1,5 +1,6 @@
 import AVFoundation
 import AppKit
+import GazeCore
 import GazeDesign
 import GazeRecognition
 import SwiftUI
@@ -602,5 +603,129 @@ struct NotchLogicTests {
 		}
 		#expect(overlay.currentWindowForTesting == nil)
 		#expect(!overlay.hasActiveTimerForTesting)
+	}
+
+	@Test func nativeMovementMarkPausesTimelineWhenSettledOrInactive() {
+		#expect(NativeMovementMark.shouldRunTimeline(canAnimate: false, isSettled: false) == false)
+		#expect(NativeMovementMark.shouldRunTimeline(canAnimate: true, isSettled: true) == false)
+		#expect(NativeMovementMark.shouldRunTimeline(canAnimate: true, isSettled: false) == true)
+	}
+
+	@Test func nativeMovementMarkSettlesNonLoopingPosesAndNeverFreezesLoopingMotions() {
+		// Looping motions (scanning, resting idle glance, and challenge demos) never settle.
+		let looping: [(GazeFaceMotion, CGFloat?)] = [
+			(.scanning, nil),
+			(.resting, nil),
+			(.turnLeft, nil),
+			(.turnRight, nil),
+			(.nod, nil),
+			(.blink, nil),
+			(.openMouth, nil),
+		]
+		for (motion, look) in looping {
+			#expect(NativeMovementMark.settleDuration(for: motion, look: look) == nil)
+			let playback = GazeCompanionPlayback(motion: motion, at: 10, presentation: .notch)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10) == false)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 1_000) == false)
+		}
+
+		// Non-looping motions settle after their duration / blend completes, and retargeting wakes immediately.
+		let settling: [(GazeFaceMotion, CGFloat?, Double)] = [
+			(.accepted, nil, 0.44),
+			(.rejected, nil, 0.80),
+			(.returnToCenter, nil, 0.24),
+			(.resting, 1, 2.55),
+			(.resting, -1, 2.55),
+		]
+		for (motion, look, duration) in settling {
+			#expect(NativeMovementMark.settleDuration(for: motion, look: look) == duration)
+			var playback = GazeCompanionPlayback(motion: motion, at: 10, presentation: .notch)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10) == false)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10 + duration - 0.01) == false)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: look, at: 10 + duration) == true)
+
+			// Retargeting to a looping motion wakes playback immediately.
+			playback.retarget(to: .turnLeft, at: 20)
+			#expect(NativeMovementMark.isPlaybackSettled(playback, look: nil, at: 20) == false)
+		}
+	}
+
+	@Test @MainActor func notchCapsuleModelCompletionAssignmentDoesNotTriggerObservation() {
+		let model = NotchCapsuleModel()
+		let invalidated = Mutex(false)
+		withObservationTracking {
+			_ = model.unlockAnimationCompletion
+		} onChange: {
+			invalidated.withLock { $0 = true }
+		}
+		model.unlockAnimationCompletion = (UUID(), {})
+		model.unlockAnimationCompletion = nil
+		#expect(invalidated.withLock { $0 } == false)
+	}
+
+	@Test @MainActor func notchCapsuleIsolatesSurfaceAndOverlayObservationAndRendersAllModes() throws {
+		let model = NotchCapsuleModel()
+		model.shape = .attached
+		model.glyphPlacement = .centred
+		model.style = .semiLiquidGlass
+		model.phase = .scanning
+		model.isExpanded = true
+
+		let panelShape = NotchPanelShape(topRadius: 17, bottomRadius: 36)
+		let surface = NotchStyledSurface(model: model, shape: panelShape, outline: .panel(panelShape))
+		let phaseMark = NotchPhaseMarkView(model: model, side: 112, isCompactPhase: false)
+		let caption = NotchChallengeCaptionView(model: model, reduceMotion: false)
+		let lockChip = NotchLockChipView(
+			model: model, earWidth: 36, restingBarHeight: 33, compactBarWidth: 252, expanded: true)
+
+		let surfaceInvalidated = Mutex(false)
+		withObservationTracking {
+			_ = surface.body
+		} onChange: {
+			surfaceInvalidated.withLock { $0 = true }
+		}
+		model.phase = .challenge(
+			prompt: "Turn your head left", symbol: "arrowshape.left.fill", hintX: -1, hintY: 0, pulses: false)
+		model.showsCaptions = false
+		#expect(surfaceInvalidated.withLock { $0 } == false)
+
+		let overlayInvalidated = Mutex(false)
+		withObservationTracking {
+			_ = phaseMark.body
+			_ = caption.body
+			_ = lockChip.body
+		} onChange: {
+			overlayInvalidated.withLock { $0 = true }
+		}
+		model.lightBehind = true
+		model.transparency = 0.75
+		model.style = .liquidGlass
+		let context = try #require(
+			CGContext(
+				data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 16,
+				space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+		let cgImage = try #require(context.makeImage())
+		model.backdrop = GlassBackdrop(image: cgImage, scale: 1, size: CGSize(width: 4, height: 4))
+		#expect(overlayInvalidated.withLock { $0 } == false)
+
+		// Exercise NotchCapsule across all shapes, styles, and compact/dropped phases (barIsTheDrop true & false).
+		let hostingView = NSHostingView(
+			rootView: NotchCapsule(
+				model: model, width: 280, height: 200, notchInset: 32, cutoutWidth: 180, hasNotch: true))
+		hostingView.frame = NSRect(x: 0, y: 0, width: 280, height: 200)
+		for shape in [Preferences.PanelShape.attached, .island, .dynamicIsland] {
+			model.shape = shape
+			for style in [Preferences.NotchStyle.normal, .semiLiquidGlass, .liquidGlass] {
+				model.style = style
+				for phase in [NotchCapsuleModel.Phase.locked, .scanning, .unlocked] {
+					model.phase = phase
+					hostingView.layoutSubtreeIfNeeded()
+				}
+			}
+		}
+		model.shape = .attached
+		model.glyphPlacement = .ear
+		model.phase = .scanning
+		hostingView.layoutSubtreeIfNeeded()
 	}
 }

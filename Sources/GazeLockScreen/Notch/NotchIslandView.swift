@@ -35,12 +35,6 @@ extension NotchCapsule {
 
 	internal static var islandGap: CGFloat { IslandMetrics.gap }
 
-	/// A rounded card hanging below the housing, the way Apple Pay's drops from the
-	/// Dynamic Island — a continuous squircle, never a wide slab.
-	private var islandShape: RoundedRectangle {
-		RoundedRectangle(cornerRadius: min(28, islandHeight * 0.32), style: .continuous)
-	}
-
 	/// One dimension, used for both.
 	/// As wide as the housing it comes out of.
 	///
@@ -61,279 +55,16 @@ extension NotchCapsule {
 	///
 	internal var islandHiddenOffset: CGFloat { -12 }
 
-	/// Nebulark's gradient: black at the top running into green at the bottom.
-	///
-	/// Green only ever appears while the island is doing something — it has no resting
-	/// state — so this keeps the rule the rest of the app follows, that green means Gaze
-	/// and nothing else, while taking the look he built.
-	/// Two gradients, not one, because they were two jobs sharing a stop list.
-	///
-	/// Turning the green down also turned the *black* down — the stops ran from black at the
-	/// top to green at the bottom, so the bottom of the panel had nothing dark left in it and
-	/// the glass simply showed the wallpaper through. Over a bright desktop the island came
-	/// out pale blue.
-	///
-	/// The dark keeps the panel legible from top to bottom. The green is a separate wash on
-	/// top of it, so it can be dialled to a hint without taking the ground with it.
-	private var islandTint: LinearGradient {
-		LinearGradient(
-			stops: [
-				.init(color: .black.opacity(0.94 + lightWallpaperBoost), location: 0),
-				.init(color: .black.opacity(0.90 + lightWallpaperBoost), location: 0.45),
-				.init(color: .black.opacity(0.84 + lightWallpaperBoost), location: 1),
-			],
-			startPoint: .top,
-			endPoint: .bottom)
-	}
-
-	/// A hint, at the bottom, and nowhere else.
-	private var islandGreen: LinearGradient {
-		LinearGradient(
-			stops: [
-				.init(color: .clear, location: 0.42),
-				.init(color: Theme.faceID.opacity(0.05), location: 0.72),
-				.init(color: Theme.faceID.opacity(0.15), location: 1),
-			],
-			startPoint: .top,
-			endPoint: .bottom)
-	}
-
 	internal var flareRadius: CGFloat {
 		min(17, max(0, usesCompactBar ? restingBarHeight - notchInset : visibleHeight) / 2.4)
 	}
 
-	private var shape: NotchPanelShape {
+	internal var panelShape: NotchPanelShape {
 		NotchPanelShape(topRadius: flareRadius, bottomRadius: cornerRadius)
 	}
 
 	/// The visible screen either side of the cutout, in whichever shape is currently drawn.
-	private var earWidth: CGFloat { max(0, (compactBarWidth - cutoutWidth) / 2) }
-
-	private var showsChallengeCaption: Bool {
-		model.showsCaptions && model.phase.captionText != nil
-	}
-
-	private var hidesReturnCaption: Bool {
-		model.phase.isReturningToRest && !reduceMotion
-	}
-
-	internal var challengeCaption: some View {
-		ZStack {
-			if showsChallengeCaption, let prompt = model.phase.captionText {
-				HStack(spacing: 5) {
-					if let symbol = model.phase.captionSymbol {
-						Image(systemName: symbol)
-							.font(.system(size: 10, weight: .semibold))
-							// The words beside it already animate on change; without this the
-							// glyph was the one thing that cut. Directional rather than magic:
-							// a movement prompt and a rejection share no shape to morph.
-							.contentTransition(.symbolEffect(.replace.downUp))
-							.accessibilityHidden(true)
-					}
-					Text(prompt)
-						.font(.system(size: 11, weight: .medium))
-						.multilineTextAlignment(.center)
-						.lineLimit(2)
-						.fixedSize(horizontal: false, vertical: true)
-				}
-				.foregroundStyle(.white)
-				.opacity(hidesReturnCaption || !model.showsCaptions ? 0 : 1)
-				// Always hidden: GazeFaceMark already announces this same text, so
-				// exposing the caption would read every state twice.
-				.accessibilityHidden(true)
-				.id(prompt)
-				.transition(
-					.asymmetric(
-						insertion: .move(edge: .bottom).combined(with: .opacity),
-						removal: .move(edge: .top).combined(with: .opacity)))
-			}
-		}
-	}
-
-	/// The detached island.
-	///
-	/// Honours Style, which it did not before: the fill was hardcoded, so choosing Normal or
-	/// Liquid Glass changed the bar above the island and left the island itself identical.
-	/// A style setting that visibly applies to one half of the panel is worse than none.
-	///
-	/// Nebulark's green stays in every style — it is the island's own identity rather than a
-	/// property of the material, and it is the one thing that makes this shape *this* shape.
-	@ViewBuilder
-	internal var islandBody: some View {
-		if model.style == .liquidGlass {
-			// Glass has no fill to hang a backing off: the ultra-thin backing and the green
-			// wash over it were what made this a flat grey slab with murky green at the
-			// bottom. The green stays as light along the lower rim instead.
-			liquidSurface(islandShape, outline: .rounded(islandShape.cornerSize.width))
-				.shadow(color: .black.opacity(0.3), radius: 18, y: 8)
-				.overlay { islandGlow }
-		} else {
-			islandShape
-				.fill(islandFill)
-				.background { islandBacking.shadow(color: .black.opacity(0.35), radius: 18, y: 8) }
-				.overlay { islandShape.fill(islandGreen).blendMode(.sourceAtop) }
-				.overlay { islandEdge }
-		}
-	}
-
-	/// Nebulark's green on glass: a soft glow at the bottom edge, not a fill.
-	private var islandGlow: some View {
-		islandShape
-			.strokeBorder(Theme.faceID.opacity(0.45), lineWidth: 2)
-			.blur(radius: 4)
-			.mask {
-				LinearGradient(
-					stops: [.init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
-					startPoint: .top, endPoint: .bottom)
-			}
-			.clipShape(islandShape)
-			.allowsHitTesting(false)
-	}
-
-	/// Liquid glass gets the specular edge; Solid and Frosted get a hairline.
-	@ViewBuilder
-	private var islandEdge: some View {
-		if model.style == .liquidGlass {
-			liquidEdge(over: islandShape)
-		} else {
-			islandShape.strokeBorder(.white.opacity(0.10), lineWidth: 0.5)
-		}
-	}
-
-	/// The island's own colour, at the density the chosen style asks for.
-	private var islandFill: Color {
-		switch model.style {
-		case .normal:
-			return .black
-		case .semiLiquidGlass:
-			return .black.opacity(
-				NotchGlass.semiTint(transparency: model.transparency, boost: lightWallpaperBoost))
-		case .liquidGlass:
-			return .black.opacity(liquidTint)
-		}
-	}
-
-	/// A blur behind the translucent styles, and nothing behind the solid one.
-	@ViewBuilder
-	private var islandBacking: some View {
-		if model.style == .normal {
-			islandShape.fill(.black)
-		} else {
-			islandShape.fill(.ultraThinMaterial)
-		}
-	}
-
-	/// The panel body.
-	///
-	/// Three styles, chosen in Settings: solid black, or black at a chosen opacity over a
-	/// blurred material. The material is applied here rather than relying on `.glassEffect`
-	/// to sample the wallpaper — this window lives in its own SkyLight space, so there is
-	/// nothing behind it in the compositor for a material to blur, and unbacked glass falls
-	/// back to a pale grey slab on a dark lock screen.
-	internal var background: some View {
-		Group {
-			switch model.style {
-			case .normal:
-				// Genuinely opaque, and genuinely *un-faded*.
-				//
-				// This used to be masked to clear at the bottom like the other two, which
-				// meant the one style whose whole promise is "solid black, indistinguishable
-				// from the cutout" was neither solid nor black below its first third. It
-				// looked washed next to the glass styles it was supposed to contrast with.
-				shape.fill(.black)
-
-			case .semiLiquidGlass:
-				// Dark, with the wallpaper's light coming through a blur. The slider moves
-				// how much — across a range you can actually see.
-				//
-				// The tint ran 0.55…0.90, a 35% band at the dark end, so dragging the
-				// slider from one stop to the other changed almost nothing and the control
-				// read as broken. It runs nearly the whole way now.
-				shape
-					.fill(.black.opacity(glassTint))
-					.background { shape.fill(.ultraThinMaterial) }
-					.mask { fade }
-
-			case .liquidGlass:
-				// The real macOS 26 material — it refracts and picks up what is behind
-				// it rather than just being a dark tint over a blur.
-				liquidSurface(shape, outline: .panel(shape))
-					.mask { fade }
-			}
-		}
-	}
-
-	/// Fades to clear toward the bottom, so a glass panel has no visible end and reads as
-	/// the notch extending rather than a rectangle stuck under it.
-	///
-	/// Only while it is extending. The resting bar sits inside the menu bar band, where a
-	/// fade has nothing to resolve into — it just softens the one edge that should be as
-	/// crisp as the housing it continues, and every other notch app's bar is crisp there.
-	private var fade: some View {
-		// Applied only when this shape *is* the panel that hangs below the housing.
-		//
-		// In island and ear modes the background is the resting bar and nothing more — the
-		// island is a separate object below it, and on the ear nothing drops at all. A
-		// gradient meant for a tall panel was dissolving the bottom third of a shape exactly
-		// one notch tall, so the bar came out visibly shorter than the housing beside it.
-		// Stating the condition positively is what stops this needing fixing once per mode.
-		let stops: [Gradient.Stop] =
-			barIsTheDrop
-			? [
-				.init(color: .black, location: 0),
-				.init(color: .black, location: 0.36),
-				.init(color: .black.opacity(0.72), location: 0.55),
-				.init(color: .black.opacity(0.38), location: 0.76),
-				.init(color: .black.opacity(0.12), location: 0.92),
-				.init(color: .clear, location: 1),
-			]
-			: [
-				.init(color: .black, location: 0),
-				.init(color: .black, location: 1),
-			]
-		return LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom)
-	}
-
-	/// The padlock, in the screen beside the cutout.
-	///
-	/// A bare glyph, with nothing behind it.
-	///
-	/// It used to sit in a circle — `black 0.55` over `.ultraThinMaterial`, ringed in white.
-	/// Every one of those layers was working against it: a translucent dark fill laid over a
-	/// band that is *already* black comes out **lighter** than its surroundings, so the
-	/// container read as a grey disc stuck onto the notch, and the ring drew a hard outline
-	/// around the blob. It looked applied, not built in.
-	///
-	/// The band it stands on is the panel's own black, so there is nothing to separate the
-	/// glyph from — it can simply be drawn into the bar. That is the whole difference
-	/// between a status indicator and a sticker.
-	internal var lockChip: some View {
-		Image(systemName: model.phase == .unlocked ? "lock.open.fill" : "lock.fill")
-			.accessibilityLabel(model.phase.markAccessibilityLabel)
-			.font(.system(size: 11, weight: .semibold))
-			// White, not green. This is the menu bar's own vocabulary — the padlock beside
-			// the cutout is a status glyph like the ones to its right, and those are never
-			// coloured. Green was borrowed from a confirmation panel that no longer exists.
-			.foregroundStyle(.white)
-			// The shackle morphs rather than the glyph swapping, so it reads as one padlock
-			// opening rather than two icons exchanged.
-			.contentTransition(.symbolEffect(.replace.magic(fallback: .replace.downUp)))
-			// The one mechanical beat in an otherwise smooth sequence: a lock lets go all at
-			// once.
-			.symbolEffect(.bounce.up, options: .speed(0.9), value: model.phase == .unlocked)
-			// No chip behind it.
-			//
-			// It briefly had one, added when the resting panel was hidden behind the housing
-			// and the padlock was left standing on bare wallpaper with nothing to read
-			// against. Now that the panel is back to full width, the glyph stands on the
-			// panel's own black again — and a translucent dark chip laid over black comes out
-			// *lighter* than what surrounds it, which is what made it look like a sticker
-			// pasted next to the notch rather than part of it.
-			//
-			// Optically centred in the bar it stands on, lip included — centring it on the
-			// housing alone pushed it up against the top edge once the bar grew.
-			.frame(width: earWidth, height: restingBarHeight)
-	}
+	internal var earWidth: CGFloat { max(0, (compactBarWidth - cutoutWidth) / 2) }
 
 	/// Flush with the cutout while resting, the full drop once it is scanning.
 	///
@@ -396,7 +127,7 @@ extension NotchCapsule {
 
 	/// True when the background shape is the panel that hangs below the housing, rather than
 	/// just the bar the padlock sits on.
-	private var barIsTheDrop: Bool { showsDrop && !isIsland }
+	internal var barIsTheDrop: Bool { showsDrop && !isIsland }
 
 	/// Whether anything drops out of the notch at all.
 	///
@@ -428,12 +159,303 @@ extension NotchCapsule {
 		}
 		return notchInset + max(6, (visibleHeight - glyphSide - Self.captionBand) / 2)
 	}
+}
 
-	internal var content: some View {
-		NotchFaceMark(
-			phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
-			colour: model.animationColour, active: model.isExpanded && !isCompactPhase
-		)
-		.frame(width: glyphSide, height: glyphSide)
+/// Phase-driven caption below the mark, isolated from surface/backdrop observation.
+internal struct NotchChallengeCaptionView: View {
+	let model: NotchCapsuleModel
+	let reduceMotion: Bool
+
+	private var showsChallengeCaption: Bool {
+		model.showsCaptions && model.phase.captionText != nil
+	}
+
+	private var hidesReturnCaption: Bool {
+		model.phase.isReturningToRest && !reduceMotion
+	}
+
+	var body: some View {
+		ZStack {
+			if showsChallengeCaption, let prompt = model.phase.captionText {
+				HStack(spacing: 5) {
+					if let symbol = model.phase.captionSymbol {
+						Image(systemName: symbol)
+							.font(.system(size: 10, weight: .semibold))
+							// The words beside it already animate on change; without this the
+							// glyph was the one thing that cut. Directional rather than magic:
+							// a movement prompt and a rejection share no shape to morph.
+							.contentTransition(.symbolEffect(.replace.downUp))
+							.accessibilityHidden(true)
+					}
+					Text(prompt)
+						.font(.system(size: 11, weight: .medium))
+						.multilineTextAlignment(.center)
+						.lineLimit(2)
+						.fixedSize(horizontal: false, vertical: true)
+				}
+				.foregroundStyle(.white)
+				.opacity(hidesReturnCaption || !model.showsCaptions ? 0 : 1)
+				// Always hidden: GazeFaceMark already announces this same text, so
+				// exposing the caption would read every state twice.
+				.accessibilityHidden(true)
+				.id(prompt)
+				.transition(
+					.asymmetric(
+						insertion: .move(edge: .bottom).combined(with: .opacity),
+						removal: .move(edge: .top).combined(with: .opacity)))
+			}
+		}
+	}
+}
+
+/// The detached island panel: surface isolated from glyph/caption observation.
+internal struct NotchIslandPanelView: View {
+	let model: NotchCapsuleModel
+	let width: CGFloat
+	let height: CGFloat
+	let glyphSide: CGFloat
+	let topPadding: CGFloat
+	let hiddenOffset: CGFloat
+	let isOut: Bool
+	let isCompactPhase: Bool
+	let reduceMotion: Bool
+	let panelGlass: Namespace.ID
+
+	private var islandShape: RoundedRectangle {
+		RoundedRectangle(cornerRadius: min(28, height * 0.32), style: .continuous)
+	}
+
+	var body: some View {
+		NotchIslandSurfaceView(model: model, shape: islandShape)
+			.glassEffectID("island", in: panelGlass)
+			.glassEffectTransition(.materialize)
+			.frame(width: width, height: height)
+			// The mark rides *inside* the island rather than being positioned against
+			// the window. Drawn separately it stayed at its final place while the
+			// island travelled, so the two came apart mid-animation and the glyph
+			// hung below a panel that had not arrived yet.
+			.overlay { NotchPhaseMarkView(model: model, side: glyphSide, isCompactPhase: isCompactPhase) }
+			.overlay(alignment: .bottom) {
+				NotchChallengeCaptionView(model: model, reduceMotion: reduceMotion)
+					.padding(.horizontal, 10)
+					.padding(.bottom, 14)
+			}
+			.scaleEffect(isOut || reduceMotion ? 1 : 0.96, anchor: .top)
+			.offset(y: isOut || reduceMotion ? 0 : hiddenOffset)
+			.opacity(isOut ? 1 : 0)
+			.padding(.top, topPadding)
+			.animation(
+				reduceMotion
+					? nil
+					: (isOut ? NotchAnimation.islandExpand : NotchAnimation.retract),
+				value: isOut)
+	}
+}
+
+/// The detached island's surface, reading only style/transparency/backdrop/lightBehind.
+private struct NotchIslandSurfaceView: View {
+	let model: NotchCapsuleModel
+	let shape: RoundedRectangle
+
+	private var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
+
+	/// A hint, at the bottom, and nowhere else.
+	private var islandGreen: LinearGradient {
+		LinearGradient(
+			stops: [
+				.init(color: .clear, location: 0.42),
+				.init(color: Theme.faceID.opacity(0.05), location: 0.72),
+				.init(color: Theme.faceID.opacity(0.15), location: 1),
+			],
+			startPoint: .top,
+			endPoint: .bottom)
+	}
+
+	var body: some View {
+		if model.style == .liquidGlass {
+			// Glass has no fill to hang a backing off: the ultra-thin backing and the green
+			// wash over it were what made this a flat grey slab with murky green at the
+			// bottom. The green stays as light along the lower rim instead.
+			NotchLiquidSurface(model: model, shape: shape, outline: .rounded(shape.cornerSize.width))
+				.shadow(color: .black.opacity(0.3), radius: 18, y: 8)
+				.overlay { islandGlow }
+		} else {
+			shape
+				.fill(islandFill)
+				.background { islandBacking.shadow(color: .black.opacity(0.35), radius: 18, y: 8) }
+				.overlay { shape.fill(islandGreen).blendMode(.sourceAtop) }
+				.overlay { shape.strokeBorder(.white.opacity(0.10), lineWidth: 0.5) }
+		}
+	}
+
+	/// Nebulark's green on glass: a soft glow at the bottom edge, not a fill.
+	private var islandGlow: some View {
+		shape
+			.strokeBorder(Theme.faceID.opacity(0.45), lineWidth: 2)
+			.blur(radius: 4)
+			.mask {
+				LinearGradient(
+					stops: [.init(color: .clear, location: 0.55), .init(color: .black, location: 1)],
+					startPoint: .top, endPoint: .bottom)
+			}
+			.clipShape(shape)
+			.allowsHitTesting(false)
+	}
+
+	/// The island's own colour, at the density the chosen style asks for.
+	private var islandFill: Color {
+		switch model.style {
+		case .normal:
+			return .black
+		case .semiLiquidGlass:
+			return .black.opacity(
+				NotchGlass.semiTint(transparency: model.transparency, boost: lightWallpaperBoost))
+		case .liquidGlass:
+			return .black.opacity(
+				min(0.6, max(0, NotchGlass.liquidTint(boost: lightWallpaperBoost) * (1.2 - model.transparency))))
+		}
+	}
+
+	/// A blur behind the translucent styles, and nothing behind the solid one.
+	@ViewBuilder
+	private var islandBacking: some View {
+		if model.style == .normal {
+			shape.fill(.black)
+		} else {
+			shape.fill(.ultraThinMaterial)
+		}
+	}
+}
+
+/// The attached/resting bar background, isolated from phase/caption observation.
+///
+/// Only wraps translucent drop styles in the fade `.mask` when `barIsTheDrop` is true;
+/// resting bars skip the opaque mask pass altogether.
+internal struct NotchAttachedBackgroundView: View {
+	let model: NotchCapsuleModel
+	let shape: NotchPanelShape
+	let width: CGFloat
+	let height: CGFloat
+	let barIsTheDrop: Bool
+	let panelGlass: Namespace.ID
+
+	private var lightWallpaperBoost: Double { model.lightBehind ? 0.22 : 0 }
+	private var glassTint: Double {
+		NotchGlass.semiTint(transparency: model.transparency, boost: lightWallpaperBoost)
+	}
+
+	var body: some View {
+		surface
+			.glassEffectID("panel", in: panelGlass)
+			.glassEffectUnion(id: "panel", namespace: panelGlass)
+			.glassEffectTransition(.identity)
+			// Widened by the flare on each side, not narrowed by it.
+			//
+			// `NotchPanelShape` insets its body to leave room for the flares, so
+			// passing `backgroundWidth` straight through made the panel's body 2×12pt
+			// narrower than it had been — the walls moved inward and the panel stopped
+			// lining up with the cutout. Adding the flare back on means the body stays
+			// exactly `backgroundWidth` and the wings extend beyond it, which is what
+			// "flared" is supposed to mean.
+			.frame(width: width, height: height)
+	}
+
+	@ViewBuilder
+	private var surface: some View {
+		switch model.style {
+		case .normal:
+			// Genuinely opaque, and genuinely *un-faded*.
+			//
+			// This used to be masked to clear at the bottom like the other two, which
+			// meant the one style whose whole promise is "solid black, indistinguishable
+			// from the cutout" was neither solid nor black below its first third. It
+			// looked washed next to the glass styles it was supposed to contrast with.
+			shape.fill(.black)
+
+		case .semiLiquidGlass:
+			// Dark, with the wallpaper's light coming through a blur. The slider moves
+			// how much — across a range you can actually see.
+			//
+			// The tint ran 0.55…0.90, a 35% band at the dark end, so dragging the
+			// slider from one stop to the other changed almost nothing and the control
+			// read as broken. It runs nearly the whole way now.
+			maskedDropSurface {
+				shape
+					.fill(.black.opacity(glassTint))
+					.background { shape.fill(.ultraThinMaterial) }
+			}
+
+		case .liquidGlass:
+			// The real macOS 26 material — it refracts and picks up what is behind
+			// it rather than just being a dark tint over a blur.
+			maskedDropSurface {
+				NotchLiquidSurface(model: model, shape: shape, outline: .panel(shape))
+			}
+		}
+	}
+
+	@ViewBuilder
+	private func maskedDropSurface<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+		if barIsTheDrop {
+			content().mask { fade }
+		} else {
+			content()
+		}
+	}
+
+	/// Fades to clear toward the bottom, so a glass panel has no visible end and reads as
+	/// the notch extending rather than a rectangle stuck under it.
+	///
+	/// Only while it is extending. The resting bar sits inside the menu bar band, where a
+	/// fade has nothing to resolve into — it just softens the one edge that should be as
+	/// crisp as the housing it continues, and every other notch app's bar is crisp there.
+	private var fade: some View {
+		LinearGradient(
+			stops: [
+				.init(color: .black, location: 0),
+				.init(color: .black, location: 0.36),
+				.init(color: .black.opacity(0.72), location: 0.55),
+				.init(color: .black.opacity(0.38), location: 0.76),
+				.init(color: .black.opacity(0.12), location: 0.92),
+				.init(color: .clear, location: 1),
+			],
+			startPoint: .top,
+			endPoint: .bottom)
+	}
+}
+
+/// The padlock in the screen beside the cutout, isolated from backdrop/caption observation.
+///
+/// A bare glyph, with nothing behind it.
+internal struct NotchLockChipView: View {
+	let model: NotchCapsuleModel
+	let earWidth: CGFloat
+	let restingBarHeight: CGFloat
+	let compactBarWidth: CGFloat
+	let expanded: Bool
+
+	var body: some View {
+		Image(systemName: model.phase == .unlocked ? "lock.open.fill" : "lock.fill")
+			.accessibilityLabel(model.phase.markAccessibilityLabel)
+			.font(.system(size: 11, weight: .semibold))
+			// White, not green. This is the menu bar's own vocabulary — the padlock beside
+			// the cutout is a status glyph like the ones to its right, and those are never
+			// coloured. Green was borrowed from a confirmation panel that no longer exists.
+			.foregroundStyle(.white)
+			// The shackle morphs rather than the glyph swapping, so it reads as one padlock
+			// opening rather than two icons exchanged.
+			.contentTransition(.symbolEffect(.replace.magic(fallback: .replace.downUp)))
+			// The one mechanical beat in an otherwise smooth sequence: a lock lets go all at
+			// once.
+			.symbolEffect(.bounce.up, options: .speed(0.9), value: model.phase == .unlocked)
+			// No chip behind it.
+			//
+			// Optically centred in the bar it stands on, lip included — centring it on the
+			// housing alone pushed it up against the top edge once the bar grew.
+			.frame(width: earWidth, height: restingBarHeight)
+			// Always positioned against the *resting* bar, never the panel.
+			.frame(width: compactBarWidth, alignment: .leading)
+			.opacity(expanded ? 1 : 0)
+			.transition(.opacity)
 	}
 }

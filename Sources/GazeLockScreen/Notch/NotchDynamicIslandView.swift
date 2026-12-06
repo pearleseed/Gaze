@@ -7,6 +7,16 @@ extension NotchCapsule {
 
 	/// A true floating capsule under the notch, on every Mac.
 	internal var isDynamicIsland: Bool { model.shape == .dynamicIsland }
+}
+
+/// Floating Dynamic Island capsule view, with surface observation isolated in `NotchStyledSurface`.
+internal struct NotchDynamicIslandView: View {
+	let model: NotchCapsuleModel
+	let notchInset: CGFloat
+	let expanded: Bool
+	let isCompactPhase: Bool
+	let reduceMotion: Bool
+	let panelGlass: Namespace.ID
 
 	private enum DynamicIslandMetrics {
 		static let restingWidth: CGFloat = 126
@@ -30,11 +40,6 @@ extension NotchCapsule {
 		static let successPulse = Animation.spring(response: 0.32, dampingFraction: 0.6)
 	}
 
-	// MARK: - Dynamic island body
-
-	/// Whether the island has something to say. Locked and pending rest as the
-	/// small capsule; scanning cannot tell whether a face is in frame yet, so it
-	/// opens — "Looking for you" is something to say.
 	private var isDynamicExpanded: Bool {
 		switch model.phase {
 		case .preparingCamera, .scanning, .challenge, .notRecognised, .spoofRejected, .unavailable: true
@@ -42,12 +47,6 @@ extension NotchCapsule {
 		}
 	}
 
-	/// The island's celebratory state.
-	///
-	/// `.unlocked` joins it only when the native animation is on: the island's resting
-	/// capsule is too small for the tick to read, so it grows for the unlock exactly as it
-	/// already grows for `.success`. Without the clips, `.unlocked` stays the resting
-	/// capsule it has always been.
 	private var isDynamicSuccess: Bool {
 		model.phase == .success
 			|| (model.phase == .unlocked && model.usesNativeAnimation
@@ -58,12 +57,6 @@ extension NotchCapsule {
 		model.phase == .success || model.phase == .unlocked
 	}
 
-	/// The open panel's headline. Challenge prompts arrive with their step count
-	/// as a " · N of M" suffix (see `outwardPrompt`), which splits into a title
-	/// and a step line; scanning and the rejections carry no step.
-	///
-	/// Ignores the caption setting on purpose: the island's whole job is to grow and carry
-	/// these words, and with captions off it stayed a small capsule while scanning.
 	private var dynamicTitle: String? {
 		switch model.phase {
 		case .challenge(let prompt, _, _, _, _, _) where !prompt.isEmpty:
@@ -98,48 +91,24 @@ extension NotchCapsule {
 		isDynamicExpanded ? DynamicIslandMetrics.activeHeight : DynamicIslandMetrics.restingHeight
 	}
 
-	/// Always a number, measured from the words when there are any.
-	///
-	/// It used to be nil with words showing so the capsule could hug them. SwiftUI cannot
-	/// interpolate between "hug" and a fixed width, so every open and close re-measured the
-	/// text each frame and the morph stuttered. A measured width animates as one value.
 	private var dynamicWidth: CGFloat {
 		guard isDynamicExpanded || isDynamicSuccess, let title = dynamicTitle else {
 			return isDynamicSuccess ? DynamicIslandMetrics.successWidth : DynamicIslandMetrics.restingWidth
 		}
-		var words = Self.textWidth(title, size: 13, weight: .semibold)
-		if let step = dynamicSubtitle { words += 6 + Self.textWidth(step, size: 12, weight: .medium) }
+		var words = NotchCapsule.textWidth(title, size: 13, weight: .semibold)
+		if let step = dynamicSubtitle {
+			words += 6 + NotchCapsule.textWidth(step, size: 12, weight: .medium)
+		}
 		words = min(words, DynamicIslandMetrics.maxWidth - 100)
 		let chrome = DynamicIslandMetrics.edgeInset * 2 + 20 + DynamicIslandMetrics.activeFaceSize + 20
-		// Success measures its word like any other title, with successWidth as the floor
-		// rather than the fixed size — a fixed size would clip a wider future caption.
 		let minimum = isDynamicSuccess ? DynamicIslandMetrics.successWidth : DynamicIslandMetrics.restingWidth
 		return min(DynamicIslandMetrics.maxWidth, max(minimum, (words + chrome).rounded(.up)))
 	}
 
-	/// One key for the morph, so a single spring drives size and radius together.
 	private var dynamicLayoutKey: String {
 		"\(isDynamicExpanded)-\(isDynamicSuccess)-\(dynamicTitle ?? "")"
 	}
 
-	/// A capsule honouring Style, the way the ear pill did.
-	@ViewBuilder
-	private var dynamicSilhouette: some View {
-		let shape = Capsule(style: .continuous)
-		switch model.style {
-		case .normal:
-			shape.fill(.black)
-		case .semiLiquidGlass:
-			shape
-				.fill(.black.opacity(glassTint))
-				.background { shape.fill(.ultraThinMaterial) }
-		case .liquidGlass:
-			liquidSurface(shape, outline: .capsule)
-		}
-	}
-
-	/// The glyph on the leading end: the movement's own symbol while a prompt is up,
-	/// otherwise the lock, opening on success.
 	private var dynamicGlyph: some View {
 		Image(systemName: model.phase.challengeSymbol ?? dynamicLockSymbol)
 			.accessibilityHidden(true)
@@ -152,17 +121,12 @@ extension NotchCapsule {
 			.frame(width: 20)
 	}
 
-	/// Success ends on a green checkmark in circle; every other state keeps the lock vocabulary.
 	private var dynamicLockSymbol: String {
 		if isDynamicSuccess { return "checkmark.circle.fill" }
 		return isDynamicUnlocked ? "lock.open.fill" : "lock.fill"
 	}
 
-	/// One row for every state: glyph, words when there are any, companion. Nothing is
-	/// swapped out between states — only the words come and go — so the companion's
-	/// renderer is never torn down and rebuilt mid-animation, which is what made the
-	/// morph stutter.
-	internal var dynamicBody: some View {
+	var body: some View {
 		HStack(spacing: 10) {
 			dynamicGlyph
 			if isDynamicExpanded || isDynamicSuccess, let title = dynamicTitle {
@@ -191,11 +155,9 @@ extension NotchCapsule {
 			} else {
 				Spacer(minLength: 0)
 			}
-			NotchFaceMark(
-				phase: model.phase, usesNativeAnimation: model.usesNativeAnimation,
-				colour: model.animationColour, active: model.isExpanded && !isCompactPhase
+			NotchPhaseMarkView(
+				model: model, side: DynamicIslandMetrics.activeFaceSize, isCompactPhase: isCompactPhase
 			)
-			.frame(width: DynamicIslandMetrics.activeFaceSize, height: DynamicIslandMetrics.activeFaceSize)
 			.scaleEffect(
 				isDynamicExpanded
 					? 1
@@ -203,7 +165,13 @@ extension NotchCapsule {
 		}
 		.padding(.horizontal, DynamicIslandMetrics.edgeInset)
 		.frame(width: dynamicWidth, height: dynamicHeight)
-		.background { dynamicSilhouette.glassEffectID("dynamic", in: panelGlass).glassEffectTransition(.identity) }
+		.background {
+			NotchStyledSurface(
+				model: model, shape: Capsule(style: .continuous), outline: .capsule
+			)
+			.glassEffectID("dynamic", in: panelGlass)
+			.glassEffectTransition(.identity)
+		}
 		// Words arriving mid-morph stay inside the capsule instead of spilling past it.
 		.clipShape(Capsule(style: .continuous))
 		// Animate the whole island as one layer, so size, radius and contents stay in step.

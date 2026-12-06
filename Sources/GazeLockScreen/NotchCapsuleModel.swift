@@ -207,6 +207,7 @@ package final class NotchCapsuleModel {
 	/// height, where it is hidden behind the cutout.
 	package var isExpanded = false
 	/// Scoped to one confirmed unlock so an earlier clip cannot dismiss a reused panel.
+	@ObservationIgnored
 	var unlockAnimationCompletion: (id: UUID, action: @MainActor @Sendable () -> Void)?
 
 	package init() {}
