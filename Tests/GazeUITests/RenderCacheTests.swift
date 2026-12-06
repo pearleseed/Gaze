@@ -123,8 +123,8 @@ struct RenderCacheTests {
 
 		let img1 = try #require(cache.image(for: primary))
 		#expect(renderCount == 1)
-		#expect(img1.width == 640)
-		#expect(img1.height == 400)
+		#expect(img1.width == 160)
+		#expect(img1.height == 100)
 		#expect(cache.count == 1)
 
 		// Repeat hit reuses cached CGImage without re-rendering
@@ -153,6 +153,18 @@ struct RenderCacheTests {
 		let shared1Repeat = try #require(LockScreenLight.cachedGlowImage(for: primary))
 		#expect(shared1 === shared1Repeat)
 		#expect(LockScreenLight.glowCacheCountForTesting == 1)
+	}
+
+	@Test @MainActor func lockScreenLightEvictsGlowCacheOnMemoryPressure() {
+		LockScreenLight.clearGlowCacheForTesting()
+		defer { LockScreenLight.clearGlowCacheForTesting() }
+
+		let key = LockScreenLight.GlowCacheKey(size: CGSize(width: 320, height: 200), scale: 2.0, notch: nil)
+		#expect(LockScreenLight.cachedGlowImage(for: key) != nil)
+		#expect(LockScreenLight.glowCacheCountForTesting == 1)
+
+		LockScreenLight.evictGlowCacheOnMemoryPressure()
+		#expect(LockScreenLight.glowCacheCountForTesting == 0)
 	}
 
 	@Test func pausedRenderStateDetectsChangesAcrossAllFields() {

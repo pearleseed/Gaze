@@ -43,10 +43,25 @@ package final class LockScreenLight {
 	private var restoringTo: Float?
 	private var rampTask: Task<Void, Never>?
 	private var rampGeneration = 0
+	private var memoryPressureSource: DispatchSourceMemoryPressure?
 
 	private init() {
 		// A quit mid-scan leaves the display maxed with nobody left to restore it.
 		restoreStrandedBrightness()
+		installMemoryPressureObserver()
+	}
+
+	private func installMemoryPressureObserver() {
+		let source = DispatchSource.makeMemoryPressureSource(
+			eventMask: [.warning, .critical], queue: .main)
+		source.setEventHandler { [weak self] in
+			MainActor.assumeIsolated {
+				guard let self, !self.isShowing else { return }
+				Self.evictGlowCacheOnMemoryPressure()
+			}
+		}
+		source.resume()
+		memoryPressureSource = source
 	}
 
 	/// The private API behind the brightness keys. Missing symbols mean silently

@@ -126,11 +126,17 @@ extension LockScreenLight {
 		}
 	}
 
+	package static let glowRenderScale: CGFloat = 0.25
+
 	private static let glowCIContext = CIContext(options: [.cacheIntermediates: false])
 	private static let glowCache = GlowCache(maxEntries: 2)
 
 	package static func cachedGlowImage(for key: GlowCacheKey) -> CGImage? {
 		glowCache.image(for: key)
+	}
+
+	package static func evictGlowCacheOnMemoryPressure() {
+		glowCache.removeAll()
 	}
 
 	package static func renderGlowImage(for key: GlowCacheKey) -> CGImage? {
@@ -226,17 +232,19 @@ extension LockScreenLight {
 		}
 
 		static func render(size: CGSize, scale: CGFloat, notch: CGRect?) -> CGImage? {
+			guard size.width > 0, size.height > 0, scale > 0 else { return nil }
 			// The light reaches about seven percent of the short side inwards.
 			let reach = min(size.width, size.height) * 0.07
-			let width = Int((size.width * scale).rounded())
-			let height = Int((size.height * scale).rounded())
-			guard width > 0, height > 0,
+			let effectiveScale = max(0.25, scale * LockScreenLight.glowRenderScale)
+			let pixelWidth = max(1, Int((size.width * effectiveScale).rounded()))
+			let pixelHeight = max(1, Int((size.height * effectiveScale).rounded()))
+			guard
 				let space = CGColorSpace(name: CGColorSpace.sRGB),
 				let context = CGContext(
-					data: nil, width: width, height: height, bitsPerComponent: 8,
+					data: nil, width: pixelWidth, height: pixelHeight, bitsPerComponent: 8,
 					bytesPerRow: 0, space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
 			else { return nil }
-			context.scaleBy(x: scale, y: scale)
+			context.scaleBy(x: effectiveScale, y: effectiveScale)
 			let rect = CGRect(origin: .zero, size: size)
 			var bypass = notch
 			if let raw = notch { bypass = raw.insetBy(dx: -2, dy: -2) }
@@ -254,7 +262,7 @@ extension LockScreenLight {
 					name: "CIGaussianBlur",
 					parameters: [
 						kCIInputImageKey: input.clampedToExtent(),
-						kCIInputRadiusKey: reach * 0.55 * scale,
+						kCIInputRadiusKey: reach * 0.55 * effectiveScale,
 					])?.outputImage?.cropped(to: input.extent)
 			else { return line }
 			return LockScreenLight.glowCIContext.createCGImage(blur, from: input.extent)
