@@ -83,13 +83,19 @@ package struct PasskeyStore: Sendable {
 	private static let credentialService = service + ".credential"
 	private static let attemptService = service + ".attempt"
 
+	private static let cachedAccessGroup: String? = {
+		guard let task = SecTaskCreateFromSelf(nil),
+			let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) as? [String]
+		else {
+			return nil
+		}
+		return groups.first(where: { $0.hasSuffix("." + service) })
+	}()
+
 	private let accessGroup: String
 
 	package init() throws {
-		guard let task = SecTaskCreateFromSelf(nil),
-			let groups = SecTaskCopyValueForEntitlement(task, "keychain-access-groups" as CFString, nil) as? [String],
-			let group = groups.first(where: { $0.hasSuffix("." + Self.service) })
-		else {
+		guard let group = Self.cachedAccessGroup else {
 			throw PasskeyError.unavailable
 		}
 		accessGroup = group
@@ -113,11 +119,39 @@ package struct PasskeyStore: Sendable {
 	}
 
 	package func credentials() throws -> [GazePasskey] {
-		try values(service: Self.credentialService).map {
-			try JSONDecoder().decode(Record.self, from: $0).credential
-		}.sorted {
-			($0.relyingParty, $0.username, $0.keychainAccount) < ($1.relyingParty, $1.username, $1.keychainAccount)
+		let decoder = JSONDecoder()
+		return try values(service: Self.credentialService).map {
+			try decoder.decode(Record.self, from: $0).credential
+		}.sorted(by: Self.areOrdered)
+	}
+
+	package func credentials(forIDs ids: [Data]) throws -> [GazePasskey] {
+		try Self.credentials(forIDs: ids) { account in
+			try read(service: Self.credentialService, account: account)
 		}
+	}
+
+	static func credentials(
+		forIDs ids: [Data],
+		read: (String) throws -> Data?
+	) throws -> [GazePasskey] {
+		guard !ids.isEmpty else { return [] }
+		let decoder = JSONDecoder()
+		var seen = Set<Data>()
+		var matches: [GazePasskey] = []
+		for id in ids where seen.insert(id).inserted {
+			guard let data = try read(id.base64EncodedString()) else { continue }
+			let record = try decoder.decode(Record.self, from: data)
+			if record.credential.id == id {
+				matches.append(record.credential)
+			}
+		}
+		return matches.sorted(by: areOrdered)
+	}
+
+	private static func areOrdered(_ lhs: GazePasskey, _ rhs: GazePasskey) -> Bool {
+		(lhs.relyingParty, lhs.username, lhs.keychainAccount)
+			< (rhs.relyingParty, rhs.username, rhs.keychainAccount)
 	}
 
 	package func remove(_ credential: GazePasskey) throws {
@@ -169,10 +203,25 @@ package struct PasskeyStore: Sendable {
 	}
 
 	func checkExclusions(_ excluded: [Data], relyingParty: String) throws {
+		try Self.checkExclusions(excluded, relyingParty: relyingParty) { account in
+			try read(service: Self.credentialService, account: account)
+		}
+	}
+
+	static func checkExclusions(
+		_ excluded: [Data],
+		relyingParty: String,
+		read: (String) throws -> Data?
+	) throws {
 		guard !excluded.isEmpty else { return }
-		let excludedIDs = Set(excluded)
-		if try credentials().contains(where: { $0.relyingParty == relyingParty && excludedIDs.contains($0.id) }) {
-			throw PasskeyError.excluded
+		let decoder = JSONDecoder()
+		var seen = Set<Data>()
+		for id in excluded where seen.insert(id).inserted {
+			guard let data = try read(id.base64EncodedString()) else { continue }
+			let record = try decoder.decode(Record.self, from: data)
+			if record.credential.id == id && record.credential.relyingParty == relyingParty {
+				throw PasskeyError.excluded
+			}
 		}
 	}
 

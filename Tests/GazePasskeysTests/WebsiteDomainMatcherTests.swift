@@ -75,4 +75,17 @@ struct WebsiteDomainMatcherTests {
 			#expect(!WebsiteDomainMatcher.isSameRegistrableDomain(invalid, "example.com"))
 		}
 	}
+
+	@Test func precomputedTargetDomainMatchesIsSameRegistrableDomain() {
+		let target = WebsiteDomainMatcher.registrableDomain(for: "login.example.co.uk")
+		#expect(WebsiteDomainMatcher.isSameRegistrableDomain(host: "app.example.co.uk", targetDomain: target) == true)
+		#expect(WebsiteDomainMatcher.isSameRegistrableDomain(host: "evil.example.org", targetDomain: target) == false)
+		#expect(
+			WebsiteDomainMatcher.isSameRegistrableDomain(
+				host: "tenant1.github.io",
+				targetDomain: WebsiteDomainMatcher.registrableDomain(for: "tenant2.github.io")
+			) == false
+		)
+		#expect(WebsiteDomainMatcher.isSameRegistrableDomain(host: "app.example.co.uk", targetDomain: nil) == false)
+	}
 }

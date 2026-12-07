@@ -10,11 +10,14 @@ extension WebsitePasswordStore {
 		includeRelated: Bool
 	) -> [Match] {
 		let exactHost = WebsitePasswordSite.host(fromInput: host) ?? host
+		let targetDomain = includeRelated ? WebsiteDomainMatcher.registrableDomain(for: exactHost) : nil
 		return accounts.compactMap { account in
 			if account.host == exactHost {
 				return Match(account: account, matchKind: .exact)
 			}
-			if includeRelated, WebsiteDomainMatcher.isSameRegistrableDomain(account.host, exactHost) {
+			if let targetDomain,
+				WebsiteDomainMatcher.isSameRegistrableDomain(host: account.host, targetDomain: targetDomain)
+			{
 				return Match(account: account, matchKind: .related)
 			}
 			return nil
@@ -22,8 +25,7 @@ extension WebsitePasswordStore {
 			if lhs.matchKind != rhs.matchKind {
 				return lhs.matchKind == .exact
 			}
-			return (lhs.account.host, lhs.account.username, lhs.account.id.uuidString)
-				< (rhs.account.host, rhs.account.username, rhs.account.id.uuidString)
+			return areAccountsOrdered(lhs.account, rhs.account)
 		}
 	}
 
@@ -36,7 +38,9 @@ extension WebsitePasswordStore {
 			return try local.candidates(matchingHost: host, includeRelated: includeRelated)
 		}
 		// Restrict metadata to matching hosts before touching matching face profiles.
-		let ranked = Self.rankMatches(try accounts(keychain: keychain), forHost: host, includeRelated: includeRelated)
+		let ranked = Self.rankMatches(
+			try unsortedAccounts(keychain: keychain), forHost: host, includeRelated: includeRelated)
+		let decoder = JSONDecoder()
 		var profilesByFaceID: [UUID: PasskeyProfile?] = [:]
 		return try ranked.filter { match in
 			let account = match.account
@@ -44,7 +48,7 @@ extension WebsitePasswordStore {
 			if let cached = profilesByFaceID[account.faceID] {
 				profile = cached
 			} else {
-				profile = try self.profile(for: account.faceID, keychain: keychain)
+				profile = try self.profile(for: account.faceID, keychain: keychain, decoder: decoder)
 				profilesByFaceID[account.faceID] = profile
 			}
 			guard let profile else { return false }
@@ -122,15 +126,38 @@ extension WebsitePasswordStore {
 		}
 	}
 
-	internal func accounts(keychain: any WebsiteKeychainClient) throws -> [WebsitePasswordAccount] {
-		try keychain.allGenericMetadata(service: Self.passwordService).map { data in
-			try JSONDecoder().decode(WebsitePasswordAccount.self, from: data)
-		}.sorted { ($0.host, $0.username, $0.id.uuidString) < ($1.host, $1.username, $1.id.uuidString) }
+	internal func unsortedAccounts(keychain: any WebsiteKeychainClient) throws -> [WebsitePasswordAccount] {
+		let decoder = JSONDecoder()
+		return try keychain.allGenericMetadata(service: Self.passwordService).map { data in
+			try decoder.decode(WebsitePasswordAccount.self, from: data)
+		}
 	}
 
-	internal func profile(for faceID: UUID, keychain: any WebsiteKeychainClient) throws -> PasskeyProfile? {
+	internal func accounts(keychain: any WebsiteKeychainClient) throws -> [WebsitePasswordAccount] {
+		try unsortedAccounts(keychain: keychain).sorted(by: Self.areAccountsOrdered)
+	}
+
+	internal static func areAccountsOrdered(_ lhs: WebsitePasswordAccount, _ rhs: WebsitePasswordAccount) -> Bool {
+		if lhs.host != rhs.host { return lhs.host < rhs.host }
+		if lhs.username != rhs.username { return lhs.username < rhs.username }
+		return isOrderedBefore(lhs.id, rhs.id)
+	}
+
+	private static func isOrderedBefore(_ lhs: UUID, _ rhs: UUID) -> Bool {
+		withUnsafeBytes(of: lhs.uuid) { lhsBytes in
+			withUnsafeBytes(of: rhs.uuid) { rhsBytes in
+				lhsBytes.lexicographicallyPrecedes(rhsBytes)
+			}
+		}
+	}
+
+	internal func profile(
+		for faceID: UUID,
+		keychain: any WebsiteKeychainClient,
+		decoder: JSONDecoder = JSONDecoder()
+	) throws -> PasskeyProfile? {
 		try keychain.readFace(service: Self.faceService, account: faceID.uuidString).map {
-			let profile = try JSONDecoder().decode(PasskeyProfile.self, from: $0)
+			let profile = try decoder.decode(PasskeyProfile.self, from: $0)
 			guard profile.face.id == faceID else { throw WebsitePasswordError.changed }
 			return profile
 		}

@@ -48,7 +48,11 @@ package struct PasskeyService {
 		}
 		let profileID = try profile().id
 		let allowedIDs = Set(request.allowedCredentials)
-		return try store.credentials().filter {
+		let candidates =
+			request.allowedCredentials.isEmpty
+			? try store.credentials()
+			: try store.credentials(forIDs: request.allowedCredentials)
+		return candidates.filter {
 			$0.matches(relyingParty: request.relyingPartyIdentifier, profileID: profileID, allowedIDs: allowedIDs)
 		}
 	}

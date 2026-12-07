@@ -207,7 +207,10 @@ private func makeFixtureProfile(
 		  "face": {
 		    "id": "\(faceID.uuidString)",
 		    "name": "\(name)",
-		    "prints": [],
+		    "prints": [
+		      {"values": [0.5, 0.5, 0.5, 0.5], "source": "coreml:test"},
+		      {"values": [0.6, 0.4, 0.5, 0.5], "source": "coreml:test"}
+		    ],
 		    "embedder": "coreml:test",
 		    "cameraID": "built-in-test",
 		    "enrolledAt": 0,
@@ -292,7 +295,7 @@ struct WebsitePasswordTests {
 		#expect(roundTripped.hasTOTP == true)
 	}
 
-	@Test func matchRankingPlacesExactHostsBeforeRelatedHosts() {
+	@Test func matchRankingPlacesExactHostsBeforeRelatedHosts() throws {
 		let face = UUID()
 		let profile = UUID()
 		let exact = WebsitePasswordAccount(
@@ -318,6 +321,17 @@ struct WebsitePasswordTests {
 			[tenantA, tenantB], forHost: "alice.github.io", includeRelated: true)
 		#expect(sharedMatches.map(\.account.id) == [tenantA.id])
 		#expect(sharedMatches.map(\.matchKind) == [.exact])
+
+		// Same host and username break ties deterministically by UUID big-endian order (matching uuidString).
+		let lowID = try #require(UUID(uuidString: "00000000-0000-0000-0000-000000000009"))
+		let highID = try #require(UUID(uuidString: "00000000-0000-0000-0000-00000000000A"))
+		let lowAccount = WebsitePasswordAccount(
+			id: lowID, host: "tie.example.com", username: "same", faceID: face, profileID: profile, revision: UUID())
+		let highAccount = WebsitePasswordAccount(
+			id: highID, host: "tie.example.com", username: "same", faceID: face, profileID: profile, revision: UUID())
+		let tied = WebsitePasswordStore.rankMatches(
+			[highAccount, lowAccount], forHost: "tie.example.com", includeRelated: false)
+		#expect(tied.map(\.account.id) == [lowID, highID])
 	}
 
 	@Test func legacyLocalFillStorageIndexDecodesWithoutTOTPSecretIDAndKeepsPassword() throws {
@@ -792,5 +806,178 @@ struct WebsitePasswordTests {
 		#expect(
 			try store.totpCode(afterVerifying: upgradedLegacy, host: "legacy.example.com", at: checkDate)?.code
 				== "287082")
+	}
+
+	@Test func localFillStorageSplitsFaceprintsOutOfIndexAndMigratesLegacyEmbeddedFaces() throws {
+		let vault = InMemoryLocalFillVault()
+		let lockDir = FileManager.default.temporaryDirectory.appendingPathComponent(
+			"gaze-lock-test-\(UUID().uuidString)", isDirectory: true)
+		try FileManager.default.createDirectory(at: lockDir, withIntermediateDirectories: true)
+		defer { try? FileManager.default.removeItem(at: lockDir) }
+
+		let legacyProfile = try makeFixtureProfile(name: "Legacy")
+		let secondProfile = try makeFixtureProfile(name: "Second")
+		let storage = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { face in
+			face.id == legacyProfile.face.id ? legacyProfile : secondProfile
+		}
+
+		let account = WebsitePasswordAccount(
+			id: UUID(),
+			host: "app.example.com",
+			username: "alex",
+			faceID: legacyProfile.face.id,
+			profileID: legacyProfile.id,
+			revision: UUID()
+		)
+		let secretID = UUID()
+		let profileData = try JSONEncoder().encode(legacyProfile)
+		let profileJSON = try #require(String(bytes: profileData, encoding: .utf8))
+		let accountData = try JSONEncoder().encode(account)
+		let accountJSON = try #require(String(bytes: accountData, encoding: .utf8))
+		let legacyIndexJSON = """
+			{
+			  "entries": [
+			    {
+			      "account": \(accountJSON),
+			      "secretID": "\(secretID.uuidString)"
+			    }
+			  ],
+			  "faces": [\(profileJSON)]
+			}
+			"""
+		vault.seedRaw(Data(legacyIndexJSON.utf8), for: "fill-index-v1-website")
+		try vault.store("s3cr3t", as: "fill-secret-v1-website-\(secretID.uuidString)")
+
+		// Legacy index still lists, reads profile, and fills password seamlessly.
+		#expect(try storage.list().map(\.account) == [account])
+		#expect(try storage.profile(for: account, target: "app.example.com").id == legacyProfile.id)
+		#expect(try storage.password(afterVerifying: account, target: "app.example.com") == "s3cr3t")
+
+		// If index write fails while migrating legacy embedded faces, newly written face/secret blobs roll back.
+		vault.setFailStoreKeyPrefix("fill-index-v1-website")
+		#expect(throws: InMemoryLocalFillVault.SimulatedStoreError.self) {
+			try storage.save(
+				target: "other.example.org",
+				username: "sam",
+				password: "pw2",
+				totp: .keep,
+				face: secondProfile.face,
+				replacing: nil
+			)
+		}
+		vault.setFailStoreKeyPrefix(nil)
+		#expect(!vault.allKeys().contains { $0.hasPrefix("fill-face-v1-") })
+		#expect(vault.allKeys().filter { $0.hasPrefix("fill-secret-v1-") }.count == 1)
+
+		// Saving a new entry migrates faceprints out of the index blob into per-profile `fill-face-v1-website-*` keys.
+		try storage.save(
+			target: "other.example.org",
+			username: "sam",
+			password: "pw2",
+			totp: .keep,
+			face: secondProfile.face,
+			replacing: nil
+		)
+
+		let rawIndex = try #require(vault.rawBlob(for: "fill-index-v1-website"))
+		let json = try #require(String(bytes: rawIndex, encoding: .utf8))
+		#expect(!json.contains("\"prints\""))
+		let expectedLegacyFaceKey = "fill-face-v1-website-\(legacyProfile.id.uuidString)"
+		let expectedSecondFaceKey = "fill-face-v1-website-\(secondProfile.id.uuidString)"
+		#expect(vault.allKeys().contains(expectedLegacyFaceKey))
+		#expect(vault.allKeys().contains(expectedSecondFaceKey))
+
+		// Metadata queries and secret fills never load `fill-face-v1-*` blobs.
+		let loadedKeys = Mutex<[String]>([])
+		vault.setOnLoad { key in
+			loadedKeys.withLock { $0.append(key) }
+		}
+		let listings = try storage.list()
+		#expect(listings.count == 2)
+		#expect(listings.allSatisfy { $0.canFill })
+		#expect(try storage.candidates(matchingHost: "app.example.com").map(\.account) == [account])
+		#expect(try storage.password(afterVerifying: account, target: "app.example.com") == "s3cr3t")
+		#expect(loadedKeys.withLock { $0 }.allSatisfy { !$0.hasPrefix("fill-face-v1-") })
+		vault.setOnLoad(nil)
+
+		// Profile loading fetches the per-profile face blob and preserves its prints.
+		let fetchedProfile = try storage.profile(for: account, target: "app.example.com")
+		#expect(fetchedProfile.id == legacyProfile.id)
+		#expect(fetchedProfile.face.prints.count == 2)
+
+		// Saving another account with the same active face reuses its profileID.
+		try storage.save(
+			target: "reuse.example.net",
+			username: "alex",
+			password: "pw3",
+			totp: .keep,
+			face: legacyProfile.face,
+			replacing: nil
+		)
+		let reusedAccount = try #require(try storage.candidates(matchingHost: "reuse.example.net").first?.account)
+		#expect(reusedAccount.profileID == legacyProfile.id)
+
+		// If a face's `fill-face-v1-*` blob is missing on disk, saving re-enrolls a fresh profile cleanly.
+		let replacementProfile = try makeFixtureProfile(id: UUID(), faceID: secondProfile.face.id, name: "Replaced")
+		let reEnrollStorage = LocalFillStorage(scope: .website, vault: vault, lockDirectory: lockDir) { _ in
+			replacementProfile
+		}
+		try vault.remove(expectedSecondFaceKey)
+		try reEnrollStorage.save(
+			target: "reenroll.example.org",
+			username: "sam2",
+			password: "pw4",
+			totp: .keep,
+			face: secondProfile.face,
+			replacing: nil
+		)
+		let reEnrolled = try #require(
+			try reEnrollStorage.candidates(matchingHost: "reenroll.example.org", includeRelated: false).first?.account)
+		#expect(reEnrolled.profileID == replacementProfile.id)
+		#expect(vault.allKeys().contains("fill-face-v1-website-\(replacementProfile.id.uuidString)"))
+
+		// Revoking one face removes only that face's `fill-face-v1-*` blob after updating the index.
+		try reEnrollStorage.revokeFaces([legacyProfile.face.id])
+		#expect(!vault.allKeys().contains(expectedLegacyFaceKey))
+		#expect(vault.allKeys().contains("fill-face-v1-website-\(replacementProfile.id.uuidString)"))
+		#expect(throws: WebsitePasswordError.changed) {
+			_ = try reEnrollStorage.profile(for: account, target: "app.example.com")
+		}
+		#expect(try reEnrollStorage.password(afterVerifying: reEnrolled, target: "reenroll.example.org") == "pw4")
+
+		// Removing the remaining accounts deletes their `fill-face-v1-*` blobs too.
+		try reEnrollStorage.remove(reEnrolled)
+		#expect(!vault.allKeys().contains("fill-face-v1-website-\(replacementProfile.id.uuidString)"))
+	}
+
+	@Test func keychainSaveSkipsPasswordReadWhenTOTPUntouchedAndRollsBackWhenTOTPSet() throws {
+		let keychain = InMemoryWebsiteKeychainClient()
+		let profile = try makeFixtureProfile()
+		let store = WebsitePasswordStore(keychainClient: keychain) { _ in profile }
+		let passwordService = "com.pearleseed.Gaze.WebsitePasswords.account"
+
+		try store.save(
+			website: "login.example.com", username: "alice", password: "pw1", face: profile.face, replacing: nil)
+		let initial = try #require(try store.list().first?.account)
+
+		let readServices = Mutex<[String]>([])
+		keychain.setOnRead { service, _ in
+			readServices.withLock { $0.append(service) }
+		}
+
+		// Updating password with .keep on an account without TOTP skips reading previousPasswordData.
+		try store.save(
+			website: "login.example.com", username: "alice", password: "pw2", totp: .keep, face: profile.face,
+			replacing: initial)
+		#expect(!readServices.withLock { $0 }.contains(passwordService))
+		let afterKeep = try #require(try store.list().first?.account)
+		#expect(try store.credential(afterVerifying: afterKeep, host: "login.example.com").password == "pw2")
+
+		// Updating password with .set(TOTP) reads previousPasswordData to preserve rollback capability.
+		readServices.withLock { $0.removeAll() }
+		try store.save(
+			website: "login.example.com", username: "alice", password: "pw3",
+			totp: .set("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"), face: profile.face, replacing: afterKeep)
+		#expect(readServices.withLock { $0 }.contains(passwordService))
 	}
 }

@@ -46,11 +46,13 @@ package enum WebsiteDomainMatcher {
 	}
 
 	package static func isSameRegistrableDomain(_ lhs: String, _ rhs: String) -> Bool {
-		guard let lhsDomain = registrableDomain(for: lhs),
-			let rhsDomain = registrableDomain(for: rhs)
-		else {
+		isSameRegistrableDomain(host: lhs, targetDomain: registrableDomain(for: rhs))
+	}
+
+	package static func isSameRegistrableDomain(host: String, targetDomain: String?) -> Bool {
+		guard let targetDomain, let hostDomain = registrableDomain(for: host) else {
 			return false
 		}
-		return lhsDomain == rhsDomain
+		return hostDomain == targetDomain
 	}
 }

@@ -51,9 +51,10 @@ package struct WebsitePasswordStore: Sendable {
 
 	package func list() throws -> [Listing] {
 		guard let keychain else { return try local.list() }
+		let decoder = JSONDecoder()
 		var profiles: [UUID: UUID] = [:]
 		for value in try keychain.faceValues(service: Self.faceService) {
-			let profile = try JSONDecoder().decode(PasskeyProfile.self, from: value)
+			let profile = try decoder.decode(PasskeyProfile.self, from: value)
 			profiles[profile.face.id] = profile.id
 		}
 		return try accounts(keychain: keychain).map { account in
@@ -142,19 +143,28 @@ package struct WebsitePasswordStore: Sendable {
 		keychain: any WebsiteKeychainClient
 	) throws {
 		let previousMetadata = try previous.metadata()
+		let willTouchTOTP =
+			switch totp {
+			case .keep, .clear: previous.hasTOTP
+			case .set: true
+			}
 		let newPasswordData: Data?
 		let previousPasswordData: Data?
 		if let password, !password.isEmpty {
-			guard
-				let existingData = try keychain.readData(
-					service: Self.passwordService,
-					account: previous.storageKey,
-					generic: previousMetadata
-				)
-			else {
-				throw WebsitePasswordError.changed
+			if willTouchTOTP {
+				guard
+					let existingData = try keychain.readData(
+						service: Self.passwordService,
+						account: previous.storageKey,
+						generic: previousMetadata
+					)
+				else {
+					throw WebsitePasswordError.changed
+				}
+				previousPasswordData = existingData
+			} else {
+				previousPasswordData = nil
 			}
-			previousPasswordData = existingData
 			newPasswordData = Data(password.utf8)
 		} else {
 			previousPasswordData = nil

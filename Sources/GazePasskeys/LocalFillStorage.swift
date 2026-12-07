@@ -45,16 +45,42 @@ package struct LocalFillStorage: Sendable {
 			totpSecretID = try container.decodeIfPresent(UUID.self, forKey: .totpSecretID)
 		}
 	}
+	private struct FaceRef: Codable, Equatable {
+		let faceID: UUID
+		let profileID: UUID
+	}
 	private struct Index: Codable {
 		var entries: [Entry] = []
 		var faces: [PasskeyProfile] = []
+		var faceRefs: [FaceRef]?
+
+		init(entries: [Entry] = [], faces: [PasskeyProfile] = [], faceRefs: [FaceRef]? = nil) {
+			self.entries = entries
+			self.faces = faces
+			self.faceRefs = faceRefs
+		}
+
+		init(from decoder: any Decoder) throws {
+			let container = try decoder.container(keyedBy: CodingKeys.self)
+			entries = try container.decodeIfPresent([Entry].self, forKey: .entries) ?? []
+			faces = try container.decodeIfPresent([PasskeyProfile].self, forKey: .faces) ?? []
+			faceRefs = try container.decodeIfPresent([FaceRef].self, forKey: .faceRefs)
+		}
 	}
 
-	private static let lock = NSLock()
+	private static let websiteLock = NSLock()
+	private static let applicationLock = NSLock()
 	private let scope: Scope
 	private let vault: any LocalFillVault
 	private let lockDirectory: URL
 	private let makeProfile: @Sendable (FaceEnrollment) throws -> PasskeyProfile
+
+	private var scopeLock: NSLock {
+		switch scope {
+		case .website: Self.websiteLock
+		case .application: Self.applicationLock
+		}
+	}
 
 	package init(scope: Scope) {
 		self.init(scope: scope, vault: LiveLocalFillVault())
@@ -77,6 +103,7 @@ package struct LocalFillStorage: Sendable {
 	private var indexKey: String { "fill-index-v1-\(scope.rawValue)" }
 	private func secretKey(_ id: UUID) -> String { "fill-secret-v1-\(scope.rawValue)-\(id.uuidString)" }
 	private func totpKey(_ id: UUID) -> String { "fill-totp-v1-\(scope.rawValue)-\(id.uuidString)" }
+	private func faceKey(_ profileID: UUID) -> String { "fill-face-v1-\(scope.rawValue)-\(profileID.uuidString)" }
 	private var lockFileURL: URL {
 		lockDirectory.appendingPathComponent("com.pearleseed.Gaze.local-fill-\(scope.rawValue).lock")
 	}
@@ -116,14 +143,19 @@ package struct LocalFillStorage: Sendable {
 		return WebsitePasswordStore.rankMatches(activeAccounts, forHost: host, includeRelated: includeRelated)
 	}
 
+	private func effectiveFaceRefs(in snapshot: Index) -> [FaceRef] {
+		snapshot.faceRefs ?? snapshot.faces.map { FaceRef(faceID: $0.face.id, profileID: $0.id) }
+	}
+
 	private func listings(for host: String?) throws -> [WebsitePasswordStore.Listing] {
 		let snapshot = try index()
+		let refs = effectiveFaceRefs(in: snapshot)
 		return snapshot.entries.lazy.filter { host == nil || $0.account.host == host }.map { entry in
 			let account = entry.account
 			return .init(
 				account: account,
-				canFill: snapshot.faces.contains {
-					$0.face.id == account.faceID && $0.id == account.profileID
+				canFill: refs.contains {
+					$0.faceID == account.faceID && $0.profileID == account.profileID
 				})
 		}.sorted { ($0.account.host, $0.account.username) < ($1.account.host, $1.account.username) }
 	}
@@ -136,7 +168,7 @@ package struct LocalFillStorage: Sendable {
 		face: FaceEnrollment,
 		replacing previous: WebsitePasswordAccount?
 	) throws {
-		try Self.lock.withLock {
+		try scopeLock.withLock {
 			try withFileLock {
 				var snapshot = try index()
 				let old = snapshot.entries.first(where: { $0.account == previous })
@@ -157,77 +189,84 @@ package struct LocalFillStorage: Sendable {
 					case .set(let rawSecret): try TOTPConfiguration.parse(rawSecret)
 					}
 
-				let profile: PasskeyProfile
-				if let existing = snapshot.faces.first(where: { $0.face.id == face.id }) {
-					profile = existing
-				} else {
-					do { profile = try makeProfile(face) } catch { throw WebsitePasswordError.faceUnavailable }
-					snapshot.faces.append(profile)
-				}
-
+				let previousRefs = effectiveFaceRefs(in: snapshot)
+				var refs = previousRefs
+				var rollbackKeys: [String] = []
 				let secretID: UUID
-				if let password, !password.isEmpty {
-					secretID = UUID()
-					try vault.store(password, as: secretKey(secretID))
-				} else if let old {
-					secretID = old.secretID
-				} else {
-					throw WebsitePasswordError.missingPassword
-				}
-
 				let totpSecretID: UUID?
-				switch totp {
-				case .keep:
-					totpSecretID = old?.totpSecretID
-				case .clear:
-					totpSecretID = nil
-				case .set:
-					guard let parsedTOTP else { throw TOTPError.invalidSecret }
-					let newTOTPID = UUID()
-					do {
-						try vault.store(parsedTOTP, as: totpKey(newTOTPID))
-					} catch {
-						if secretID != old?.secretID { try? vault.remove(secretKey(secretID)) }
-						throw error
-					}
-					totpSecretID = newTOTPID
-				}
+				do {
+					let profileID = try resolveProfileID(
+						for: face,
+						in: snapshot,
+						refs: &refs,
+						rollbackKeys: &rollbackKeys
+					)
 
-				let account = WebsitePasswordAccount(
-					id: previous?.id ?? UUID(),
-					host: target,
-					username: username,
-					faceID: face.id,
-					profileID: profile.id,
-					revision: UUID(),
-					hasTOTP: totpSecretID != nil
-				)
-				snapshot.entries.removeAll { $0.account.id == account.id }
-				snapshot.entries.append(Entry(account: account, secretID: secretID, totpSecretID: totpSecretID))
-				discardUnusedFaces(in: &snapshot)
-				do { try vault.store(snapshot, as: indexKey) } catch {
-					if secretID != old?.secretID { try? vault.remove(secretKey(secretID)) }
-					if let totpSecretID, totpSecretID != old?.totpSecretID { try? vault.remove(totpKey(totpSecretID)) }
+					if let password, !password.isEmpty {
+						secretID = UUID()
+						let key = secretKey(secretID)
+						try vault.store(password, as: key)
+						rollbackKeys.append(key)
+					} else if let old {
+						secretID = old.secretID
+					} else {
+						throw WebsitePasswordError.missingPassword
+					}
+
+					switch totp {
+					case .keep:
+						totpSecretID = old?.totpSecretID
+					case .clear:
+						totpSecretID = nil
+					case .set:
+						guard let parsedTOTP else { throw TOTPError.invalidSecret }
+						let newTOTPID = UUID()
+						let key = totpKey(newTOTPID)
+						try vault.store(parsedTOTP, as: key)
+						rollbackKeys.append(key)
+						totpSecretID = newTOTPID
+					}
+
+					let account = WebsitePasswordAccount(
+						id: previous?.id ?? UUID(),
+						host: target,
+						username: username,
+						faceID: face.id,
+						profileID: profileID,
+						revision: UUID(),
+						hasTOTP: totpSecretID != nil
+					)
+					snapshot.entries.removeAll { $0.account.id == account.id }
+					snapshot.entries.append(Entry(account: account, secretID: secretID, totpSecretID: totpSecretID))
+					let usedProfileIDs = Set(snapshot.entries.map(\.account.profileID))
+					refs.removeAll { !usedProfileIDs.contains($0.profileID) }
+					try storeMigratedIndex(&snapshot, refs: refs, rollbackKeys: &rollbackKeys)
+				} catch {
+					rollbackStoredKeys(rollbackKeys)
 					throw error
 				}
 				if let old, old.secretID != secretID { try? vault.remove(secretKey(old.secretID)) }
 				if let oldTOTPID = old?.totpSecretID, oldTOTPID != totpSecretID {
 					try? vault.remove(totpKey(oldTOTPID))
 				}
+				var cleanupError: (any Error)?
+				removeUnusedFaceBlobs(previousRefs: previousRefs, keptRefs: refs, firstError: &cleanupError)
 			}
 		}
 	}
 
 	package func remove(_ account: WebsitePasswordAccount) throws {
-		try Self.lock.withLock {
+		try scopeLock.withLock {
 			try withFileLock {
 				var snapshot = try index()
 				guard let record = snapshot.entries.first(where: { $0.account == account }) else {
 					throw WebsitePasswordError.changed
 				}
+				let previousRefs = effectiveFaceRefs(in: snapshot)
 				snapshot.entries.removeAll { $0.account == account }
-				discardUnusedFaces(in: &snapshot)
-				try vault.store(snapshot, as: indexKey)
+				let usedProfileIDs = Set(snapshot.entries.map(\.account.profileID))
+				let remainingRefs = previousRefs.filter { usedProfileIDs.contains($0.profileID) }
+				try commitMigratedIndex(&snapshot, refs: remainingRefs)
 				var removalError: (any Error)?
 				do { try vault.remove(secretKey(record.secretID)) } catch { removalError = error }
 				if let totpSecretID = record.totpSecretID {
@@ -235,39 +274,52 @@ package struct LocalFillStorage: Sendable {
 						if removalError == nil { removalError = error }
 					}
 				}
+				removeUnusedFaceBlobs(previousRefs: previousRefs, keptRefs: remainingRefs, firstError: &removalError)
 				if let removalError { throw removalError }
 			}
 		}
 	}
 
 	package func revokeFaces(_ ids: Set<UUID>?) throws {
-		try Self.lock.withLock {
+		try scopeLock.withLock {
 			try withFileLock {
 				var snapshot = try index()
-				let previousCount = snapshot.faces.count
-				snapshot.faces.removeAll { ids?.contains($0.face.id) ?? true }
-				if snapshot.faces.count != previousCount { try vault.store(snapshot, as: indexKey) }
+				let previousRefs = effectiveFaceRefs(in: snapshot)
+				let remainingRefs = previousRefs.filter { !(ids?.contains($0.faceID) ?? true) }
+				guard !snapshot.faces.isEmpty || remainingRefs.count != previousRefs.count else { return }
+				try commitMigratedIndex(&snapshot, refs: remainingRefs)
+				var removalError: (any Error)?
+				removeUnusedFaceBlobs(previousRefs: previousRefs, keptRefs: remainingRefs, firstError: &removalError)
+				if let removalError { throw removalError }
 			}
 		}
 	}
 
 	package func profile(for account: WebsitePasswordAccount, target: String) throws -> PasskeyProfile {
-		try active(account, target: target, in: index()).1
+		let snapshot = try index()
+		_ = try activeRef(account, target: target, in: snapshot)
+		let loaded =
+			try vault.load(PasskeyProfile.self, from: faceKey(account.profileID))
+			?? snapshot.faces.first(where: { $0.id == account.profileID && $0.face.id == account.faceID })
+		guard let profile = loaded, profile.id == account.profileID, profile.face.id == account.faceID else {
+			throw WebsitePasswordError.changed
+		}
+		return profile
 	}
 
 	package func password(afterVerifying account: WebsitePasswordAccount, target: String) throws -> String {
-		let (entry, _) = try active(account, target: target, in: index())
+		let entry = try activeRef(account, target: target, in: index())
 		guard let password = try vault.load(String.self, from: secretKey(entry.secretID)), !password.isEmpty else {
 			throw WebsitePasswordError.changed
 		}
-		_ = try active(account, target: target, in: index())
+		_ = try activeRef(account, target: target, in: index())
 		return password
 	}
 
 	package func totp(afterVerifying account: WebsitePasswordAccount, target: String, at date: Date = Date()) throws
 		-> TOTPCode?
 	{
-		let (entry, _) = try active(account, target: target, in: index())
+		let entry = try activeRef(account, target: target, in: index())
 		guard let totpSecretID = entry.totpSecretID else {
 			if account.hasTOTP { throw WebsitePasswordError.changed }
 			return nil
@@ -275,23 +327,104 @@ package struct LocalFillStorage: Sendable {
 		guard let configuration = try vault.load(TOTPConfiguration.self, from: totpKey(totpSecretID)) else {
 			throw WebsitePasswordError.changed
 		}
-		_ = try active(account, target: target, in: index())
+		_ = try activeRef(account, target: target, in: index())
 		return configuration.code(at: date)
 	}
 
-	private func active(_ account: WebsitePasswordAccount, target: String, in index: Index) throws -> (
-		Entry, PasskeyProfile
-	) {
-		guard account.host == target, let entry = index.entries.first(where: { $0.account == account }),
-			let profile = index.faces.first(where: { $0.id == account.profileID && $0.face.id == account.faceID })
+	private func activeRef(_ account: WebsitePasswordAccount, target: String, in index: Index) throws -> Entry {
+		let refs = effectiveFaceRefs(in: index)
+		guard account.host == target,
+			let entry = index.entries.first(where: { $0.account == account }),
+			refs.contains(where: { $0.profileID == account.profileID && $0.faceID == account.faceID })
 		else {
 			throw WebsitePasswordError.changed
 		}
-		return (entry, profile)
+		return entry
 	}
 
-	private func discardUnusedFaces(in index: inout Index) {
-		let used = Set(index.entries.map(\.account.profileID))
-		index.faces.removeAll { !used.contains($0.id) }
+	private func resolveProfileID(
+		for face: FaceEnrollment,
+		in snapshot: Index,
+		refs: inout [FaceRef],
+		rollbackKeys: inout [String]
+	) throws -> UUID {
+		if let legacy = snapshot.faces.first(where: { $0.face.id == face.id }) {
+			if !refs.contains(where: { $0.profileID == legacy.id }) {
+				refs.append(FaceRef(faceID: face.id, profileID: legacy.id))
+			}
+			return legacy.id
+		}
+		if let existingRef = refs.first(where: { $0.faceID == face.id }) {
+			if let existing = try vault.load(PasskeyProfile.self, from: faceKey(existingRef.profileID)),
+				existing.id == existingRef.profileID,
+				existing.face.id == face.id
+			{
+				return existingRef.profileID
+			}
+			refs.removeAll { $0.profileID == existingRef.profileID }
+		}
+		let profile: PasskeyProfile
+		do { profile = try makeProfile(face) } catch { throw WebsitePasswordError.faceUnavailable }
+		let key = faceKey(profile.id)
+		try vault.store(profile, as: key)
+		rollbackKeys.append(key)
+		refs.append(FaceRef(faceID: face.id, profileID: profile.id))
+		return profile.id
+	}
+
+	private func commitMigratedIndex(_ snapshot: inout Index, refs: [FaceRef]) throws {
+		var rollbackKeys: [String] = []
+		do {
+			try storeMigratedIndex(&snapshot, refs: refs, rollbackKeys: &rollbackKeys)
+		} catch {
+			rollbackStoredKeys(rollbackKeys)
+			throw error
+		}
+	}
+
+	private func storeMigratedIndex(
+		_ snapshot: inout Index,
+		refs: [FaceRef],
+		rollbackKeys: inout [String]
+	) throws {
+		try migrateRemainingLegacyFaces(in: snapshot, keeping: refs, rollbackKeys: &rollbackKeys)
+		snapshot.faceRefs = refs
+		snapshot.faces = []
+		try vault.store(snapshot, as: indexKey)
+	}
+
+	private func removeUnusedFaceBlobs(
+		previousRefs: [FaceRef],
+		keptRefs: [FaceRef],
+		firstError: inout (any Error)?
+	) {
+		let keptProfileIDs = Set(keptRefs.map(\.profileID))
+		for ref in previousRefs where !keptProfileIDs.contains(ref.profileID) {
+			do { try vault.remove(faceKey(ref.profileID)) } catch {
+				if firstError == nil { firstError = error }
+			}
+		}
+	}
+
+	private func migrateRemainingLegacyFaces(
+		in snapshot: Index,
+		keeping refs: [FaceRef],
+		rollbackKeys: inout [String]
+	) throws {
+		guard !snapshot.faces.isEmpty else { return }
+		let keptIDs = Set(refs.map(\.profileID))
+		let alreadyStored = Set(rollbackKeys)
+		for legacyProfile in snapshot.faces where keptIDs.contains(legacyProfile.id) {
+			let key = faceKey(legacyProfile.id)
+			guard !alreadyStored.contains(key) else { continue }
+			try vault.store(legacyProfile, as: key)
+			rollbackKeys.append(key)
+		}
+	}
+
+	private func rollbackStoredKeys(_ keys: [String]) {
+		for key in keys {
+			try? vault.remove(key)
+		}
 	}
 }
