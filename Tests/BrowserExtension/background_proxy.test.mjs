@@ -320,6 +320,57 @@ test('badge:refreshHostIndex does not call native host when optional tabs permis
   assert.equal(nativePorts.length, 0);
 });
 
+test('concurrent refreshHostIndex calls coalesce into a single hostIndex native spawn and compute per-origin counts', async () => {
+  const { broker, nativePorts } = mockBrokerEnv({ hasTabsPermission: true });
+  let p1;
+  let p2;
+  let p3;
+  let p4;
+  try {
+    p1 = broker.refreshHostIndex({ origin: 'https://alpha.example.com' });
+    p2 = broker.refreshHostIndex({ origin: 'https://beta.example.com' });
+    p3 = broker.refreshHostIndex({ origin: 'https://alpha.example.com', force: true });
+
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(nativePorts.length, 1);
+    assert.equal(nativePorts[0].sent[0].command, 'hostIndex');
+
+    const alphaHash = await sha256Hex('salt-1:alpha.example.com');
+    const betaHash = await sha256Hex('salt-1:beta.example.com');
+    nativePorts[0].emitMessage({
+      salt: 'salt-1',
+      revision: 'rev-1',
+      counts: { [alphaHash]: 2, [betaHash]: 5 },
+    });
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    assert.deepEqual(r1, { enabled: true, count: 2, revision: 'rev-1' });
+    assert.deepEqual(r2, { enabled: true, count: 5, revision: 'rev-1' });
+    assert.deepEqual(r3, { enabled: true, count: 2, revision: 'rev-1' });
+
+    // Clears in-flight coalescing state once settled so later refreshes spawn normally
+    p4 = broker.refreshHostIndex({ origin: 'https://beta.example.com' });
+    await Promise.resolve();
+    assert.equal(nativePorts.length, 2);
+    nativePorts[1].emitMessage({
+      salt: 'salt-1',
+      revision: 'rev-2',
+      counts: { [betaHash]: 7 },
+    });
+    const r4 = await p4;
+    assert.deepEqual(r4, { enabled: true, count: 7, revision: 'rev-2' });
+  } finally {
+    for (const p of [p1, p2, p3, p4]) {
+      p?.catch?.(() => {});
+    }
+    for (const port of nativePorts) {
+      port.emitDisconnect('cleanup');
+    }
+    await Promise.allSettled([p1, p2, p3, p4].filter(Boolean));
+  }
+});
+
 function mockBackgroundEnv({ hasTabsPermission = false, openTabs = [] } = {}) {
   const nativePorts = [];
   const popupPorts = [];

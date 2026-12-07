@@ -102,6 +102,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const commandSuccessListeners = new Set();
 
   let cachedHostIndex = null;
+  let inFlightHostIndexFetch = null;
   let flashTimer = null;
   let flashGeneration = 0;
 
@@ -343,8 +344,18 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
         return { enabled: false, count: 0 };
       }
     }
-    const response = await send({ command: 'hostIndex' });
-    await seedHostIndex(response);
+    if (!inFlightHostIndexFetch) {
+      inFlightHostIndexFetch = (async () => {
+        try {
+          const response = await send({ command: 'hostIndex' });
+          await seedHostIndex(response);
+          return response;
+        } finally {
+          inFlightHostIndexFetch = null;
+        }
+      })();
+    }
+    const response = await inFlightHostIndexFetch;
     const count = origin ? await lookupHostCount(origin) : 0;
     return {
       enabled: true,
@@ -724,12 +735,16 @@ export function createLockController(chromeApi, broker, options = {}) {
     'websiteLockEnabled',
     'lockEpoch',
     'rulesRevision',
+    'lastEpochCheckMs',
   ];
 
   const pendingFaceUnlocks = new Map();
   let lockQueue = Promise.resolve();
   let lockGeneration = 0;
   let lastEpochCheckMs = null;
+  let activeSyncPromise = null;
+  let syncDirty = false;
+  let lastMutationSyncMs = null;
 
   function enqueue(work) {
     const run = lockQueue.then(work, work);
@@ -755,6 +770,9 @@ export function createLockController(chromeApi, broker, options = {}) {
       websiteLockEnabled: typeof stored.websiteLockEnabled === 'boolean' ? stored.websiteLockEnabled : undefined,
       lockEpoch: typeof stored.lockEpoch === 'string' && stored.lockEpoch ? stored.lockEpoch : null,
       rulesRevision: typeof stored.rulesRevision === 'string' && stored.rulesRevision ? stored.rulesRevision : null,
+      lastEpochCheckMs: typeof stored.lastEpochCheckMs === 'number' && Number.isFinite(stored.lastEpochCheckMs)
+        ? stored.lastEpochCheckMs
+        : null,
     };
   }
 
@@ -1008,6 +1026,7 @@ export function createLockController(chromeApi, broker, options = {}) {
   }
 
   async function _lockAllSites({ flash = false } = {}) {
+    lastMutationSyncMs = null;
     lockGeneration += 1;
     for (const requestId of [...pendingFaceUnlocks.keys()]) {
       pendingFaceUnlocks.delete(requestId);
@@ -1040,6 +1059,7 @@ export function createLockController(chromeApi, broker, options = {}) {
   }
 
   async function _syncLockedSites() {
+    lastMutationSyncMs = null;
     const response = await broker.send({ command: 'lockRules' });
     const prev = await readLockSession();
     const grantedOrigins = await getGrantedOriginsSet();
@@ -1187,6 +1207,9 @@ export function createLockController(chromeApi, broker, options = {}) {
   }
 
   async function _checkEpoch() {
+    lastMutationSyncMs = null;
+    const checkNow = now();
+    lastEpochCheckMs = checkNow;
     const prev = await readLockSession();
     const response = await broker.send({ command: 'lockEpoch' });
     const nextEpoch = typeof response?.lockEpoch === 'string' && response.lockEpoch ? response.lockEpoch : null;
@@ -1199,7 +1222,10 @@ export function createLockController(chromeApi, broker, options = {}) {
     const epochChanged = Boolean(nextEpoch && ((prev.lockEpoch && prev.lockEpoch !== nextEpoch) || hasStaleLeaseEpoch));
     const revisionChanged = Boolean(prev.rulesRevision && nextRevision && prev.rulesRevision !== nextRevision);
 
-    const patch = { websiteLockEnabled: nextEnabled };
+    const patch = {
+      websiteLockEnabled: nextEnabled,
+      lastEpochCheckMs: checkNow,
+    };
     if (nextEpoch !== null) patch.lockEpoch = nextEpoch;
     if (nextRevision !== null && !revisionChanged) patch.rulesRevision = nextRevision;
     await writeLockSession(patch);
@@ -1301,6 +1327,7 @@ export function createLockController(chromeApi, broker, options = {}) {
     const action = response?.action ?? request?.action;
     const normalizedOrigin = siteOrigin(response?.origin ?? request?.origin);
     if (!action || !normalizedOrigin) return;
+    lastMutationSyncMs = null;
 
     const host = normalizedOrigin.slice('https://'.length);
     const pattern = originPattern(normalizedOrigin);
@@ -1334,6 +1361,7 @@ export function createLockController(chromeApi, broker, options = {}) {
       await sendUnlockedForOrigin(normalizedOrigin, null);
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
       await chromeApi.permissions?.remove?.({ origins: [pattern] }).catch(() => {});
+      lastMutationSyncMs = now();
       return;
     }
 
@@ -1407,6 +1435,7 @@ export function createLockController(chromeApi, broker, options = {}) {
         await sendRelockForOrigins([normalizedOrigin], { allowInjectFallback: true });
       }
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
+      lastMutationSyncMs = now();
     }
   }
 
@@ -1496,8 +1525,13 @@ export function createLockController(chromeApi, broker, options = {}) {
           const afterReconcile = await readLockSession();
           if (Object.keys(afterReconcile.siteLeases).length > 0) {
             const currentNow = now();
-            if (lastEpochCheckMs === null || currentNow - lastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
+            const effectiveLastEpochCheckMs = Math.max(
+              lastEpochCheckMs ?? -Infinity,
+              afterReconcile.lastEpochCheckMs ?? -Infinity,
+            );
+            if (!Number.isFinite(effectiveLastEpochCheckMs) || currentNow - effectiveLastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
               lastEpochCheckMs = currentNow;
+              await writeLockSession({ lastEpochCheckMs: currentNow });
               await _checkEpoch();
             }
           }
@@ -1524,13 +1558,15 @@ export function createLockController(chromeApi, broker, options = {}) {
 
   chromeApi.permissions?.onAdded?.addListener?.(added => {
     if (Array.isArray(added?.origins) && added.origins.length > 0) {
-      void enqueue(() => _syncLockedSites()).catch(() => {});
+      lastMutationSyncMs = null;
+      void syncLockedSites({ force: true }).catch(() => {});
     }
   });
 
   chromeApi.permissions?.onRemoved?.addListener?.(removed => {
     if (Array.isArray(removed?.origins) && removed.origins.length > 0) {
-      void enqueue(() => _syncLockedSites()).catch(() => {});
+      lastMutationSyncMs = null;
+      void syncLockedSites({ force: true }).catch(() => {});
     }
   });
 
@@ -1544,6 +1580,7 @@ export function createLockController(chromeApi, broker, options = {}) {
     registerHost = true,
   } = {}) {
     return enqueue(async () => {
+      lastMutationSyncMs = null;
       const state = await readLockSession();
       const effectiveEpoch = lockEpoch || state.lockEpoch || 'e1';
       const lease = createLease({
@@ -1571,8 +1608,27 @@ export function createLockController(chromeApi, broker, options = {}) {
     });
   }
 
-  async function syncLockedSites() {
-    return enqueue(() => _syncLockedSites());
+  async function syncLockedSites({ force = false } = {}) {
+    if (activeSyncPromise) {
+      if (force) {
+        syncDirty = true;
+      }
+      return activeSyncPromise;
+    }
+    activeSyncPromise = enqueue(async () => {
+      try {
+        let result;
+        do {
+          syncDirty = false;
+          result = await _syncLockedSites();
+        } while (syncDirty);
+        return result;
+      } finally {
+        syncDirty = false;
+        activeSyncPromise = null;
+      }
+    });
+    return activeSyncPromise;
   }
 
   async function lockAllSites(opts = {}) {
@@ -1884,6 +1940,27 @@ export function createLockController(chromeApi, broker, options = {}) {
       case 'siteLock:sync': {
         if (sender?.tab) {
           return validationFailure('This operation is only allowed from the Gaze popup.');
+        }
+        const elapsedSinceMutation = lastMutationSyncMs !== null ? now() - lastMutationSyncMs : null;
+        if (
+          !activeSyncPromise
+          && !syncDirty
+          && elapsedSinceMutation !== null
+          && elapsedSinceMutation >= 0
+          && elapsedSinceMutation < 500
+        ) {
+          const state = await readLockSession();
+          if (state.websiteLockEnabled !== undefined) {
+            return {
+              ok: true,
+              enabled: Boolean(state.websiteLockEnabled),
+              lockEpoch: state.lockEpoch,
+              rulesRevision: state.rulesRevision,
+              lockedHosts: state.lockedHosts,
+              pendingPermissionHosts: state.pendingPermissionHosts,
+              rules: Object.values(state.lockRulesByHost),
+            };
+          }
         }
         try {
           const synced = await syncLockedSites();

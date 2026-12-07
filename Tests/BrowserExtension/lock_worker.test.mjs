@@ -508,6 +508,8 @@ function mockLockWorkerEnv({
     controller: bg.lockController,
     broker: bg.broker,
     bg,
+    chromeApi,
+    permissions,
     storage: { session, local },
     sessionData,
     localData,
@@ -526,6 +528,9 @@ function mockLockWorkerEnv({
     connectPopup,
     flushMicrotasks,
     sendRuntimeMessage,
+    getNow() {
+      return currentTimeMs;
+    },
     setNow(ms) {
       currentTimeMs = ms;
     },
@@ -1434,4 +1439,210 @@ test('mutateLockRule success skips sendRelockForOrigins when Website Lock is dis
   assert.equal(env.storage.session.websiteLockEnabled, false);
   assert.equal(env.sentTabMessages.some(m => m.type === 'siteLock:relock'), false);
   assert.deepEqual(env.registeredScripts, []);
+});
+
+test('concurrent syncLockedSites calls coalesce into a single lockRules native host spawn', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+  });
+  env.setManualNativeMode(true);
+  let p1;
+  let p2;
+  let p3;
+  try {
+    p1 = env.controller.syncLockedSites();
+    p2 = env.controller.syncLockedSites();
+    p3 = env.controller.syncLockedSites();
+
+    await env.flushMicrotasks();
+    const lockRuleSpawns = env.nativeCalls.filter(r => r.command === 'lockRules');
+    assert.equal(lockRuleSpawns.length, 1);
+
+    env.nativePorts[0].emitMessage({
+      enabled: true,
+      lockEpoch: 'epoch-1',
+      rulesRevision: 'rev-1',
+      defaultRelockPolicy: 'everyTime',
+      rules: [{ id: 'rule-1', host: 'mail.google.com', relockPolicy: 'everyTime' }],
+    });
+    await env.flushMicrotasks();
+    assert.equal(env.nativeCalls.filter(r => r.command === 'lockRules').length, 1);
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    assert.deepEqual(r1, r2);
+    assert.deepEqual(r2, r3);
+  } finally {
+    for (const p of [p1, p2, p3]) {
+      p?.catch?.(() => {});
+    }
+    while (env.nativePorts.some(port => !port.disconnected)) {
+      for (const port of env.nativePorts) {
+        port.emitDisconnect('cleanup');
+      }
+      await env.flushMicrotasks();
+    }
+    await Promise.allSettled([p1, p2, p3].filter(Boolean));
+  }
+});
+
+test('force sync or permission change arriving mid-sync triggers at most one follow-up sync', async () => {
+  const env = mockLockWorkerEnv({
+    nativeRules: [{ host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+  });
+  env.setManualNativeMode(true);
+  let p1;
+  let pForce;
+  let pNormal;
+  try {
+    p1 = env.controller.syncLockedSites();
+    await env.flushMicrotasks();
+    assert.equal(env.nativeCalls.filter(r => r.command === 'lockRules').length, 1);
+
+    env.originsSet.add('https://mail.google.com/*');
+    env.permissions.onAdded.emit({ origins: ['https://mail.google.com/*'] });
+    env.permissions.onAdded.emit({ origins: ['https://other.example.com/*'] });
+    pForce = env.controller.syncLockedSites({ force: true });
+    pNormal = env.controller.syncLockedSites();
+    await env.flushMicrotasks();
+    assert.equal(env.nativeCalls.filter(r => r.command === 'lockRules').length, 1);
+
+    env.nativePorts[0].emitMessage({
+      enabled: true,
+      lockEpoch: 'e1',
+      rulesRevision: 'r1',
+      defaultRelockPolicy: 'afterFiveMinutes',
+      rules: [{ id: 'rule-1', host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    });
+    await env.flushMicrotasks();
+    assert.equal(env.nativeCalls.filter(r => r.command === 'lockRules').length, 2);
+
+    env.nativePorts[1].emitMessage({
+      enabled: true,
+      lockEpoch: 'e1',
+      rulesRevision: 'r1',
+      defaultRelockPolicy: 'afterFiveMinutes',
+      rules: [{ id: 'rule-1', host: 'mail.google.com', relockPolicy: 'afterFiveMinutes' }],
+    });
+    await env.flushMicrotasks();
+    assert.equal(env.nativeCalls.filter(r => r.command === 'lockRules').length, 2);
+
+    await Promise.all([p1, pForce, pNormal]);
+    await env.controller.whenIdle();
+    assert.equal(env.registeredScripts.length, 1);
+  } finally {
+    for (const p of [p1, pForce, pNormal]) {
+      p?.catch?.(() => {});
+    }
+    while (env.nativePorts.some(port => !port.disconnected)) {
+      for (const port of env.nativePorts) {
+        port.emitDisconnect('cleanup');
+      }
+      await env.flushMicrotasks();
+    }
+    await Promise.allSettled([p1, pForce, pNormal].filter(Boolean));
+  }
+});
+
+test('windows.onFocusChanged epoch debounce persists across controller restarts via storage.session', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://bank.example.com/*'],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [{ id: 10, windowId: 1, active: true, url: 'https://bank.example.com/' }],
+    nowMs: 100_000,
+  });
+
+  await env.controller.syncLockedSites();
+  await env.controller.seedLease('https://bank.example.com', {
+    lockEpoch: 'e1',
+    relockPolicy: 'afterFiveMinutes',
+    nowMs: 100_000,
+  });
+  env.nativeCalls.length = 0;
+
+  await env.fireWindowFocusChanged(1);
+  await env.controller.whenIdle();
+  assert.deepEqual(env.nativeCalls.map(r => r.command), ['lockEpoch']);
+  assert.equal(env.storage.session.lastEpochCheckMs, 100_000);
+
+  // Simulate MV3 service worker restart 2s later (< 5s debounce) sharing chrome.storage.session.
+  env.advanceNow(2_000);
+  const onFocusChanged2 = createEventTarget();
+  const controller2 = backgroundModule.createLockController(
+    { ...env.chromeApi, windows: { ...env.chromeApi.windows, onFocusChanged: onFocusChanged2 } },
+    env.broker,
+    { now: () => env.getNow() },
+  );
+  onFocusChanged2.emit(2);
+  await env.flushMicrotasks();
+  await controller2.whenIdle();
+  assert.deepEqual(env.nativeCalls.map(r => r.command), ['lockEpoch']);
+
+  // Advancing past 5s allows the restarted controller to check lockEpoch again and update session.
+  env.advanceNow(3_000);
+  onFocusChanged2.emit(1);
+  await env.flushMicrotasks();
+  await controller2.whenIdle();
+  assert.deepEqual(env.nativeCalls.map(r => r.command), ['lockEpoch', 'lockEpoch']);
+  assert.equal(env.storage.session.lastEpochCheckMs, 105_000);
+});
+
+test('post-mutate siteLock:sync within 500ms skips duplicate lockRules spawn and invalidates on permission change or expiry', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [],
+    lockEnabled: true,
+    nowMs: 200_000,
+  });
+
+  await env.controller.syncLockedSites();
+  env.nativeCalls.length = 0;
+
+  const addResp = await env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-mutate-add-1',
+    request: { command: 'mutateLockRule', action: 'add', origin: 'https://mail.google.com' },
+  });
+  assert.equal(addResp.ok, true);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule']);
+
+  // Within 500ms -> returns updated state from session without spawning lockRules
+  env.advanceNow(200);
+  const cachedSync = await env.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(cachedSync.ok, true);
+  assert.equal(cachedSync.enabled, true);
+  assert.deepEqual(cachedSync.lockedHosts, ['mail.google.com']);
+  assert.equal(cachedSync.rules.length, 1);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule']);
+
+  // Permission change invalidates the 500ms post-mutate window even before 500ms has elapsed
+  env.advanceNow(100); // +300ms since add
+  env.originsSet.add('https://bank.example.com/*');
+  env.permissions.onAdded.emit({ origins: ['https://bank.example.com/*'] });
+  await env.flushMicrotasks();
+  await env.controller.whenIdle();
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
+
+  const afterPermSync = await env.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(afterPermSync.ok, true);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules', 'lockRules']);
+
+  // Remove mutation also records post-mutate window, and expires cleanly at >= 500ms
+  env.nativeCalls.length = 0;
+  const removeResp = await env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-mutate-remove-1',
+    request: { command: 'mutateLockRule', action: 'remove', origin: 'https://mail.google.com' },
+  });
+  assert.equal(removeResp.ok, true);
+
+  env.advanceNow(100);
+  const cachedAfterRemove = await env.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(cachedAfterRemove.ok, true);
+  assert.deepEqual(cachedAfterRemove.lockedHosts, []);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule']);
+
+  env.advanceNow(400); // +500ms since remove
+  const expiredSync = await env.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(expiredSync.ok, true);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
 });
