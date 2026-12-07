@@ -348,4 +348,53 @@ struct UnlockAttemptLogTests {
 		await log.flushForTesting()
 		#expect(log.photo(for: targetAttempt) != nil)
 	}
+
+	@Test func loadFullPhotoReturnsFullResolutionWithoutOverwritingCachedThumbnailAndClearsOnDeleteAll() async throws {
+		let ctx = makeIsolatedContext()
+		defer { ctx.cleanup() }
+
+		let jpegData = try makeSolidTestJPEGData(width: 800, height: 600)
+		let log = UnlockAttemptLog(
+			directoryURL: ctx.directory,
+			defaults: ctx.defaults,
+			encodeJPEG: { _ in jpegData }
+		)
+		log.photoPolicy = .whenNotGaze
+
+		let buffer = try makePixelBuffer(width: 800, height: 600)
+		log.record(.unknownFace, photo: buffer, reason: .differentPerson)
+		await log.flushForTesting()
+
+		let attempt = try #require(log.attempts.first)
+
+		// Full decode succeeds without populating the thumbnail cache.
+		let decodedBeforeThumb = await log.loadFullPhoto(for: attempt)
+		let fullBeforeThumb = try #require(decodedBeforeThumb)
+		#expect(fullBeforeThumb.size.width == 800)
+		#expect(fullBeforeThumb.size.height == 600)
+		#expect(
+			max(fullBeforeThumb.size.width, fullBeforeThumb.size.height)
+				> CGFloat(UnlockAttemptLog.thumbnailMaxPixelSize)
+		)
+		#expect(log.photo(for: attempt) == nil)
+
+		// Populating the compact thumbnail cache keeps it <= 160 px even after loadFullPhoto.
+		log.loadPhotoIfNeeded(for: attempt)
+		await log.flushForTesting()
+		let thumbBefore = try #require(log.photo(for: attempt))
+		#expect(max(thumbBefore.size.width, thumbBefore.size.height) <= CGFloat(UnlockAttemptLog.thumbnailMaxPixelSize))
+
+		let decodedAfterThumb = await log.loadFullPhoto(for: attempt)
+		let fullAfterThumb = try #require(decodedAfterThumb)
+		#expect(fullAfterThumb.size.width == 800)
+		#expect(fullAfterThumb.size.height == 600)
+
+		let thumbAfter = try #require(log.photo(for: attempt))
+		#expect(max(thumbAfter.size.width, thumbAfter.size.height) <= CGFloat(UnlockAttemptLog.thumbnailMaxPixelSize))
+
+		log.deleteAll()
+		#expect(await log.loadFullPhoto(for: attempt) == nil)
+		await log.flushForTesting()
+		#expect(await log.loadFullPhoto(for: attempt) == nil)
+	}
 }

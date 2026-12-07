@@ -124,4 +124,19 @@ struct SettingsAppLockUITests {
 		#expect(refreshedSuggestions == ["app.a", "app.b", "app.c", "app.d", "app.e"])
 		#expect(probeCounts["app.b"] == 2)
 	}
+
+	@Test func appLockPaneSkipsFirstAppearCacheInvalidationAndKeepsActivationRefresh() throws {
+		let root = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+		let paneURL = root.appendingPathComponent("Sources/GazeApp/Settings/SettingsAppLockPane.swift")
+		let source = try String(contentsOf: paneURL, encoding: .utf8)
+			.split(whereSeparator: \.isWhitespace)
+			.joined(separator: " ")
+
+		#expect(source.contains("@State private var hasAppeared = false"))
+		#expect(source.contains(".onAppear { if !hasAppeared { hasAppeared = true } else { refreshMetadataCache() } }"))
+		#expect(source.contains("NSApplication.didBecomeActiveNotification"))
+	}
 }

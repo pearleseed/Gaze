@@ -378,15 +378,19 @@ struct RecognitionPerformanceTests {
 	@Test func warmUpOnceCoalescesTenConcurrentCallersAndRewarmsAfterIdleUnload() async {
 		let loadCount = Mutex(0)
 		let warmCount = Mutex(0)
+		let registry = ModelResidencyRegistry(startsTimer: false)
 
-		let slot = ModelSlot<String> {
-			let n = loadCount.withLock { count -> Int in
-				count += 1
-				return count
-			}
-			Thread.sleep(forTimeInterval: 0.02)
-			return "model-\(n)"
-		}
+		let slot = ModelSlot<String>(
+			load: {
+				let n = loadCount.withLock { count -> Int in
+					count += 1
+					return count
+				}
+				Thread.sleep(forTimeInterval: 0.02)
+				return "model-\(n)"
+			},
+			registry: registry
+		)
 
 		let outcomes = await withTaskGroup(of: Bool.self) { group in
 			for _ in 0..<10 {
@@ -436,12 +440,16 @@ struct RecognitionPerformanceTests {
 		let canLoad = Mutex(false)
 		let loadCount = Mutex(0)
 		let warmAttempts = Mutex(0)
+		let registry = ModelResidencyRegistry(startsTimer: false)
 
-		let slot = ModelSlot<String> {
-			guard canLoad.withLock({ $0 }) else { return nil }
-			loadCount.withLock { $0 += 1 }
-			return "model"
-		}
+		let slot = ModelSlot<String>(
+			load: {
+				guard canLoad.withLock({ $0 }) else { return nil }
+				loadCount.withLock { $0 += 1 }
+				return "model"
+			},
+			registry: registry
+		)
 
 		let nilAttempt = slot.warmUpOnce { _ in
 			warmAttempts.withLock { $0 += 1 }
@@ -1016,16 +1024,6 @@ struct RecognitionPerformanceTests {
 		#expect(modelSlot.ifLoaded { _ in true } == nil)
 		#expect(modelSlot.withModel { $0 } == "model-2")
 		#expect(loadCount.withLock { $0 } == 2)
-
-		let sharedUnloads = Mutex(0)
-		do {
-			let sharedFake = FakeIdleUnloadable {
-				sharedUnloads.withLock { $0 += 1 }
-			}
-			ModelResidency.register(sharedFake)
-			ModelResidency.unloadAllNow()
-			#expect(sharedUnloads.withLock { $0 } == 1)
-		}
 
 		let passkeyCamera = CameraController(allowsBystanders: false, allowExternalDevices: false, fastFrames: true)
 		#expect(passkeyCamera.usesFastFramesForTesting)

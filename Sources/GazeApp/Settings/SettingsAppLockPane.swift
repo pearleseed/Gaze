@@ -17,13 +17,20 @@ struct SettingsAppLockPane: View {
 	@State private var metadataCache = AppLockMetadataCache()
 	@State private var swipePool = SwipeScrollMonitorPool()
 	@State private var metadataRefreshRevision = 0
+	@State private var hasAppeared = false
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
 		let _ = metadataRefreshRevision
 		appLockSection
 			.settingsDestination("appLockSection", highlightedSection: highlightedSection)
-			.onAppear { refreshMetadataCache() }
+			.onAppear {
+				if !hasAppeared {
+					hasAppeared = true
+				} else {
+					refreshMetadataCache()
+				}
+			}
 			.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
 				refreshMetadataCache()
 			}

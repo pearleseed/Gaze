@@ -124,25 +124,12 @@ struct UnlockAttemptsSection: View {
 					set: { if !$0 { enlarged = nil } }
 				), arrowEdge: .trailing
 			) {
-				Image(nsImage: image)
-					.resizable().scaledToFit()
-					.frame(width: 480)
-					.clipShape(.rect(cornerRadius: 10, style: .continuous))
-					.overlay(alignment: .topTrailing) {
-						Button {
-							enlarged = nil
-						} label: {
-							Image(systemName: "xmark")
-								.font(.system(size: 11, weight: .bold))
-								.frame(width: 26, height: 26)
-						}
-						.buttonStyle(.glass)
-						.buttonBorderShape(.circle)
-						.keyboardShortcut(.cancelAction)
-						.accessibilityLabel("Close photo")
-						.padding(8)
-					}
-					.padding(12)
+				EnlargedAttemptPhotoPopover(
+					log: log,
+					attempt: attempt,
+					thumbnail: image,
+					onClose: { enlarged = nil }
+				)
 			}
 		} else {
 			SettingRow(
@@ -255,5 +242,41 @@ struct UnlockAttemptsSection: View {
 		case .movementTimedOut: return "Movement not seen in time"
 		case .photoOrScreen: return "Looked like a photo or screen"
 		}
+	}
+}
+
+private struct EnlargedAttemptPhotoPopover: View {
+	let log: UnlockAttemptLog
+	let attempt: UnlockAttempt
+	let thumbnail: NSImage
+	let onClose: () -> Void
+
+	@State private var enlargedImage: NSImage?
+
+	var body: some View {
+		Image(nsImage: enlargedImage ?? thumbnail)
+			.resizable().scaledToFit()
+			.frame(width: 480)
+			.clipShape(.rect(cornerRadius: 10, style: .continuous))
+			.overlay(alignment: .topTrailing) {
+				Button(action: onClose) {
+					Image(systemName: "xmark")
+						.font(.system(size: 11, weight: .bold))
+						.frame(width: 26, height: 26)
+				}
+				.buttonStyle(.glass)
+				.buttonBorderShape(.circle)
+				.keyboardShortcut(.cancelAction)
+				.accessibilityLabel("Close photo")
+				.padding(8)
+			}
+			.padding(12)
+			.task(id: attempt.id) {
+				enlargedImage = nil
+				enlargedImage = await log.loadFullPhoto(for: attempt)
+			}
+			.onDisappear {
+				enlargedImage = nil
+			}
 	}
 }

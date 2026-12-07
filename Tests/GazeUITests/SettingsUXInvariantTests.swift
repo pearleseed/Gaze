@@ -1,6 +1,8 @@
 import Foundation
 import Testing
 
+@testable import GazeApp
+
 @Suite("Settings UX Structural & Accessibility Invariants")
 struct SettingsUXInvariantTests {
 	private static func settingsSources() throws -> String {
@@ -87,6 +89,39 @@ struct SettingsUXInvariantTests {
 		#expect(
 			unlockPane.contains(
 				#"unlockSection .settingsDestination("unlockSection", highlightedSection: highlightedSection) .onAppear"#
+			))
+	}
+
+	@Test func unlockFormStoresPasswordVerificationStateAcrossPaneSwitches() throws {
+		var form = SettingsUnlockForm()
+		#expect(!form.isVerifyingPassword)
+		form.isVerifyingPassword = true
+		let retained = form
+		#expect(retained.isVerifyingPassword)
+
+		let root = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+		let unlockPaneURL = root.appendingPathComponent("Sources/GazeApp/Settings/SettingsUnlockPane.swift")
+		let unlockSectionsURL = root.appendingPathComponent(
+			"Sources/GazeApp/Settings/SettingsUnlockPane+Sections.swift"
+		)
+		let unlockPane = try String(contentsOf: unlockPaneURL, encoding: .utf8)
+			.split(whereSeparator: \.isWhitespace)
+			.joined(separator: " ")
+		let unlockSections = try String(contentsOf: unlockSectionsURL, encoding: .utf8)
+			.split(whereSeparator: \.isWhitespace)
+			.joined(separator: " ")
+
+		#expect(!unlockPane.contains("@State private var isVerifyingPassword"))
+		#expect(
+			unlockPane.contains(
+				#"SettingsField(placeholder: "Required", text: $form.lockoutPassword) .frame(width: 140) .disabled(form.isVerifyingPassword)"#
+			))
+		#expect(
+			unlockSections.contains(
+				#"SettingsField(placeholder: "Required", text: $form.passwordEntry) .frame(width: 140) .disabled(form.isVerifyingPassword)"#
 			))
 	}
 }

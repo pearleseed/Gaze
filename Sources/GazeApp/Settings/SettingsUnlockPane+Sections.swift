@@ -173,9 +173,10 @@ extension SettingsUnlockPane {
 					} else {
 						SettingsField(placeholder: "Required", text: $form.passwordEntry)
 							.frame(width: 140)
+							.disabled(form.isVerifyingPassword)
 						Button("Store") { storePassword() }
 							.gazeButton()
-							.disabled(form.passwordEntry.isEmpty || isPasswordVerificationInFlight)
+							.disabled(form.passwordEntry.isEmpty || form.isVerifyingPassword)
 							.fixedSize()
 					}
 

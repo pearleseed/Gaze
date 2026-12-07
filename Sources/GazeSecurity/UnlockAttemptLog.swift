@@ -374,6 +374,40 @@ package final class UnlockAttemptLog {
 		loadingPhotoTasks[file] = task
 	}
 
+	/// Decodes the full on-disk JPEG off the main actor for the enlarged popover without touching the thumbnail cache.
+	package func loadFullPhoto(for attempt: UnlockAttempt) async -> NSImage? {
+		guard let file = attempt.photoFile else { return nil }
+		guard attempts.contains(where: { $0.id == attempt.id && $0.photoFile == file }) else { return nil }
+		guard !Task.isCancelled else { return nil }
+
+		let loadGeneration = generation
+		let attemptID = attempt.id
+		let url = directoryURL.appendingPathComponent(file)
+		let generationCheck = makeGenerationCheck()
+
+		let decodeTask = Task.detached(priority: .userInitiated) { () -> CGImage? in
+			guard !Task.isCancelled, generationCheck(loadGeneration) else { return nil }
+			return Self.decodeFullCGImage(at: url)
+		}
+		let cgImage = await withTaskCancellationHandler {
+			await decodeTask.value
+		} onCancel: {
+			decodeTask.cancel()
+		}
+
+		guard
+			!Task.isCancelled,
+			generation == loadGeneration,
+			attempts.contains(where: { $0.id == attemptID && $0.photoFile == file }),
+			let cgImage
+		else { return nil }
+
+		return NSImage(
+			cgImage: cgImage,
+			size: NSSize(width: cgImage.width, height: cgImage.height)
+		)
+	}
+
 	/// Bumped when a photo finishes writing or loading into cache.
 	package private(set) var photoRevision = 0
 
@@ -439,6 +473,14 @@ package final class UnlockAttemptLog {
 			kCGImageSourceShouldCacheImmediately: true,
 		]
 		return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+	}
+
+	nonisolated private static func decodeFullCGImage(at url: URL) -> CGImage? {
+		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+		let options: [CFString: Any] = [
+			kCGImageSourceShouldCacheImmediately: true,
+		]
+		return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
 	}
 
 	/// JPEG at 0.8 quality, scaled so the long side is at most 800 px.

@@ -12,6 +12,7 @@ struct SettingsUnlockForm {
 	var passwordError: String?
 	var lockoutPassword = ""
 	var lockoutError: String?
+	var isVerifyingPassword = false
 }
 
 struct SettingsUnlockPane: View {
@@ -38,10 +39,8 @@ struct SettingsUnlockPane: View {
 
 	@AppStorage("storedPasswordStale") private var storedPasswordStale = false
 	@State private var readinessProblem: (kind: StatusLine.Kind, message: String)?
-	@State private var isVerifyingPassword = false
 
 	internal var currentReadinessProblem: (kind: StatusLine.Kind, message: String)? { readinessProblem }
-	internal var isPasswordVerificationInFlight: Bool { isVerifyingPassword }
 
 	var body: some View {
 		if lockout.isLockedOut { lockoutSection }
@@ -316,12 +315,13 @@ struct SettingsUnlockPane: View {
 					HStack(spacing: 6) {
 						SettingsField(placeholder: "Required", text: $form.lockoutPassword)
 							.frame(width: 140)
+							.disabled(form.isVerifyingPassword)
 							.onChange(of: form.lockoutPassword) { _, value in
 								if !value.isEmpty { form.lockoutError = nil }
 							}
 						Button("Unlock") { clearLockout() }
 							.gazeButton()
-							.disabled(form.lockoutPassword.isEmpty || isVerifyingPassword)
+							.disabled(form.lockoutPassword.isEmpty || form.isVerifyingPassword)
 					}
 				}
 				if let lockoutError = form.lockoutError {
@@ -351,18 +351,18 @@ struct SettingsUnlockPane: View {
 	}
 
 	internal func storePassword() {
-		guard !isVerifyingPassword else { return }
+		guard !form.isVerifyingPassword else { return }
 		let entered = form.passwordEntry
-		isVerifyingPassword = true
+		form.isVerifyingPassword = true
 		Task {
 			guard await BiometricGate.authorize(.storePassword) else {
-				isVerifyingPassword = false
+				form.isVerifyingPassword = false
 				return
 			}
 			let outcome = await Task.detached(priority: .userInitiated) { () -> Result<Bool, Error> in
 				do { return .success(try PasswordVault.store(entered)) } catch { return .failure(error) }
 			}.value
-			isVerifyingPassword = false
+			form.isVerifyingPassword = false
 			switch outcome {
 			case .success(true):
 				form.passwordEntry = ""
@@ -377,14 +377,14 @@ struct SettingsUnlockPane: View {
 	}
 
 	private func clearLockout() {
-		guard !isVerifyingPassword else { return }
+		guard !form.isVerifyingPassword else { return }
 		let entered = form.lockoutPassword
-		isVerifyingPassword = true
+		form.isVerifyingPassword = true
 		Task {
 			let verified = await Task.detached(priority: .userInitiated) {
 				PasswordVault.verify(entered)
 			}.value
-			isVerifyingPassword = false
+			form.isVerifyingPassword = false
 			if verified {
 				lockout.clearAfterPasswordAuth()
 				form.lockoutError = nil
