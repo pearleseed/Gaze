@@ -477,9 +477,7 @@ package final class UnlockAttemptLog {
 
 	nonisolated private static func decodeFullCGImage(at url: URL) -> CGImage? {
 		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-		let options: [CFString: Any] = [
-			kCGImageSourceShouldCacheImmediately: true,
-		]
+		let options: [CFString: Any] = [kCGImageSourceShouldCacheImmediately: true]
 		return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
 	}
 
