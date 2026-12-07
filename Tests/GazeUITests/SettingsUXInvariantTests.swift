@@ -70,4 +70,23 @@ struct SettingsUXInvariantTests {
 		#expect(settings.contains("if !SpoofDetector.isAvailable { notes.append("))
 		#expect(settings.contains("Button { settings.resume() } label: {"))
 	}
+
+	@Test func unlockPaneRefreshesReadinessOnceAndTracksStalePasswordState() throws {
+		let root = URL(fileURLWithPath: #filePath)
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+			.deletingLastPathComponent()
+		let unlockPaneURL = root.appendingPathComponent("Sources/GazeApp/Settings/SettingsUnlockPane.swift")
+		let unlockPane = try String(contentsOf: unlockPaneURL, encoding: .utf8)
+			.split(whereSeparator: \.isWhitespace)
+			.joined(separator: " ")
+
+		#expect(!unlockPane.contains("Group {"))
+		#expect(unlockPane.contains(#"@AppStorage("storedPasswordStale")"#))
+		#expect(unlockPane.contains("NSWindow.didBecomeKeyNotification"))
+		#expect(
+			unlockPane.contains(
+				#"unlockSection .settingsDestination("unlockSection", highlightedSection: highlightedSection) .onAppear"#
+			))
+	}
 }

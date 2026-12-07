@@ -36,6 +36,7 @@ struct SettingsUnlockPane: View {
 	@Environment(\.openWindow) private var openWindow
 	@Environment(\.colorScheme) internal var colorScheme
 
+	@AppStorage("storedPasswordStale") private var storedPasswordStale = false
 	@State private var readinessProblem: (kind: StatusLine.Kind, message: String)?
 	@State private var isVerifyingPassword = false
 
@@ -43,23 +44,28 @@ struct SettingsUnlockPane: View {
 	internal var isPasswordVerificationInFlight: Bool { isVerifyingPassword }
 
 	var body: some View {
-		Group {
-			if lockout.isLockedOut { lockoutSection }
-			hero.settingsDestination("hero", highlightedSection: highlightedSection)
-			if store.isEnrolled { manageSection }
-			unlockSection.settingsDestination("unlockSection", highlightedSection: highlightedSection)
-			UnlockAttemptsSection().settingsDestination("unlockAttemptsSection", highlightedSection: highlightedSection)
-		}
-		.onAppear { refreshReadiness() }
-		.onChange(of: settings.unlockBackend) { _, _ in refreshReadiness() }
-		.onChange(of: hasStoredPassword) { _, _ in refreshReadiness() }
-		.onChange(of: accessibilityGranted) { _, _ in refreshReadiness() }
-		.onChange(of: cameraGranted) { _, _ in refreshReadiness() }
-		.onReceive(
-			NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
-		) { _ in
-			refreshReadiness()
-		}
+		if lockout.isLockedOut { lockoutSection }
+		hero.settingsDestination("hero", highlightedSection: highlightedSection)
+		if store.isEnrolled { manageSection }
+		unlockSection
+			.settingsDestination("unlockSection", highlightedSection: highlightedSection)
+			.onAppear { refreshReadiness() }
+			.onChange(of: settings.unlockBackend) { _, _ in refreshReadiness() }
+			.onChange(of: hasStoredPassword) { _, _ in refreshReadiness() }
+			.onChange(of: accessibilityGranted) { _, _ in refreshReadiness() }
+			.onChange(of: cameraGranted) { _, _ in refreshReadiness() }
+			.onChange(of: storedPasswordStale) { _, _ in refreshReadiness() }
+			.onReceive(
+				NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+			) { _ in
+				refreshReadiness()
+			}
+			.onReceive(
+				NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
+			) { _ in
+				refreshReadiness()
+			}
+		UnlockAttemptsSection().settingsDestination("unlockAttemptsSection", highlightedSection: highlightedSection)
 	}
 
 	// MARK: - Overview
