@@ -46,7 +46,7 @@ package final class IntruderNotice {
 	}
 
 	private static func post(tries: Int, firstAt: Date, photo: URL?) {
-		Task {
+		Task.detached(priority: .utility) {
 			let center = UNUserNotificationCenter.current()
 			guard (try? await center.requestAuthorization(options: [.alert, .sound])) == true else { return }
 			let content = UNMutableNotificationContent()
@@ -78,7 +78,7 @@ package final class IntruderNotice {
 		}
 	}
 
-	private static func isReadableJPEG(_ url: URL) -> Bool {
+	nonisolated private static func isReadableJPEG(_ url: URL) -> Bool {
 		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
 			CGImageSourceGetType(source) as String? == UTType.jpeg.identifier,
 			CGImageSourceGetCount(source) > 0

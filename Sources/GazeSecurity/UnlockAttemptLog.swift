@@ -7,229 +7,32 @@ import Observation
 import Synchronization
 import UniformTypeIdentifiers
 
-/// What one look at the lock screen came to.
-package struct UnlockAttempt: Codable, Identifiable, Sendable {
-	package enum Result: String, Codable, Sendable {
-		case unlocked
-		case notRecognised
-		case unknownFace
-		case spoofRejected
-		case openedAnotherWay
-		case leftLocked
-		/// Old logs only. Reads as openedAnotherWay in the UI.
-		case closedWithoutUnlocking
+@Observable
+@MainActor
+private final class RowPhotoSignal {
+	var revision: UInt64 = 0
+}
+
+private final class GenerationBox: Sendable {
+	private let value = Mutex<UInt64>(0)
+
+	func set(_ newValue: UInt64) {
+		value.withLock { $0 = newValue }
 	}
 
-	package enum Reason: String, Codable, Sendable {
-		case tooDark
-		case tooFar
-		case faceTurned
-		case noFace
-		case differentPerson
-		case movementTimedOut
-		case photoOrScreen
-	}
-
-	package var id: UUID
-	package var date: Date
-	package var result: Result
-	/// Why a look failed. Optional so older logs still decode.
-	package var reason: Reason?
-	/// Seconds from wake/lock to unlock, for successes.
-	package var duration: TimeInterval?
-	/// Photo filename inside the attempts directory, when one was kept.
-	package var photoFile: String?
-	/// Where the time went on a successful unlock, in seconds: camera start, first
-	/// recognition, the steady hold and movement, then macOS accepting the password.
-	/// Optional so older logs still decode.
-	package var steps: Steps?
-
-	/// Best face-match score seen during the look, and the threshold it was
-	/// judged against. Diagnostics only; never gates anything.
-	/// Optional so older logs still decode.
-	package var bestScore: Float?
-	package var threshold: Float?
-	/// Frames where a face was found, and frames rejected by the quality gate.
-	/// Optional so older logs still decode.
-	package var framesWithFace: Int?
-	package var qualityRejects: Int?
-	/// Lockout counter after this look, and attempts left. Diagnostics only.
-	/// Optional so older logs still decode.
-	package var consecutiveFailures: Int?
-	package var attemptsRemaining: Int?
-	/// Why the lock ended without Gaze unlocking: display-slept, saver-started
-	/// or gave-up. Filed on looks that did not unlock.
-	/// Optional so older logs still decode.
-	package var endReason: String?
-
-	package init(
-		id: UUID,
-		date: Date,
-		result: Result,
-		reason: Reason? = nil,
-		duration: TimeInterval? = nil,
-		photoFile: String? = nil,
-		steps: Steps? = nil,
-		bestScore: Float? = nil,
-		threshold: Float? = nil,
-		framesWithFace: Int? = nil,
-		qualityRejects: Int? = nil,
-		consecutiveFailures: Int? = nil,
-		attemptsRemaining: Int? = nil,
-		endReason: String? = nil
-	) {
-		self.id = id
-		self.date = date
-		self.result = result
-		self.reason = reason
-		self.duration = duration
-		self.photoFile = photoFile
-		self.steps = steps
-		self.bestScore = bestScore
-		self.threshold = threshold
-		self.framesWithFace = framesWithFace
-		self.qualityRejects = qualityRejects
-		self.consecutiveFailures = consecutiveFailures
-		self.attemptsRemaining = attemptsRemaining
-		self.endReason = endReason
-	}
-
-	package struct Steps: Codable, Equatable, Sendable {
-		package var camera: TimeInterval?
-		package var recognise: TimeInterval?
-		package var check: TimeInterval?
-		package var macOS: TimeInterval?
-		/// Seconds from the movement prompt appearing to it being completed.
-		package var movement: TimeInterval?
-		/// The prompt text shown for the movement challenge.
-		package var movementPrompt: String?
-		/// Per-pass Follow-the-light scores, oldest first. Optional so older logs still decode.
-		package var lookPasses: [String]?
-
-		package init(
-			camera: TimeInterval? = nil,
-			recognise: TimeInterval? = nil,
-			check: TimeInterval? = nil,
-			macOS: TimeInterval? = nil,
-			movement: TimeInterval? = nil,
-			movementPrompt: String? = nil,
-			lookPasses: [String]? = nil
-		) {
-			self.camera = camera
-			self.recognise = recognise
-			self.check = check
-			self.macOS = macOS
-			self.movement = movement
-			self.movementPrompt = movementPrompt
-			self.lookPasses = lookPasses
-		}
+	func matches(_ expected: UInt64) -> Bool {
+		value.withLock { $0 == expected }
 	}
 }
 
-/// Serializes all disk I/O for `UnlockAttemptLog` behind a monotonically increasing
-/// generation counter so superseded writes never overwrite a `deleteAll()`.
-package actor UnlockAttemptStorageActor {
+/// A frame handed to the background writer.
+/// `@unchecked Sendable` because `CVPixelBuffer` is a CoreVideo CF handle without `Sendable`
+/// conformance; the retained buffer is read-only once passed to `CIImage` in the detached task.
+private struct RetainedFrame: @unchecked Sendable {
+	let buffer: CVPixelBuffer
 
-	private let directoryURL: URL
-	package private(set) var generation: UInt64 = 0
-
-	package init(directoryURL: URL) {
-		self.directoryURL = directoryURL
-	}
-
-	package func advanceGeneration(to target: UInt64) {
-		if target > generation {
-			generation = target
-		}
-	}
-
-	package func saveRecord(
-		attempt: UnlockAttempt,
-		jpegData: Data?,
-		trimmedFiles: [String],
-		snapshot: [UnlockAttempt],
-		generation recordGeneration: UInt64,
-		isCurrentGeneration: @Sendable (UInt64) -> Bool
-	) -> Bool {
-		guard recordGeneration == generation, isCurrentGeneration(recordGeneration) else {
-			if let file = attempt.photoFile {
-				deleteFile(file)
-			}
-			return false
-		}
-
-		var wrotePhoto = false
-		if let jpegData, let file = attempt.photoFile {
-			let photoURL = directoryURL.appendingPathComponent(file)
-			writeProtected(jpegData, to: photoURL)
-			// If deleteAll() arrived during the write, remove the superseded file immediately.
-			if !isCurrentGeneration(recordGeneration) {
-				deleteFile(file)
-				return false
-			}
-			wrotePhoto = true
-		}
-
-		guard recordGeneration == generation, isCurrentGeneration(recordGeneration) else {
-			if let file = attempt.photoFile {
-				deleteFile(file)
-			}
-			return false
-		}
-
-		deletePhotoFiles(trimmedFiles)
-		save(snapshot)
-		return wrotePhoto
-	}
-
-	package func deleteAll(files: [String], generation targetGeneration: UInt64) {
-		if targetGeneration > generation {
-			generation = targetGeneration
-		}
-		deletePhotoFiles(files)
-		removeAllJPEGFilesInDirectory()
-		if targetGeneration == generation {
-			save([])
-		}
-	}
-
-	package func deleteSupersededFile(_ file: String) {
-		deleteFile(file)
-	}
-
-	package func deletePhotoFiles(_ files: [String]) {
-		for file in files {
-			deleteFile(file)
-		}
-	}
-
-	private func deleteFile(_ file: String) {
-		try? FileManager.default.removeItem(at: directoryURL.appendingPathComponent(file))
-	}
-
-	private func removeAllJPEGFilesInDirectory() {
-		guard
-			let contents = try? FileManager.default.contentsOfDirectory(
-				at: directoryURL,
-				includingPropertiesForKeys: nil
-			)
-		else { return }
-		for url in contents where url.pathExtension.lowercased() == "jpg" {
-			try? FileManager.default.removeItem(at: url)
-		}
-	}
-
-	private func save(_ attempts: [UnlockAttempt]) {
-		guard let data = try? JSONEncoder().encode(attempts) else { return }
-		writeProtected(data, to: directoryURL.appendingPathComponent("attempts.json"))
-	}
-
-	private func writeProtected(_ data: Data, to url: URL) {
-		try? FileManager.default.createDirectory(
-			at: url.deletingLastPathComponent(),
-			withIntermediateDirectories: true
-		)
-		try? data.write(to: url, options: [.atomic, .completeFileProtection])
+	init(_ buffer: CVPixelBuffer) {
+		self.buffer = buffer
 	}
 }
 
@@ -242,6 +45,7 @@ package actor UnlockAttemptStorageActor {
 package final class UnlockAttemptLog {
 
 	package static let shared = UnlockAttemptLog()
+	nonisolated package static let thumbnailMaxPixelSize = 160
 
 	/// When a look keeps its photo. Off by default.
 	package enum PhotoPolicy: String, CaseIterable, Sendable {
@@ -262,13 +66,16 @@ package final class UnlockAttemptLog {
 	private static let capturesPhotosKey = "captureAttemptPhotos"
 	private static let maxAttempts = 50
 	private static let retentionDays = 30
+	private static let photoCacheCountLimit = 50
+	private static let photoCacheCostLimit = 8 * 1024 * 1024
 	nonisolated private static let photoLongSide: CGFloat = 800
 	nonisolated private static let photoQuality = 0.8
 	nonisolated private static let jpegCIContext = CIContext(options: [.cacheIntermediates: false])
 
 	package private(set) var attempts: [UnlockAttempt] = []
 	// Not observed: filling it while a row draws must not make the list draw again.
-	@ObservationIgnored private var photoCache: [String: NSImage] = [:]
+	@ObservationIgnored private let photoCache = NSCache<NSString, NSImage>()
+	@ObservationIgnored private var rowSignals: [String: RowPhotoSignal] = [:]
 	@ObservationIgnored private var loadingPhotoTasks: [String: Task<Void, Never>] = [:]
 	@ObservationIgnored private let directoryURL: URL
 	@ObservationIgnored private let defaults: UserDefaults
@@ -276,6 +83,9 @@ package final class UnlockAttemptLog {
 	@ObservationIgnored private let encodeJPEG: @Sendable (CVPixelBuffer) -> Data?
 	@ObservationIgnored private var generation: UInt64 = 0
 	@ObservationIgnored private let latestGeneration = GenerationBox()
+	@ObservationIgnored private var cacheGeneration: UInt64 = 0
+	@ObservationIgnored private let latestCacheGeneration = GenerationBox()
+	@ObservationIgnored private var memoryPressureSource: DispatchSourceMemoryPressure?
 	@ObservationIgnored private var pendingTail: Task<Void, Never>?
 	@ObservationIgnored private var pendingTailID: UInt64 = 0
 	@ObservationIgnored package private(set) var retainedPhotoCountForTesting = 0
@@ -291,7 +101,8 @@ package final class UnlockAttemptLog {
 	package init(
 		directoryURL: URL? = nil,
 		defaults: UserDefaults = .standard,
-		encodeJPEG: (@Sendable (CVPixelBuffer) -> Data?)? = nil
+		encodeJPEG: (@Sendable (CVPixelBuffer) -> Data?)? = nil,
+		enableMemoryPressureEviction: Bool = true
 	) {
 		let resolvedDirectory = directoryURL ?? Self.defaultDirectory()
 		try? FileManager.default.createDirectory(at: resolvedDirectory, withIntermediateDirectories: true)
@@ -299,6 +110,8 @@ package final class UnlockAttemptLog {
 		self.defaults = defaults
 		self.storage = UnlockAttemptStorageActor(directoryURL: resolvedDirectory)
 		self.encodeJPEG = encodeJPEG ?? { Self.jpegData(from: $0) }
+		photoCache.countLimit = Self.photoCacheCountLimit
+		photoCache.totalCostLimit = Self.photoCacheCostLimit
 
 		if let raw = defaults.string(forKey: Self.photoPolicyKey),
 			let saved = PhotoPolicy(rawValue: raw)
@@ -326,6 +139,14 @@ package final class UnlockAttemptLog {
 				await storage.deletePhotoFiles(files)
 			}
 		}
+
+		if enableMemoryPressureEviction {
+			installMemoryPressureObserver()
+		}
+	}
+
+	isolated deinit {
+		memoryPressureSource?.cancel()
 	}
 
 	/// Records one attempt. Never throws, never blocks: the photo conversion and
@@ -365,7 +186,8 @@ package final class UnlockAttemptLog {
 			if let file = removed.photoFile {
 				trimmedFiles.append(file)
 				loadingPhotoTasks.removeValue(forKey: file)?.cancel()
-				photoCache.removeValue(forKey: file)
+				photoCache.removeObject(forKey: file as NSString)
+				rowSignals.removeValue(forKey: file)
 			}
 		}
 		let snapshot = attempts
@@ -409,6 +231,11 @@ package final class UnlockAttemptLog {
 				await MainActor.run { [weak self] in
 					guard let self, self.generation == recordGeneration else { return }
 					self.photoRevision &+= 1
+					if let file = attempt.photoFile,
+						self.attempts.contains(where: { $0.id == attempt.id && $0.photoFile == file })
+					{
+						self.signal(for: file).revision &+= 1
+					}
 				}
 			}
 		}
@@ -418,6 +245,8 @@ package final class UnlockAttemptLog {
 		generation &+= 1
 		let deleteGeneration = generation
 		latestGeneration.set(deleteGeneration)
+		cacheGeneration &+= 1
+		latestCacheGeneration.set(cacheGeneration)
 
 		let files = attempts.compactMap(\.photoFile)
 		attempts = []
@@ -425,7 +254,11 @@ package final class UnlockAttemptLog {
 			task.cancel()
 		}
 		loadingPhotoTasks.removeAll()
-		photoCache = [:]
+		photoCache.removeAllObjects()
+		for signal in rowSignals.values {
+			signal.revision &+= 1
+		}
+		rowSignals.removeAll()
 		photoRevision &+= 1
 
 		let storage = self.storage
@@ -435,6 +268,20 @@ package final class UnlockAttemptLog {
 		enqueueStorageWork {
 			await generationBump.value
 			await storage.deleteAll(files: files, generation: deleteGeneration)
+		}
+	}
+
+	/// Clears cached thumbnails and cancels in-flight decodes, e.g. on memory pressure or view disappear.
+	package func evictPhotoCache() {
+		cacheGeneration &+= 1
+		latestCacheGeneration.set(cacheGeneration)
+		for task in loadingPhotoTasks.values {
+			task.cancel()
+		}
+		loadingPhotoTasks.removeAll()
+		photoCache.removeAllObjects()
+		for signal in rowSignals.values {
+			signal.revision &+= 1
 		}
 	}
 
@@ -455,53 +302,73 @@ package final class UnlockAttemptLog {
 		}
 	}
 
-	/// Safe to call from a view body: pure dictionary lookup with zero synchronous disk I/O.
+	/// Safe to call from a view body: pure cache lookup with zero synchronous disk I/O.
 	package func photo(for attempt: UnlockAttempt) -> NSImage? {
-		// Read so a row redraws once its photo lands in the cache.
-		_ = photoRevision
 		guard let file = attempt.photoFile else { return nil }
-		return photoCache[file]
+		// Read only this row's signal so loading one thumbnail never invalidates other rows.
+		_ = signal(for: file).revision
+		return photoCache.object(forKey: file as NSString)
+	}
+
+	/// Per-file revision token observed by `UnlockAttemptsSection`'s `.task(id:)`.
+	package func photoRevision(for attempt: UnlockAttempt) -> UInt64 {
+		guard let file = attempt.photoFile else { return 0 }
+		return signal(for: file).revision
 	}
 
 	/// Loads and decodes the attempt thumbnail off the main actor if not already cached or loading.
 	package func loadPhotoIfNeeded(for attempt: UnlockAttempt) {
 		guard let file = attempt.photoFile else { return }
-		guard photoCache[file] == nil, loadingPhotoTasks[file] == nil else { return }
+		guard photoCache.object(forKey: file as NSString) == nil, loadingPhotoTasks[file] == nil else { return }
 		guard attempts.contains(where: { $0.id == attempt.id && $0.photoFile == file }) else { return }
 
 		let loadGeneration = generation
-		let startRevision = photoRevision
+		let loadCacheGeneration = cacheGeneration
+		let startSignalRevision = signal(for: file).revision
 		let attemptID = attempt.id
 		let url = directoryURL.appendingPathComponent(file)
 		let generationCheck = makeGenerationCheck()
+		let cacheGenerationCheck = makeCacheGenerationCheck()
 
 		let task = Task { @MainActor [weak self] in
 			let cgImage = await Task.detached(priority: .utility) { () -> CGImage? in
-				guard !Task.isCancelled, generationCheck(loadGeneration) else { return nil }
+				guard
+					!Task.isCancelled,
+					generationCheck(loadGeneration),
+					cacheGenerationCheck(loadCacheGeneration)
+				else { return nil }
 				return Self.decodeThumbnailCGImage(at: url)
 			}.value
 
 			guard let self else { return }
-			if self.generation == loadGeneration {
+			if self.generation == loadGeneration, self.cacheGeneration == loadCacheGeneration {
 				self.loadingPhotoTasks.removeValue(forKey: file)
 			}
-			guard !Task.isCancelled,
+			guard
+				!Task.isCancelled,
 				self.generation == loadGeneration,
+				self.cacheGeneration == loadCacheGeneration,
 				self.attempts.contains(where: { $0.id == attemptID && $0.photoFile == file })
 			else { return }
 
 			guard let cgImage else {
 				// If a background JPEG write finished while we were reading disk, try once more.
-				if self.photoRevision != startRevision {
+				if self.signal(for: file).revision != startSignalRevision {
 					self.loadPhotoIfNeeded(for: attempt)
 				}
 				return
 			}
 
-			self.photoCache[file] = NSImage(
+			let cost =
+				cgImage.bytesPerRow > 0
+				? cgImage.bytesPerRow * cgImage.height
+				: max(1, cgImage.width * cgImage.height * 4)
+			let image = NSImage(
 				cgImage: cgImage,
 				size: NSSize(width: cgImage.width, height: cgImage.height)
 			)
+			self.photoCache.setObject(image, forKey: file as NSString, cost: cost)
+			self.signal(for: file).revision &+= 1
 			self.photoRevision &+= 1
 		}
 		loadingPhotoTasks[file] = task
@@ -512,20 +379,38 @@ package final class UnlockAttemptLog {
 
 	// MARK: - Helpers
 
-	private final class GenerationBox: Sendable {
-		private let value = Mutex<UInt64>(0)
-
-		func set(_ newValue: UInt64) {
-			value.withLock { $0 = newValue }
+	private func signal(for file: String) -> RowPhotoSignal {
+		if let existing = rowSignals[file] {
+			return existing
 		}
+		let created = RowPhotoSignal()
+		rowSignals[file] = created
+		return created
+	}
 
-		func matches(_ expected: UInt64) -> Bool {
-			value.withLock { $0 == expected }
+	private func installMemoryPressureObserver() {
+		let source = DispatchSource.makeMemoryPressureSource(
+			eventMask: [.warning, .critical],
+			queue: .main
+		)
+		source.setEventHandler { [weak self] in
+			MainActor.assumeIsolated {
+				self?.evictPhotoCache()
+			}
 		}
+		source.resume()
+		memoryPressureSource = source
 	}
 
 	private func makeGenerationCheck() -> @Sendable (UInt64) -> Bool {
 		let box = latestGeneration
+		return { expected in
+			box.matches(expected)
+		}
+	}
+
+	private func makeCacheGenerationCheck() -> @Sendable (UInt64) -> Bool {
+		let box = latestCacheGeneration
 		return { expected in
 			box.matches(expected)
 		}
@@ -540,17 +425,6 @@ package final class UnlockAttemptLog {
 		}
 	}
 
-	/// A frame handed to the background writer.
-	/// `@unchecked Sendable` because `CVPixelBuffer` is a CoreVideo CF handle without `Sendable`
-	/// conformance; the retained buffer is read-only once passed to `CIImage` in the detached task.
-	private struct RetainedFrame: @unchecked Sendable {
-		let buffer: CVPixelBuffer
-
-		init(_ buffer: CVPixelBuffer) {
-			self.buffer = buffer
-		}
-	}
-
 	nonisolated private static func defaultDirectory() -> URL {
 		let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
 		return support.appendingPathComponent("Gaze/Attempts", isDirectory: true)
@@ -558,8 +432,13 @@ package final class UnlockAttemptLog {
 
 	nonisolated private static func decodeThumbnailCGImage(at url: URL) -> CGImage? {
 		guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
-		let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
-		return CGImageSourceCreateImageAtIndex(source, 0, options)
+		let options: [CFString: Any] = [
+			kCGImageSourceCreateThumbnailFromImageAlways: true,
+			kCGImageSourceThumbnailMaxPixelSize: Self.thumbnailMaxPixelSize,
+			kCGImageSourceCreateThumbnailWithTransform: true,
+			kCGImageSourceShouldCacheImmediately: true,
+		]
+		return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
 	}
 
 	/// JPEG at 0.8 quality, scaled so the long side is at most 800 px.

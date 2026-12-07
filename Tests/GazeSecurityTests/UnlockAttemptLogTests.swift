@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 import CoreVideo
 import Foundation
@@ -54,6 +55,29 @@ struct UnlockAttemptLogTests {
 		let url = directory.appendingPathComponent("attempts.json")
 		let data = try Data(contentsOf: url)
 		return try JSONDecoder().decode([UnlockAttempt].self, from: data)
+	}
+
+	private func makeSolidTestJPEGData(width: Int, height: Int) throws -> Data {
+		let space = try #require(CGColorSpace(name: CGColorSpace.sRGB))
+		let cgContext = try #require(
+			CGContext(
+				data: nil,
+				width: width,
+				height: height,
+				bitsPerComponent: 8,
+				bytesPerRow: 0,
+				space: space,
+				bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+			)
+		)
+		let cgImage = try #require(cgContext.makeImage())
+		let data = NSMutableData()
+		let destination = try #require(
+			CGImageDestinationCreateWithData(data, "public.jpeg" as CFString, 1, nil)
+		)
+		CGImageDestinationAddImage(destination, cgImage, nil)
+		#expect(CGImageDestinationFinalize(destination))
+		return data as Data
 	}
 
 	@Test func rapidRecordsFollowedByImmediateDeleteAllLeavesEmptyLogAndZeroJPEGs() async throws {
@@ -274,5 +298,54 @@ struct UnlockAttemptLogTests {
 		log.loadPhotoIfNeeded(for: attempt)
 		await log.flushForTesting()
 		#expect(log.photo(for: attempt) != nil)
+	}
+
+	@Test func unlockAttemptLogDecodesCompactThumbnailAndSupportsCacheEviction() async throws {
+		let ctx = makeIsolatedContext()
+		defer { ctx.cleanup() }
+
+		let jpegData = try makeSolidTestJPEGData(width: 800, height: 600)
+		let log = UnlockAttemptLog(
+			directoryURL: ctx.directory,
+			defaults: ctx.defaults,
+			encodeJPEG: { _ in jpegData }
+		)
+		log.photoPolicy = .whenNotGaze
+
+		let buffer = try makePixelBuffer(width: 800, height: 600)
+		log.record(.unknownFace, photo: buffer, reason: .differentPerson)
+		log.record(.unknownFace, photo: buffer, reason: .differentPerson)
+		await log.flushForTesting()
+
+		#expect(log.attempts.count == 2)
+		let targetAttempt = log.attempts[0]
+		let unrelatedAttempt = log.attempts[1]
+
+		let targetRevBeforeLoad = log.photoRevision(for: targetAttempt)
+		let unrelatedRevBeforeLoad = log.photoRevision(for: unrelatedAttempt)
+
+		#expect(log.photo(for: targetAttempt) == nil)
+		#expect(log.photo(for: unrelatedAttempt) == nil)
+
+		log.loadPhotoIfNeeded(for: targetAttempt)
+		await log.flushForTesting()
+
+		let loaded = try #require(log.photo(for: targetAttempt))
+		let maxDim = max(loaded.size.width, loaded.size.height)
+		#expect(maxDim > 0)
+		#expect(maxDim <= CGFloat(UnlockAttemptLog.thumbnailMaxPixelSize))
+		#expect(log.photoRevision(for: targetAttempt) > targetRevBeforeLoad)
+		#expect(log.photoRevision(for: unrelatedAttempt) == unrelatedRevBeforeLoad)
+		#expect(log.photo(for: unrelatedAttempt) == nil)
+
+		let revBeforeEvict = log.photoRevision(for: targetAttempt)
+		log.evictPhotoCache()
+		#expect(log.photo(for: targetAttempt) == nil)
+		#expect(log.photoRevision(for: targetAttempt) > revBeforeEvict)
+
+		// Eviction is non-destructive: reloading after eviction works cleanly.
+		log.loadPhotoIfNeeded(for: targetAttempt)
+		await log.flushForTesting()
+		#expect(log.photo(for: targetAttempt) != nil)
 	}
 }

@@ -94,12 +94,13 @@ struct UnlockAttemptsSection: View {
 				}
 			}
 		}
+		.onDisappear { log.evictPhotoCache() }
 	}
 
 	private struct PhotoLoadKey: Equatable {
 		let attemptID: UUID
 		let photoFile: String?
-		let revision: Int
+		let revision: UInt64
 	}
 
 	@ViewBuilder
@@ -150,7 +151,13 @@ struct UnlockAttemptsSection: View {
 			) {
 				EmptyView()
 			}
-			.task(id: PhotoLoadKey(attemptID: attempt.id, photoFile: attempt.photoFile, revision: log.photoRevision)) {
+			.task(
+				id: PhotoLoadKey(
+					attemptID: attempt.id,
+					photoFile: attempt.photoFile,
+					revision: log.photoRevision(for: attempt)
+				)
+			) {
 				log.loadPhotoIfNeeded(for: attempt)
 			}
 		}
