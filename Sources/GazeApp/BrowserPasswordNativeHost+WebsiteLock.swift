@@ -1,4 +1,3 @@
-import Darwin
 import Foundation
 import GazeCamera
 import GazeCore
@@ -328,10 +327,7 @@ extension BrowserPasswordNativeHost {
 			: [("Relock", rule.relockPolicy.title)]
 		let details = FaceApprovalCheck.Details(name: host, action: "Unlock protected website", rows: rows)
 
-		let browserPID = getppid()
-		func current() -> Bool {
-			!Task.isCancelled && getppid() == browserPID && BrowserPasswordConnection.isRegistered(browser)
-		}
+		let registrationMonitor = RegistrationMonitor(browser: browser)
 
 		var releaseError: (any Error)?
 		var outcome: FaceApprovalCheck.Outcome = .unavailable
@@ -343,9 +339,9 @@ extension BrowserPasswordNativeHost {
 				allowedFaceIDs: allowedIDs,
 				allowWhilePaused: true,
 				recordsGlobalLockout: false,
-				isStillWanted: { current() },
+				isStillWanted: { registrationMonitor.isCurrent() },
 				onApprovedFace: { face in
-					guard current() else { return false }
+					guard registrationMonitor.isCurrent(forceRegistrationCheck: true) else { return false }
 					let freshStore = WebsiteLockStore()
 					guard freshStore.isEnabled, let freshRule = freshStore.rule(forHost: host) else {
 						releaseError = BrowserHostFailure(
@@ -393,7 +389,7 @@ extension BrowserPasswordNativeHost {
 		try resolveVerificationOutcome(
 			outcome,
 			releaseError: releaseError,
-			isStillCurrent: current(),
+			isStillCurrent: registrationMonitor.isCurrent(forceRegistrationCheck: true),
 			isRegistered: BrowserPasswordConnection.isRegistered(browser),
 			isLockedOut: false,
 			browserTitle: browser.title,

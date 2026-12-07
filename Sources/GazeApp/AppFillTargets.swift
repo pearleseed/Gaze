@@ -73,9 +73,72 @@ enum AppFillTargets {
 		}
 	}
 
-	static func isSigned(pid: pid_t, identifiers: [String], team: String) -> Bool {
+	/// `SecRequirement` is an immutable compiled Security framework expression;
+	/// instances are created once in static initializers and read concurrently without mutation.
+	private struct CompiledRequirement: @unchecked Sendable {
+		let value: SecRequirement?
+
+		init(_ expression: String) {
+			var requirement: SecRequirement?
+			if SecRequirementCreateWithString(expression as CFString, [], &requirement) == errSecSuccess {
+				self.value = requirement
+			} else {
+				self.value = nil
+			}
+		}
+	}
+
+	private static let browserBySigningIdentifier: [String: Browser] = {
+		var map: [String: Browser] = [:]
+		map.reserveCapacity(Browser.allCases.count * 2)
+		for browser in Browser.allCases {
+			for identifier in browser.identifiers {
+				map[identifier] = browser
+			}
+		}
+		return map
+	}()
+
+	private static let browserRequirements: [Browser: CompiledRequirement] = Dictionary(
+		uniqueKeysWithValues: Browser.allCases.map { browser in
+			(browser, CompiledRequirement(requirementExpression(identifiers: browser.identifiers, team: browser.team)))
+		}
+	)
+
+	private static func requirementExpression(identifiers: [String], team: String) -> String {
 		let bundleMatches = identifiers.map { "identifier \"\($0)\"" }.joined(separator: " or ")
-		let expression = "anchor apple generic and (\(bundleMatches)) and certificate leaf[subject.OU] = \"\(team)\""
+		return "anchor apple generic and (\(bundleMatches)) and certificate leaf[subject.OU] = \"\(team)\""
+	}
+
+	static func browser(forSigningIdentifier identifier: String) -> Browser? {
+		browserBySigningIdentifier[identifier]
+	}
+
+	static func signedBrowser(pid: pid_t) -> Browser? {
+		guard pid > 1 else { return nil }
+		let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary
+		var guest: SecCode?
+		guard SecCodeCopyGuestWithAttributes(nil, attributes, [], &guest) == errSecSuccess, let guest else {
+			return nil
+		}
+		var staticCode: SecStaticCode?
+		guard SecCodeCopyStaticCode(guest, [], &staticCode) == errSecSuccess, let staticCode else {
+			return nil
+		}
+		var info: CFDictionary?
+		guard SecCodeCopySigningInformation(staticCode, [], &info) == errSecSuccess,
+			let signingInfo = info as? [String: Any],
+			let identifier = signingInfo[kSecCodeInfoIdentifier as String] as? String,
+			let browser = browser(forSigningIdentifier: identifier),
+			let requirement = browserRequirements[browser]?.value
+		else {
+			return nil
+		}
+		return SecCodeCheckValidity(guest, [], requirement) == errSecSuccess ? browser : nil
+	}
+
+	static func isSigned(pid: pid_t, identifiers: [String], team: String) -> Bool {
+		let expression = requirementExpression(identifiers: identifiers, team: team)
 		var requirement: SecRequirement?
 		var guest: SecCode?
 		let attributes = [kSecGuestAttributePid as String: pid] as CFDictionary

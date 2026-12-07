@@ -1,4 +1,5 @@
 import CryptoKit
+import Darwin
 import Foundation
 import GazeCamera
 import GazeCore
@@ -865,5 +866,97 @@ struct BrowserPasswordConnectionTests {
 		#expect(
 			BrowserPasswordNativeHost.websiteLockReadinessFailure(from: makeLockReadiness(modelsAvailable: false))?
 				.errorCode == .temporarilyUnavailable)
+	}
+}
+
+extension BrowserPasswordConnectionTests {
+	@Test func headlessCommandsBypassAppKitRunLoopWhileInteractiveCommandsRequireIt() {
+		let headless: [BrowserPasswordRequest.Command] = [
+			.lockEpoch, .status, .list, .hostIndex, .lockRules, .openSettings,
+		]
+		let interactive: [BrowserPasswordRequest.Command] = [
+			.fill, .totp, .save, .mutateLockRule, .unlockSite,
+		]
+		for command in headless {
+			#expect(BrowserPasswordNativeHost.requiresAppKitRunLoop(command) == false)
+		}
+		for command in interactive {
+			#expect(BrowserPasswordNativeHost.requiresAppKitRunLoop(command) == true)
+		}
+	}
+
+	@Test func browserTargetIdentifierLookupMapsAllTwelveIdentifiersAndRejectsUnknownPID() {
+		for browser in AppFillTargets.Browser.allCases {
+			for identifier in browser.identifiers {
+				#expect(AppFillTargets.browser(forSigningIdentifier: identifier) == browser)
+			}
+		}
+		#expect(AppFillTargets.browser(forSigningIdentifier: "com.unknown.browser") == nil)
+		#expect(AppFillTargets.signedBrowser(pid: 0) == nil)
+		#expect(AppFillTargets.signedBrowser(pid: -1) == nil)
+		#expect(AppFillTargets.signedBrowser(pid: 1) == nil)
+		#expect(AppFillTargets.signedBrowser(pid: getpid()) == nil)
+	}
+
+	@Test @MainActor func registrationMonitorThrottlesPollingButAllowsForcedChecks() async {
+		let start = ContinuousClock.now
+		var clock = start
+		var checkCount = 0
+		var registered = true
+
+		let monitor = BrowserPasswordNativeHost.RegistrationMonitor(
+			browserPID: getppid(),
+			minimumCheckInterval: .seconds(1),
+			now: { clock },
+			checkRegistration: {
+				checkCount += 1
+				return registered
+			}
+		)
+
+		// Entry check runs live once.
+		#expect(monitor.isCurrent())
+		#expect(checkCount == 1)
+
+		// Subsequent polls under 1.0s use cached result without re-reading the manifest.
+		clock = start.advanced(by: .milliseconds(500))
+		registered = false
+		#expect(monitor.isCurrent())
+		#expect(checkCount == 1)
+
+		// Forced check runs live immediately (e.g. onApproved / resolveVerificationOutcome).
+		#expect(!monitor.isCurrent(forceRegistrationCheck: true))
+		#expect(checkCount == 2)
+
+		// Forced check updated lastCheckInstant to t=500ms, so t=1000ms is still throttled.
+		registered = true
+		clock = start.advanced(by: .seconds(1))
+		#expect(!monitor.isCurrent())
+		#expect(checkCount == 2)
+
+		// After >= 1.0s from t=500ms (t=1500ms), unforced polling checks live again.
+		clock = start.advanced(by: .milliseconds(1500))
+		#expect(monitor.isCurrent())
+		#expect(checkCount == 3)
+
+		// Cancelled task or mismatched parent PID fails immediately without checking registration.
+		let cancelledTask = Task { @MainActor in
+			try? await Task.sleep(for: .milliseconds(10))
+			return monitor.isCurrent(forceRegistrationCheck: true)
+		}
+		cancelledTask.cancel()
+		#expect(await cancelledTask.value == false)
+		#expect(checkCount == 3)
+
+		let mismatchedPIDMonitor = BrowserPasswordNativeHost.RegistrationMonitor(
+			browserPID: -1,
+			now: { clock },
+			checkRegistration: {
+				checkCount += 1
+				return true
+			}
+		)
+		#expect(!mismatchedPIDMonitor.isCurrent(forceRegistrationCheck: true))
+		#expect(checkCount == 3)
 	}
 }

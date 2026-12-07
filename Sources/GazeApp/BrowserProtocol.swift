@@ -187,8 +187,13 @@ enum BrowserPasswordMessage {
 	static func frame<Body: Encodable>(_ body: Body) throws -> Data {
 		let bytes = try JSONEncoder().encode(body)
 		guard bytes.count <= maximumResponseBytes else { throw CocoaError(.fileWriteOutOfSpace) }
-		var count = UInt32(bytes.count)
-		return Data(bytes: &count, count: 4) + bytes
+		var framed = Data(capacity: 4 + bytes.count)
+		var count = UInt32(bytes.count).littleEndian
+		withUnsafeBytes(of: &count) { raw in
+			framed.append(raw.bindMemory(to: UInt8.self))
+		}
+		framed.append(bytes)
+		return framed
 	}
 }
 
@@ -419,6 +424,24 @@ struct BrowserHostIndexResponse: Codable, Equatable, Sendable {
 }
 
 enum BrowserHostIndexBuilder {
+	private static let hexDigits = Array("0123456789abcdef".utf8)
+
+	private static func lowercaseHex(_ bytes: some ContiguousBytes) -> String {
+		bytes.withUnsafeBytes { raw in
+			String(unsafeUninitializedCapacity: raw.count * 2) { buffer in
+				hexDigits.withUnsafeBufferPointer { digits in
+					var offset = 0
+					for byte in raw {
+						buffer[offset] = digits[Int(byte >> 4)]
+						buffer[offset + 1] = digits[Int(byte & 0x0F)]
+						offset += 2
+					}
+					return offset
+				}
+			}
+		}
+	}
+
 	static func randomSalt() -> String {
 		var bytes = [UInt8](repeating: 0, count: 16)
 		let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
@@ -428,12 +451,12 @@ enum BrowserHostIndexBuilder {
 				bytes[index] = UInt8.random(in: 0...255, using: &rng)
 			}
 		}
-		return bytes.map { String(format: "%02x", $0) }.joined()
+		return lowercaseHex(bytes)
 	}
 
 	static func hashHost(_ host: String, salt: String) -> String {
 		let digest = SHA256.hash(data: Data("\(salt):\(host)".utf8))
-		return digest.map { String(format: "%02x", $0) }.joined()
+		return lowercaseHex(digest)
 	}
 
 	static func build(

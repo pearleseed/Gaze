@@ -16,9 +16,7 @@ public enum BrowserPasswordNativeHost {
 		// Avoid crashing with SIGPIPE if Chrome closes the native messaging pipe mid-response.
 		Darwin.signal(SIGPIPE, SIG_IGN)
 		guard argument == BrowserPasswordConnection.extensionOrigin,
-			let browser = AppFillTargets.Browser.allCases.first(where: {
-				AppFillTargets.isSigned(pid: getppid(), identifiers: $0.identifiers, team: $0.team)
-			})
+			let browser = AppFillTargets.signedBrowser(pid: getppid())
 		else { return true }
 		guard BrowserPasswordConnection.isRegistered(browser) else {
 			try? reply(
@@ -42,6 +40,10 @@ public enum BrowserPasswordNativeHost {
 				))
 			return true
 		}
+		if !requiresAppKitRunLoop(request.command) {
+			respondHeadless(to: request, browser: browser)
+			return true
+		}
 		let app = NSApplication.shared
 		app.setActivationPolicy(.accessory)
 		let job = Task { @MainActor in
@@ -63,24 +65,14 @@ public enum BrowserPasswordNativeHost {
 	private static func respond(to request: BrowserPasswordRequest, browser: AppFillTargets.Browser) async {
 		do {
 			switch request.command {
-			case .status:
-				try handleStatus(browser: browser)
-			case .list:
-				try handleList(request: request)
+			case .status, .list, .openSettings, .hostIndex, .lockEpoch, .lockRules:
+				respondHeadless(to: request, browser: browser)
 			case .fill:
 				try await handleFill(request: request, browser: browser)
 			case .totp:
 				try await handleTOTP(request: request, browser: browser)
 			case .save:
 				try await handleSave(request: request, browser: browser)
-			case .openSettings:
-				try handleOpenSettings(request: request)
-			case .hostIndex:
-				try handleHostIndex()
-			case .lockEpoch:
-				try handleLockEpoch()
-			case .lockRules:
-				try handleLockRules()
 			case .mutateLockRule:
 				try await handleMutateLockRule(request: request, browser: browser)
 			case .unlockSite:
@@ -423,5 +415,82 @@ public enum BrowserPasswordNativeHost {
 
 	internal static func reply(_ body: some Encodable) throws {
 		try FileHandle.standardOutput.write(contentsOf: BrowserPasswordMessage.frame(body))
+	}
+}
+
+extension BrowserPasswordNativeHost {
+	nonisolated static func requiresAppKitRunLoop(_ command: BrowserPasswordRequest.Command) -> Bool {
+		switch command {
+		case .status, .list, .openSettings, .hostIndex, .lockEpoch, .lockRules:
+			false
+		case .fill, .totp, .save, .mutateLockRule, .unlockSite:
+			true
+		}
+	}
+
+	static func respondHeadless(to request: BrowserPasswordRequest, browser: AppFillTargets.Browser) {
+		do {
+			switch request.command {
+			case .status:
+				try handleStatus(browser: browser)
+			case .list:
+				try handleList(request: request)
+			case .openSettings:
+				try handleOpenSettings(request: request)
+			case .hostIndex:
+				try handleHostIndex()
+			case .lockEpoch:
+				try handleLockEpoch()
+			case .lockRules:
+				try handleLockRules()
+			case .fill, .totp, .save, .mutateLockRule, .unlockSite:
+				return
+			}
+		} catch {
+			try? reply(mapFailure(error))
+		}
+	}
+
+	internal final class RegistrationMonitor {
+		private let browserPID: pid_t
+		private let minimumCheckInterval: Duration
+		private let now: () -> ContinuousClock.Instant
+		private let checkRegistration: () -> Bool
+		private var lastCheckInstant: ContinuousClock.Instant?
+		private var lastRegistered = false
+
+		convenience init(browser: AppFillTargets.Browser, browserPID: pid_t = getppid()) {
+			self.init(
+				browserPID: browserPID,
+				minimumCheckInterval: .seconds(1),
+				now: { ContinuousClock.now },
+				checkRegistration: { BrowserPasswordConnection.isRegistered(browser) }
+			)
+		}
+
+		init(
+			browserPID: pid_t,
+			minimumCheckInterval: Duration = .seconds(1),
+			now: @escaping () -> ContinuousClock.Instant = { ContinuousClock.now },
+			checkRegistration: @escaping () -> Bool
+		) {
+			self.browserPID = browserPID
+			self.minimumCheckInterval = minimumCheckInterval
+			self.now = now
+			self.checkRegistration = checkRegistration
+		}
+
+		func isCurrent(forceRegistrationCheck: Bool = false) -> Bool {
+			guard !Task.isCancelled, getppid() == browserPID else { return false }
+			let currentTime = now()
+			let shouldCheck =
+				forceRegistrationCheck
+				|| lastCheckInstant.map { $0.duration(to: currentTime) >= minimumCheckInterval } ?? true
+			if shouldCheck {
+				lastRegistered = checkRegistration()
+				lastCheckInstant = currentTime
+			}
+			return lastRegistered
+		}
 	}
 }

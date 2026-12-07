@@ -39,7 +39,7 @@ extension BrowserPasswordNativeHost {
 		_ = try CameraDevice.trusted(pinnedID: assignedFace.cameraID)
 		_ = try CameraDevice.trusted(pinnedID: profile.face.cameraID)
 
-		let browserPID = getppid()
+		let registrationMonitor = RegistrationMonitor(browser: browser)
 		let isRelated = target.resolvedHost != target.requestHost
 		let rows: [(label: String, value: String)] =
 			isRelated
@@ -50,9 +50,6 @@ extension BrowserPasswordNativeHost {
 			action: actionForRelated(isRelated),
 			rows: rows
 		)
-		func current() -> Bool {
-			!Task.isCancelled && getppid() == browserPID && BrowserPasswordConnection.isRegistered(browser)
-		}
 
 		var releaseError: (any Error)?
 		var outcome: FaceApprovalCheck.Outcome = .unavailable
@@ -62,9 +59,9 @@ extension BrowserPasswordNativeHost {
 				subject: target.requestHost,
 				details: details,
 				verificationFace: profile.face,
-				isStillWanted: { current() },
+				isStillWanted: { registrationMonitor.isCurrent() },
 				onApproved: {
-					guard current() else { return false }
+					guard registrationMonitor.isCurrent(forceRegistrationCheck: true) else { return false }
 					do {
 						try onApproved(vault, account, target.origin, target.resolvedHost)
 						return true
@@ -85,7 +82,7 @@ extension BrowserPasswordNativeHost {
 		try resolveVerificationOutcome(
 			outcome,
 			releaseError: releaseError,
-			isStillCurrent: current(),
+			isStillCurrent: registrationMonitor.isCurrent(forceRegistrationCheck: true),
 			isRegistered: BrowserPasswordConnection.isRegistered(browser),
 			isLockedOut: lockout.isLockedOut,
 			browserTitle: browser.title,
