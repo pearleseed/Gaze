@@ -1032,21 +1032,27 @@ async function inspectCurrentTab() {
 }
 
 async function fetchLockState() {
-  const [hasTabs, pendingResp, statusResp] = await Promise.all([
-    chrome.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false) ?? false,
-    chrome.runtime.sendMessage({ type: 'siteLock:pendingPermissions' }).catch(() => null),
-    state.origin
-      ? chrome.runtime.sendMessage({
-          type: 'siteLock:status',
-          origin: state.origin,
-          tabId: state.tab?.id,
-        }).catch(() => null)
-      : null,
-  ]);
+  try {
+    const [hasTabs, pendingResp, statusResp] = await Promise.all([
+      chrome.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false) ?? false,
+      chrome.runtime.sendMessage({ type: 'siteLock:pendingPermissions' }).catch(() => null),
+      state.origin
+        ? chrome.runtime.sendMessage({
+            type: 'siteLock:status',
+            origin: state.origin,
+            tabId: state.tab?.id,
+          }).catch(() => null)
+        : null,
+    ]);
 
-  state.tabsBadgeEnabled = Boolean(hasTabs);
-  state.pendingPermissions = pendingResp?.ok ? pendingResp : null;
-  state.lockStatus = statusResp?.ok ? statusResp : null;
+    state.tabsBadgeEnabled = Boolean(hasTabs);
+    state.pendingPermissions = pendingResp?.ok ? pendingResp : null;
+    state.lockStatus = statusResp?.ok ? statusResp : null;
+  } catch {
+    state.tabsBadgeEnabled = false;
+    state.pendingPermissions = null;
+    state.lockStatus = null;
+  }
 }
 
 async function refreshLockState() {

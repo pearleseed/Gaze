@@ -1744,3 +1744,126 @@ test('tabs.onActivated and windows.onFocusChanged skip focus queries and extra s
   assert.equal(tabsQueryCalls, 0);
   assert.equal(sessionGetCalls, 1);
 });
+
+test('mutateLockRule add from websiteLockEnabled false or undefined does not arm 500ms siteLock:sync short-circuit', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://bank.example.com/*', 'https://mail.google.com/*'],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+    lockEnabled: false,
+    nowMs: 200_000,
+  });
+
+  await env.controller.syncLockedSites();
+  assert.equal(env.sessionData.websiteLockEnabled, false);
+  assert.deepEqual(env.sessionData.lockedHosts, []);
+  assert.equal(env.registeredScripts.length, 0);
+  env.nativeCalls.length = 0;
+
+  const addResp = await env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-mutate-dormant-add-1',
+    request: { command: 'mutateLockRule', action: 'add', origin: 'https://mail.google.com' },
+  });
+  assert.equal(addResp.ok, true);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule']);
+
+  env.advanceNow(100);
+  const syncResp = await env.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(syncResp.ok, true);
+  assert.equal(syncResp.enabled, true);
+  assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
+  assert.deepEqual(syncResp.lockedHosts, ['bank.example.com', 'mail.google.com']);
+  assert.deepEqual(syncResp.rules.map(r => r.host), ['bank.example.com', 'mail.google.com']);
+  assert.deepEqual(
+    env.registeredScripts.map(s => s.id).sort(),
+    ['gaze-shield-bank.example.com', 'gaze-shield-mail.google.com'],
+  );
+
+  // Cold session (websiteLockEnabled === undefined) also avoids short-circuiting so dormant rules sync
+  const coldEnv = mockLockWorkerEnv({
+    grantedOrigins: ['https://bank.example.com/*', 'https://mail.google.com/*'],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+    lockEnabled: true,
+    nowMs: 200_000,
+  });
+  assert.equal(coldEnv.sessionData.websiteLockEnabled, undefined);
+
+  const coldAddResp = await coldEnv.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-mutate-cold-add-1',
+    request: { command: 'mutateLockRule', action: 'add', origin: 'https://mail.google.com' },
+  });
+  assert.equal(coldAddResp.ok, true);
+
+  coldEnv.advanceNow(100);
+  const coldSyncResp = await coldEnv.sendRuntimeMessage({ type: 'siteLock:sync' });
+  assert.equal(coldSyncResp.ok, true);
+  assert.equal(coldSyncResp.enabled, true);
+  assert.deepEqual(coldEnv.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
+  assert.deepEqual(coldSyncResp.lockedHosts, ['bank.example.com', 'mail.google.com']);
+  assert.deepEqual(
+    coldEnv.registeredScripts.map(s => s.id).sort(),
+    ['gaze-shield-bank.example.com', 'gaze-shield-mail.google.com'],
+  );
+});
+
+test('siteLock:sync re-checks short-circuit state after readLockSession and falls through on mid-read invalidation', async () => {
+  const env = mockLockWorkerEnv({
+    grantedOrigins: ['https://mail.google.com/*'],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+    lockEnabled: true,
+    nowMs: 200_000,
+  });
+
+  await env.controller.syncLockedSites();
+  const addResp = await env.sendRuntimeMessage({
+    type: 'native:request',
+    requestId: 'req-mutate-toctou-1',
+    request: { command: 'mutateLockRule', action: 'add', origin: 'https://mail.google.com' },
+  });
+  assert.equal(addResp.ok, true);
+  assert.deepEqual(env.sessionData.pendingPermissionHosts, ['bank.example.com']);
+
+  env.nativeCalls.length = 0;
+  env.advanceNow(100);
+
+  const origGet = env.chromeApi.storage.session.get;
+  const getEntered = createDeferred();
+  const releaseGet = createDeferred();
+  let interceptNextGet = true;
+  env.chromeApi.storage.session.get = async (...args) => {
+    if (interceptNextGet) {
+      interceptNextGet = false;
+      getEntered.resolve();
+      const snapshot = await origGet(...args);
+      await releaseGet.promise;
+      return snapshot;
+    }
+    return origGet(...args);
+  };
+
+  try {
+    const syncPromise = env.sendRuntimeMessage({ type: 'siteLock:sync' });
+    await getEntered.promise;
+
+    env.originsSet.add('https://bank.example.com/*');
+    env.permissions.onAdded.emit({ origins: ['https://bank.example.com/*'] });
+
+    releaseGet.resolve();
+    const syncResp = await syncPromise;
+    await env.controller.whenIdle();
+
+    assert.equal(syncResp.ok, true);
+    assert.equal(syncResp.enabled, true);
+    assert.deepEqual(syncResp.pendingPermissionHosts, []);
+    assert.deepEqual(syncResp.lockedHosts, ['bank.example.com', 'mail.google.com']);
+    assert.equal(env.nativeCalls.filter(c => c.command === 'lockRules').length, 1);
+    assert.equal(
+      env.registeredScripts.some(s => s.id === 'gaze-shield-bank.example.com'),
+      true,
+    );
+  } finally {
+    releaseGet.resolve();
+    env.chromeApi.storage.session.get = origGet;
+  }
+});

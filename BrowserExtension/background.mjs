@@ -1385,7 +1385,9 @@ export function createLockController(chromeApi, broker, options = {}) {
       await sendUnlockedForOrigin(normalizedOrigin, null);
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
       await chromeApi.permissions?.remove?.({ origins: [pattern] }).catch(() => {});
-      lastMutationSyncMs = now();
+      if (prev.websiteLockEnabled === true) {
+        lastMutationSyncMs = now();
+      }
       return;
     }
 
@@ -1459,7 +1461,9 @@ export function createLockController(chromeApi, broker, options = {}) {
         await sendRelockForOrigins([normalizedOrigin], { allowInjectFallback: true });
       }
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
-      lastMutationSyncMs = now();
+      if (prev.websiteLockEnabled === true) {
+        lastMutationSyncMs = now();
+      }
     }
   }
 
@@ -1972,19 +1976,24 @@ export function createLockController(chromeApi, broker, options = {}) {
         if (sender?.tab) {
           return validationFailure('This operation is only allowed from the Gaze popup.');
         }
-        const elapsedSinceMutation = lastMutationSyncMs !== null ? now() - lastMutationSyncMs : null;
-        if (
-          !activeSyncPromise
-          && !syncDirty
-          && elapsedSinceMutation !== null
-          && elapsedSinceMutation >= 0
-          && elapsedSinceMutation < 500
-        ) {
+        const hasValidMutationSyncWindow = () => {
+          if (activeSyncPromise || syncDirty || lastMutationSyncMs === null) {
+            return false;
+          }
+          const elapsed = now() - lastMutationSyncMs;
+          return elapsed >= 0 && elapsed < 500;
+        };
+        if (hasValidMutationSyncWindow()) {
+          const mutationSyncMs = lastMutationSyncMs;
           const state = await readLockSession();
-          if (state.websiteLockEnabled !== undefined) {
+          if (
+            hasValidMutationSyncWindow()
+            && lastMutationSyncMs === mutationSyncMs
+            && state.websiteLockEnabled === true
+          ) {
             return {
               ok: true,
-              enabled: Boolean(state.websiteLockEnabled),
+              enabled: true,
               lockEpoch: state.lockEpoch,
               rulesRevision: state.rulesRevision,
               lockedHosts: state.lockedHosts,
