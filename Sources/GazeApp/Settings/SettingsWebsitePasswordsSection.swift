@@ -17,6 +17,7 @@ struct SettingsWebsitePasswordsSection: View {
 	@State private var loadError: String?
 	@State private var message: String?
 	@State private var deleting = false
+	@State private var refreshCoalescer = ExternalRefreshCoalescer()
 
 	private var activeFaces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 	private var filteredAccounts: [WebsitePasswordStore.Listing] {
@@ -37,7 +38,7 @@ struct SettingsWebsitePasswordsSection: View {
 					title: "Couldn’t Load Passwords", detail: loadError,
 					symbol: "exclamationmark.triangle", symbolTint: Theme.warning
 				) {
-					Button("Try Again", action: reload).gazeButton()
+					Button("Try Again") { reload(force: true) }.gazeButton()
 				}
 			} else if accounts.isEmpty {
 				SettingRow(
@@ -79,10 +80,11 @@ struct SettingsWebsitePasswordsSection: View {
 				) { EmptyView() }
 			}
 		}
-		.onAppear(perform: reload)
+		.onAppear { reload() }
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
 		}
-		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
+		.onChange(of: activeFaces.map(\.id)) { _, _ in reload(force: true) }
+		.onDisappear { refreshCoalescer.reset() }
 		.sheet(item: $editor) { draft in
 			WebsitePasswordEditor(draft: draft, faces: activeFaces) { website, username, password, totp, faceID in
 				guard await BiometricGate.require(.saveWebsitePassword) else { throw CancellationError() }
@@ -93,7 +95,7 @@ struct SettingsWebsitePasswordsSection: View {
 					website: website, username: username, password: password, totp: totp, face: face,
 					replacing: draft.account)
 				message = nil
-				reload()
+				reload(force: true)
 			}
 		}
 		.confirmationDialog(
@@ -168,7 +170,8 @@ struct SettingsWebsitePasswordsSection: View {
 		}
 	}
 
-	private func reload() {
+	private func reload(force: Bool = false) {
+		guard refreshCoalescer.shouldRefresh(force: force) else { return }
 		do {
 			accounts = try storage.list()
 			loadError = nil
@@ -188,7 +191,7 @@ struct SettingsWebsitePasswordsSection: View {
 			do {
 				try storage.remove(account)
 				message = nil
-				reload()
+				reload(force: true)
 			} catch { message = error.localizedDescription }
 		}
 	}

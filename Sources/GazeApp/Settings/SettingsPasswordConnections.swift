@@ -18,6 +18,7 @@ struct SettingsBrowserConnectionSection: View {
 	@State private var pending = false
 	@State private var message: String?
 	@State private var settings = Preferences.shared
+	@State private var refreshCoalescer = ExternalRefreshCoalescer()
 
 	private var otherBrowsers: [AppFillTargets.Browser] {
 		let installed = Set(installedBrowsers)
@@ -154,9 +155,10 @@ struct SettingsBrowserConnectionSection: View {
 				) { EmptyView() }
 			}
 		}
-		.onAppear(perform: reload)
+		.onAppear { reload() }
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
 		}
+		.onDisappear { refreshCoalescer.reset() }
 		.onChange(of: cameraGranted) { _, _ in
 			if showHealthDetails { refreshHealth() }
 		}
@@ -182,7 +184,8 @@ struct SettingsBrowserConnectionSection: View {
 		}
 	}
 
-	private func reload() {
+	private func reload(force: Bool = false) {
+		guard refreshCoalescer.shouldRefresh(force: force) else { return }
 		installedBrowsers = AppFillTargets.Browser.allCases.filter(\.isInstalled)
 		connected = Set(AppFillTargets.Browser.allCases.filter(BrowserPasswordConnection.isRegistered))
 		if showHealthDetails {
@@ -213,7 +216,7 @@ struct SettingsBrowserConnectionSection: View {
 					try BrowserPasswordConnection.register(browser)
 				}
 				message = nil
-				reload()
+				reload(force: true)
 			} catch { message = error.localizedDescription }
 		}
 	}
@@ -229,6 +232,7 @@ struct SettingsVaultPasswordsSection: View {
 	@State private var deletion: WebsitePasswordAccount?
 	@State private var message: String?
 	@State private var pending = false
+	@State private var refreshCoalescer = ExternalRefreshCoalescer()
 
 	private var activeFaces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 
@@ -258,10 +262,11 @@ struct SettingsVaultPasswordsSection: View {
 			) { EmptyView() }
 			if let message { Text(message).font(.footnote).foregroundStyle(.secondary) }
 		}
-		.onAppear(perform: reload)
+		.onAppear { reload() }
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
 		}
-		.onChange(of: activeFaces.map(\.id)) { _, _ in reload() }
+		.onChange(of: activeFaces.map(\.id)) { _, _ in reload(force: true) }
+		.onDisappear { refreshCoalescer.reset() }
 		.sheet(item: $draft) { draft in
 			VaultPasswordEditor(draft: draft, faces: activeFaces) { password, faceID in
 				guard await BiometricGate.require(.saveVaultPassword) else { throw CancellationError() }
@@ -272,7 +277,7 @@ struct SettingsVaultPasswordsSection: View {
 					target: draft.target.rawValue, username: draft.target.title, password: password,
 					face: face, replacing: draft.account)
 				message = nil
-				reload()
+				reload(force: true)
 			}
 		}
 		.confirmationDialog(
@@ -301,7 +306,8 @@ struct SettingsVaultPasswordsSection: View {
 		}
 	}
 
-	private func reload() {
+	private func reload(force: Bool = false) {
+		guard refreshCoalescer.shouldRefresh(force: force) else { return }
 		do { accounts = try storage.list() } catch {
 			accounts = []
 			message = error.localizedDescription
@@ -332,10 +338,10 @@ struct SettingsVaultPasswordsSection: View {
 			do {
 				try storage.remove(account)
 				message = nil
-				reload()
+				reload(force: true)
 			} catch {
 				message = error.localizedDescription
-				reload()
+				reload(force: true)
 			}
 		}
 	}

@@ -4,9 +4,23 @@ import GazeLockScreen
 import SwiftUI
 
 struct NotchSettingsSection: View {
+	private enum SliderField: Hashable { case transparency, height, width }
+
 	@Bindable var settings: Preferences
 	@Environment(\.openWindow) private var openWindow
 	@State private var sizeExpanded = false
+	@State private var transparencyDraft: Double
+	@State private var heightAdjustDraft: Double
+	@State private var widthAdjustDraft: Double
+	@State private var draggingFields: Set<SliderField> = []
+	@State private var commitTask: Task<Void, Never>?
+
+	init(settings: Preferences) {
+		self.settings = settings
+		_transparencyDraft = State(initialValue: settings.notchTransparency)
+		_heightAdjustDraft = State(initialValue: settings.notchHeightAdjust)
+		_widthAdjustDraft = State(initialValue: settings.notchWidthAdjust)
+	}
 
 	private var isOnEar: Bool {
 		settings.panelShape == .attached && settings.glyphPlacement == .ear
@@ -14,7 +28,12 @@ struct NotchSettingsSection: View {
 
 	var body: some View {
 		VStack(alignment: .leading, spacing: Theme.sectionSpacing) {
-			NotchAppearancePreview(settings: settings)
+			NotchAppearancePreview(
+				settings: settings,
+				transparency: transparencyDraft,
+				widthAdjust: widthAdjustDraft,
+				heightAdjust: heightAdjustDraft
+			)
 
 			SettingsSection(title: "Appearance", info: styleFooter) {
 				SettingRow(title: "Panel") {
@@ -62,10 +81,11 @@ struct NotchSettingsSection: View {
 					RowDivider(inset: Theme.rowInset)
 					NotchAdjustmentRow(
 						title: "Transparency",
-						value: $settings.notchTransparency,
+						value: draftBinding(for: .transparency),
 						range: 0...1,
 						step: 0.01,
-						format: { "\(Int(($0 * 100).rounded()))%" })
+						format: { "\(Int(($0 * 100).rounded()))%" },
+						onEditingChanged: { editing in handleEditingChanged(editing, field: .transparency) })
 				}
 			}
 
@@ -83,6 +103,23 @@ struct NotchSettingsSection: View {
 					AppActivation.bringToFront(userInitiated: true)
 					openWindow(id: "movement-guide")
 				}
+			}
+		}
+		.onAppear { syncDraftsFromSettings() }
+		.onDisappear { flushPendingEdits() }
+		.onChange(of: settings.notchTransparency) { _, newValue in
+			if !draggingFields.contains(.transparency), transparencyDraft != newValue {
+				transparencyDraft = newValue
+			}
+		}
+		.onChange(of: settings.notchHeightAdjust) { _, newValue in
+			if !draggingFields.contains(.height), heightAdjustDraft != newValue {
+				heightAdjustDraft = newValue
+			}
+		}
+		.onChange(of: settings.notchWidthAdjust) { _, newValue in
+			if !draggingFields.contains(.width), widthAdjustDraft != newValue {
+				widthAdjustDraft = newValue
 			}
 		}
 		.onChange(of: settings.panelShape, initial: true) { _, shape in
@@ -136,23 +173,31 @@ struct NotchSettingsSection: View {
 				VStack(spacing: 0) {
 					if !isOnEar {
 						NotchAdjustmentRow(
-							title: "Height", value: $settings.notchHeightAdjust,
-							range: -20...20, format: adjustmentLabel)
+							title: "Height",
+							value: draftBinding(for: .height),
+							range: -20...20, format: adjustmentLabel,
+							onEditingChanged: { editing in handleEditingChanged(editing, field: .height) })
 					}
 					NotchAdjustmentRow(
-						title: "Width", value: $settings.notchWidthAdjust,
-						range: -40...40, format: adjustmentLabel)
+						title: "Width",
+						value: draftBinding(for: .width),
+						range: -40...40, format: adjustmentLabel,
+						onEditingChanged: { editing in handleEditingChanged(editing, field: .width) })
 					HStack(alignment: .firstTextBaseline, spacing: 16) {
 						Text("Adjust only if the panel doesn't fit your notch.")
 							.font(Typography.detail)
 							.foregroundStyle(Theme.secondaryLabel)
 						Spacer(minLength: 0)
 						Button("Reset Size") {
-							if !isOnEar { settings.notchHeightAdjust = 0 }
-							settings.notchWidthAdjust = 0
+							if !isOnEar {
+								heightAdjustDraft = 0
+								if settings.notchHeightAdjust != 0 { settings.notchHeightAdjust = 0 }
+							}
+							widthAdjustDraft = 0
+							if settings.notchWidthAdjust != 0 { settings.notchWidthAdjust = 0 }
 						}
 						.gazeButton(.standard, size: .large)
-						.disabled(settings.notchWidthAdjust == 0 && (isOnEar || settings.notchHeightAdjust == 0))
+						.disabled(widthAdjustDraft == 0 && (isOnEar || heightAdjustDraft == 0))
 					}
 					.padding(.horizontal, Theme.rowInset)
 					.padding(.top, 4)
@@ -186,23 +231,126 @@ struct NotchSettingsSection: View {
 			return "Native glass that responds to the background."
 		}
 	}
+
+	private func draftBinding(for field: SliderField) -> Binding<Double> {
+		Binding(
+			get: { draftValue(for: field) },
+			set: { newValue in
+				guard draftValue(for: field) != newValue else { return }
+				setDraftValue(newValue, for: field)
+				if !draggingFields.contains(field) {
+					scheduleDebouncedCommit()
+				}
+			}
+		)
+	}
+
+	private func draftValue(for field: SliderField) -> Double {
+		switch field {
+		case .transparency: transparencyDraft
+		case .height: heightAdjustDraft
+		case .width: widthAdjustDraft
+		}
+	}
+
+	private func setDraftValue(_ value: Double, for field: SliderField) {
+		switch field {
+		case .transparency: transparencyDraft = value
+		case .height: heightAdjustDraft = value
+		case .width: widthAdjustDraft = value
+		}
+	}
+
+	private func handleEditingChanged(_ editing: Bool, field: SliderField) {
+		if editing {
+			draggingFields.insert(field)
+			commitTask?.cancel()
+			commitTask = nil
+		} else {
+			draggingFields.remove(field)
+			commitTask?.cancel()
+			commitTask = nil
+			commitDrafts()
+		}
+	}
+
+	private func scheduleDebouncedCommit() {
+		commitTask?.cancel()
+		commitTask = Task { @MainActor in
+			try? await Task.sleep(for: .milliseconds(100))
+			guard !Task.isCancelled else { return }
+			commitTask = nil
+			commitDrafts()
+		}
+	}
+
+	private func flushPendingEdits() {
+		commitTask?.cancel()
+		commitTask = nil
+		draggingFields.removeAll()
+		commitDrafts()
+	}
+
+	private func commitDrafts() {
+		Self.commitDraftsIfChanged(
+			transparency: transparencyDraft,
+			heightAdjust: heightAdjustDraft,
+			widthAdjust: widthAdjustDraft,
+			to: settings
+		)
+	}
+
+	private func syncDraftsFromSettings() {
+		if !draggingFields.contains(.transparency), transparencyDraft != settings.notchTransparency {
+			transparencyDraft = settings.notchTransparency
+		}
+		if !draggingFields.contains(.height), heightAdjustDraft != settings.notchHeightAdjust {
+			heightAdjustDraft = settings.notchHeightAdjust
+		}
+		if !draggingFields.contains(.width), widthAdjustDraft != settings.notchWidthAdjust {
+			widthAdjustDraft = settings.notchWidthAdjust
+		}
+	}
+
+	static func commitDraftsIfChanged(
+		transparency: Double,
+		heightAdjust: Double,
+		widthAdjust: Double,
+		to settings: Preferences
+	) {
+		if settings.notchTransparency != transparency {
+			settings.notchTransparency = transparency
+		}
+		if settings.notchHeightAdjust != heightAdjust {
+			settings.notchHeightAdjust = heightAdjust
+		}
+		if settings.notchWidthAdjust != widthAdjust {
+			settings.notchWidthAdjust = widthAdjust
+		}
+	}
 }
 
 private struct NotchAppearancePreview: View {
 	let settings: Preferences
+	let transparency: Double
+	let widthAdjust: Double
+	let heightAdjust: Double
 	@State private var model: NotchCapsuleModel
 	@State private var wallpaper = DesktopWallpaper.shared
 	@State private var wallpaperToken: DesktopWallpaper.WallpaperVisibilityToken?
 
-	init(settings: Preferences) {
+	init(settings: Preferences, transparency: Double, widthAdjust: Double, heightAdjust: Double) {
 		self.settings = settings
+		self.transparency = transparency
+		self.widthAdjust = widthAdjust
+		self.heightAdjust = heightAdjust
 		let model = NotchCapsuleModel()
 		model.shape = settings.panelShape
 		model.style = settings.notchStyle
 		model.glyphPlacement = settings.panelShape != .attached ? .centred : settings.glyphPlacement
 		model.usesNativeAnimation = settings.nativeUnlockAnimation
 		model.animationColour = settings.unlockAnimationColour
-		model.transparency = settings.notchTransparency
+		model.transparency = transparency
 		model.showsCaptions = settings.showNotchCaptions
 		model.phase = Self.previewPhase(for: settings.panelShape)
 		model.isExpanded = true
@@ -213,8 +361,8 @@ private struct NotchAppearancePreview: View {
 		VStack(spacing: 0) {
 			NotchPreviewCanvas(
 				model: model,
-				widthAdjust: settings.notchWidthAdjust,
-				heightAdjust: settings.notchHeightAdjust,
+				widthAdjust: widthAdjust,
+				heightAdjust: heightAdjust,
 				wallpaper: wallpaper.image,
 				background: Color(nsColor: .windowBackgroundColor)
 			)
@@ -238,7 +386,7 @@ private struct NotchAppearancePreview: View {
 		.onChange(of: settings.panelShape) { _, _ in syncAppearance() }
 		.onChange(of: settings.notchStyle) { _, _ in syncAppearance() }
 		.onChange(of: settings.glyphPlacement) { _, _ in syncAppearance() }
-		.onChange(of: settings.notchTransparency) { _, _ in syncAppearance() }
+		.onChange(of: transparency) { _, _ in syncAppearance() }
 		.onChange(of: settings.showNotchCaptions) { _, _ in syncAppearance() }
 		.onChange(of: settings.nativeUnlockAnimation) { _, _ in syncAppearance() }
 		.onChange(of: settings.unlockAnimationColour) { _, _ in syncAppearance() }
@@ -278,7 +426,7 @@ private struct NotchAppearancePreview: View {
 		model.glyphPlacement = settings.panelShape != .attached ? .centred : settings.glyphPlacement
 		model.usesNativeAnimation = settings.nativeUnlockAnimation
 		model.animationColour = settings.unlockAnimationColour
-		model.transparency = settings.notchTransparency
+		model.transparency = transparency
 		model.showsCaptions = settings.showNotchCaptions
 	}
 }
@@ -289,6 +437,7 @@ private struct NotchAdjustmentRow: View {
 	let range: ClosedRange<Double>
 	var step: Double = 1
 	let format: (Double) -> String
+	var onEditingChanged: (Bool) -> Void = { _ in }
 
 	var body: some View {
 		HStack(spacing: 16) {
@@ -299,7 +448,8 @@ private struct NotchAdjustmentRow: View {
 				value: Binding(
 					get: { value },
 					set: { value = min(range.upperBound, max(range.lowerBound, ($0 / step).rounded() * step)) }),
-				in: range, step: step
+				in: range, step: step,
+				onEditingChanged: onEditingChanged
 			)
 			.controlSize(.small)
 			.tint(Theme.label.opacity(0.85))

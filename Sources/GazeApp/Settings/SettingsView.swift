@@ -13,8 +13,9 @@ package struct ExternalRefreshCoalescer: Sendable {
 	private let minimumInterval: Duration
 	private var lastRefreshAt: ContinuousClock.Instant?
 
-	package init(minimumInterval: Duration = .milliseconds(150)) {
+	package init(minimumInterval: Duration = .milliseconds(150), primedAt: ContinuousClock.Instant? = nil) {
 		self.minimumInterval = minimumInterval
+		self.lastRefreshAt = primedAt
 	}
 
 	package mutating func shouldRefresh(now: ContinuousClock.Instant = .now, force: Bool = false) -> Bool {
@@ -63,12 +64,12 @@ struct SettingsView: View {
 	/// can now change while Settings is sitting behind it — and the row would still be
 	/// showing whatever was true when the window opened, offering to store a password that
 	/// is already stored.
-	@State private var hasStoredPassword = PasswordVault.hasPassword
+	@State private var hasStoredPassword = false
 	@State private var unlockForm = SettingsUnlockForm()
-	@State private var accessibilityGranted = SetupPermissionStatus.current.isReady
-	@State private var cameraGranted = Self.cameraAuthorized
-	@State private var inputMonitoringGranted = SpaceKeyMonitor.isAllowed
-	@State private var sudoInstalled = SudoApproval.isInstalled
+	@State private var accessibilityGranted = false
+	@State private var cameraGranted = false
+	@State private var inputMonitoringGranted = false
+	@State private var sudoInstalled = false
 	@State private var sudoError: SudoSetupFailure?
 	@State private var loginItem = SettingsLoginItemState()
 	/// App Lock state. `AppLockStore` is a plain class, not `@Observable`, so the

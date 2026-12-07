@@ -20,7 +20,7 @@ struct BrowserPasswordConnection {
 	static let extensionID = "hoheimnlobcbodibboojfkingiloblmf"
 	static let extensionOrigin = "chrome-extension://\(extensionID)/"
 	static let hostName = "com.pearleseed.gaze"
-	static var extensionFolder: URL? { Bundle.main.url(forResource: "BrowserExtension", withExtension: nil) }
+	static let extensionFolder: URL? = Bundle.main.url(forResource: "BrowserExtension", withExtension: nil)
 
 	private struct Manifest: Codable {
 		let name: String

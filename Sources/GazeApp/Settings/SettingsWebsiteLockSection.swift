@@ -30,6 +30,7 @@ struct SettingsWebsiteLockSection: View {
 	@State private var editor: WebsiteLockEditor.Draft?
 	@State private var lockedAllNotice: String?
 	@State private var pending = false
+	@State private var refreshCoalescer = ExternalRefreshCoalescer()
 
 	private var availableSuggestions: [SuggestedWebsite] {
 		let existingHosts = Set(rules.map(\.host))
@@ -170,13 +171,14 @@ struct SettingsWebsiteLockSection: View {
 				StatusLine(kind: .ok, message: lockedAllNotice)
 			}
 		}
-		.onAppear(perform: reload)
+		.onAppear { reload() }
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
 			reload()
 		}
 		.onChange(of: enrollment.faces.map { "\($0.id)-\($0.isEnabled)-\($0.name)" }) { _, _ in
-			reload()
+			reload(force: true)
 		}
+		.onDisappear { refreshCoalescer.reset() }
 		.sheet(item: $editor) { draft in
 			WebsiteLockEditor(
 				draft: draft,
@@ -287,7 +289,8 @@ struct SettingsWebsiteLockSection: View {
 		}
 	}
 
-	private func reload() {
+	private func reload(force: Bool = false) {
+		guard refreshCoalescer.shouldRefresh(force: force) else { return }
 		isEnabled = websiteLock.isEnabled
 		rules = websiteLock.rules.sorted { $0.host.localizedCaseInsensitiveCompare($1.host) == .orderedAscending }
 		defaultRelockPolicy = websiteLock.defaultRelockPolicy
@@ -358,13 +361,13 @@ struct SettingsWebsiteLockSection: View {
 	private func lockSuggestedSite(_ site: SuggestedWebsite) {
 		guard !pending else { return }
 		guard websiteLock.rule(forHost: site.host) == nil else {
-			reload()
+			reload(force: true)
 			return
 		}
 		guard websiteLock.add(host: site.host) != nil else { return }
 		lockedAllNotice = nil
 		withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-			reload()
+			reload(force: true)
 		}
 	}
 
@@ -377,7 +380,7 @@ struct SettingsWebsiteLockSection: View {
 			websiteLock.remove(id: rule.id)
 			lockedAllNotice = nil
 			withAnimation(reduceMotion ? nil : .smooth(duration: 0.3)) {
-				reload()
+				reload(force: true)
 			}
 		}
 	}
@@ -410,11 +413,11 @@ struct SettingsWebsiteLockSection: View {
 			if matchingAfter != matchingBefore,
 				Self.requiresOwnerAuth(draftExisting: draft.rule, proposed: proposed, in: liveAfter)
 			{
-				reload()
+				reload(force: true)
 				throw SaveError.rulesChangedWhileSaving
 			}
 		} else if Self.requiresOwnerAuth(draftExisting: draft.rule, proposed: proposed, in: websiteLock.rules) {
-			reload()
+			reload(force: true)
 			throw SaveError.rulesChangedWhileSaving
 		}
 
@@ -424,6 +427,6 @@ struct SettingsWebsiteLockSection: View {
 			websiteLock.add(host: host, allowedFaceIDs: allowedFaceIDs, relockPolicy: relockPolicy)
 		}
 		lockedAllNotice = nil
-		reload()
+		reload(force: true)
 	}
 }

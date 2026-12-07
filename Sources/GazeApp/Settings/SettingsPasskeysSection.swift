@@ -16,6 +16,7 @@ struct SettingsPasskeysSection: View {
 	@State private var confirmDisable = false
 	@State private var busy = false
 	@State private var message: String?
+	@State private var refreshCoalescer = ExternalRefreshCoalescer()
 
 	private var faces: [FaceEnrollment] { enrollment.faces.filter(\.isEnabled) }
 
@@ -74,7 +75,8 @@ struct SettingsPasskeysSection: View {
 		.onAppear { reload() }
 		.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in reload()
 		}
-		.onChange(of: faces.map(\.id)) { _, _ in reload() }
+		.onChange(of: faces.map(\.id)) { _, _ in reload(force: true) }
+		.onDisappear { refreshCoalescer.reset() }
 		.confirmationDialog(
 			"Disable face verification for Passkeys?", isPresented: $confirmDisable, titleVisibility: .visible
 		) {
@@ -96,7 +98,8 @@ struct SettingsPasskeysSection: View {
 		}
 	}
 
-	private func reload() {
+	private func reload(force: Bool = false) {
+		guard refreshCoalescer.shouldRefresh(force: force) else { return }
 		do {
 			profile = try keychain.profile()
 			passkeys = try keychain.credentials()
@@ -135,7 +138,7 @@ struct SettingsPasskeysSection: View {
 			guard await BiometricGate.require(reason) else { return }
 			do {
 				try change()
-				reload()
+				reload(force: true)
 			} catch { message = error.localizedDescription }
 		}
 	}

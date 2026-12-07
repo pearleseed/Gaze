@@ -2,10 +2,11 @@ import AVFoundation
 import AppKit
 import CoreGraphics
 import Foundation
-import GazeApp
 import GazeCore
 import GazeSecurity
 import Testing
+
+@testable import GazeApp
 
 @Suite("Idle Efficiency & UI Readiness")
 @MainActor
@@ -721,6 +722,17 @@ struct IdleEfficiencyTests {
 		#expect(coalescer.shouldRefresh(now: t0.advanced(by: .milliseconds(205))) == true)
 	}
 
+	@Test func externalRefreshCoalescerSupportsPrimedInitialStateWithoutImmediateDuplicateRefresh() {
+		let t0 = ContinuousClock.now
+		var coalescer = ExternalRefreshCoalescer(minimumInterval: .milliseconds(150), primedAt: t0)
+		// Immediate .onAppear right after init is coalesced.
+		#expect(coalescer.shouldRefresh(now: t0.advanced(by: .milliseconds(20))) == false)
+		// Explicit forced refresh after a user action still runs.
+		#expect(coalescer.shouldRefresh(now: t0.advanced(by: .milliseconds(30)), force: true) == true)
+		// Window expiry runs normally.
+		#expect(coalescer.shouldRefresh(now: t0.advanced(by: .milliseconds(200))) == true)
+	}
+
 	// MARK: - LockWatcher Watchdog Schedule & Camera Hot-Plug Waiter
 
 	@Test func unlockWatchdogScheduleBacksOffWhenLockedIdleAndStaysFastOnFirstUnlockReading() {
@@ -989,5 +1001,72 @@ extension IdleEfficiencyTests {
 			return false
 		}
 		#expect(afterBecomeActive == false && probes == 4)
+	}
+}
+
+// MARK: - Notch Slider Draft Commits
+
+extension IdleEfficiencyTests {
+	@Test func notchSliderDraftCommitSkipsUnchangedPreferencesAndWritesChangedFields() {
+		let suiteName = "com.pearleseed.gaze.tests.\(UUID().uuidString)"
+		let defaults = UserDefaults(suiteName: suiteName)!
+		defaults.removePersistentDomain(forName: suiteName)
+		defer { defaults.removePersistentDomain(forName: suiteName) }
+
+		let preferences = Preferences(defaults: defaults)
+		let initialTransparency = preferences.notchTransparency
+		let initialHeight = preferences.notchHeightAdjust
+		let initialWidth = preferences.notchWidthAdjust
+
+		var defaultsWriteNotifications = 0
+		let token = NotificationCenter.default.addObserver(
+			forName: UserDefaults.didChangeNotification,
+			object: defaults,
+			queue: nil
+		) { _ in
+			MainActor.assumeIsolated {
+				defaultsWriteNotifications += 1
+			}
+		}
+		defer { NotificationCenter.default.removeObserver(token) }
+
+		// Flushing unchanged drafts performs zero UserDefaults writes.
+		NotchSettingsSection.commitDraftsIfChanged(
+			transparency: initialTransparency,
+			heightAdjust: initialHeight,
+			widthAdjust: initialWidth,
+			to: preferences
+		)
+		#expect(defaultsWriteNotifications == 0)
+
+		// Updating only one draft writes only that single preference key.
+		NotchSettingsSection.commitDraftsIfChanged(
+			transparency: 0.72,
+			heightAdjust: initialHeight,
+			widthAdjust: initialWidth,
+			to: preferences
+		)
+		#expect(preferences.notchTransparency == 0.72)
+		#expect(defaultsWriteNotifications == 1)
+
+		// Subsequent flush with the same drafts performs zero writes.
+		NotchSettingsSection.commitDraftsIfChanged(
+			transparency: 0.72,
+			heightAdjust: initialHeight,
+			widthAdjust: initialWidth,
+			to: preferences
+		)
+		#expect(defaultsWriteNotifications == 1)
+
+		// Updating size adjustments writes each changed field once.
+		NotchSettingsSection.commitDraftsIfChanged(
+			transparency: 0.72,
+			heightAdjust: 6,
+			widthAdjust: -12,
+			to: preferences
+		)
+		#expect(preferences.notchHeightAdjust == 6)
+		#expect(preferences.notchWidthAdjust == -12)
+		#expect(defaultsWriteNotifications == 3)
 	}
 }

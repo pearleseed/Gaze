@@ -6,6 +6,18 @@ import GazeRecognition
 import GazeSecurity
 import SwiftUI
 
+private struct SecurityPaneStores {
+	static let shared = SecurityPaneStores()
+	let keychain: PasskeyStore?
+	let websitePasswords: WebsitePasswordStore
+
+	init() {
+		let keychain = try? PasskeyStore()
+		self.keychain = keychain
+		self.websitePasswords = WebsitePasswordStore(keychain: keychain)
+	}
+}
+
 struct SettingsSecurityPane: View {
 	let enrollment: FaceEnrollmentStore
 	@Bindable var settings: Preferences
@@ -15,17 +27,17 @@ struct SettingsSecurityPane: View {
 	@Binding var sudoInstalled: Bool
 	@Binding var sudoError: SudoSetupFailure?
 	@State private var sudoChangeInProgress = false
+	@State private var stores = SecurityPaneStores.shared
 	let highlightedSection: String?
 	let reviewAccessibility: () -> Void
 
 	var body: some View {
 		movementsSection.settingsDestination("movementsSection", highlightedSection: highlightedSection)
 		securitySection.settingsDestination("securitySection", highlightedSection: highlightedSection)
-		let keychain = try? PasskeyStore()
-		if let keychain {
+		if let keychain = stores.keychain {
 			SettingsPasskeysSection(enrollment: enrollment, keychain: keychain)
 		}
-		SettingsWebsitePasswordsSection(enrollment: enrollment, storage: WebsitePasswordStore(keychain: keychain))
+		SettingsWebsitePasswordsSection(enrollment: enrollment, storage: stores.websitePasswords)
 			.settingsDestination("websitePasswordsSection", highlightedSection: highlightedSection)
 		SettingsBrowserConnectionSection(enrollment: enrollment, cameraGranted: cameraGranted)
 			.settingsDestination("browserConnectionSection", highlightedSection: highlightedSection)
