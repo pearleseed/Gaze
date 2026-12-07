@@ -8,8 +8,13 @@ case "$1" in
 		resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 		if [ "$1" = "passkey-models" ] && [ "${GAZE_ENABLE_PASSKEYS:-NO}" != YES ]; then
 			rm -rf "$resources/FaceEmbedding.mlmodelc" "$resources/IrisLandmarks.mlmodelc" "$resources/Spoof.mlmodelc"
+			rm -f "$resources/MediaPipeIris-LICENSE.txt" "$resources/MediaPipeIris-NOTICE.txt"
 			rm -f "$resources/.models.stamp"
 			exit 0
+		fi
+		model_list="FaceEmbedding IrisLandmarks Spoof"
+		if [ "$1" = "passkey-models" ]; then
+			model_list="FaceEmbedding Spoof"
 		fi
 		mkdir -p "$DERIVED_FILE_DIR" "$resources"
 		local_models=""
@@ -23,21 +28,26 @@ case "$1" in
 			rm -rf "$stamp_tmp" ${stage:+"$stage"}
 		}
 		trap cleanup EXIT
-		gaze_models_stamp "$SRCROOT" "$local_models" > "$stamp_tmp"
+		gaze_models_stamp "$SRCROOT" "$local_models" "$model_list" > "$stamp_tmp"
 		if [ -f "$stamp_file" ] && cmp -s "$stamp_tmp" "$stamp_file" \
-			&& gaze_model_outputs_ready "$SRCROOT" "$resources" "$local_models"; then
+			&& gaze_model_outputs_ready "$SRCROOT" "$resources" "$local_models" "$model_list"; then
 			echo "  ✓ Core ML models and notices (cached)"
 			exit 0
 		fi
 		stage="$(mktemp -d "$DERIVED_FILE_DIR/models.XXXXXX")"
-		stage_gaze_models "$SRCROOT" "$stage" "$local_models"
+		stage_gaze_models "$SRCROOT" "$stage" "$local_models" "$model_list"
 		for model in FaceEmbedding IrisLandmarks Spoof; do
 			rm -rf "$resources/$model.mlmodelc"
 			if [ -d "$stage/$model.mlmodelc" ]; then
 				mv "$stage/$model.mlmodelc" "$resources/"
 			fi
 		done
-		stage_gaze_iris_notices "$SRCROOT" "$resources"
+		if [ "$1" = "passkey-models" ]; then
+			rm -rf "$resources/IrisLandmarks.mlmodelc"
+			rm -f "$resources/MediaPipeIris-LICENSE.txt" "$resources/MediaPipeIris-NOTICE.txt"
+		else
+			stage_gaze_iris_notices "$SRCROOT" "$resources"
+		fi
 		cp "$SRCROOT/ThirdParty/TourKit/LICENSE" "$resources/TourKit-LICENSE.txt"
 		mv "$stamp_tmp" "$stamp_file"
 		;;

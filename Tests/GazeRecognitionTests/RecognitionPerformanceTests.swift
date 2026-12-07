@@ -218,6 +218,20 @@ private func withStridedMultiArray<T>(
 	}
 }
 
+private final class FakeIdleUnloadable: IdleUnloadable, Sendable {
+	private let onUnloadNow: @Sendable () -> Void
+
+	init(onUnload: @escaping @Sendable () -> Void) {
+		self.onUnloadNow = onUnload
+	}
+
+	func unloadIfIdle(for interval: TimeInterval) {}
+
+	func unloadNow() {
+		onUnloadNow()
+	}
+}
+
 @Suite("Face Aligner Rendering", .serialized)
 struct FaceAlignerRenderingTests {
 
@@ -972,5 +986,48 @@ struct RecognitionPerformanceTests {
 		registry.reap()
 		#expect(registry.storedSlotCountForTesting == 0)
 		#expect(registry.liveSlotCountForTesting == 0)
+	}
+
+	@Test @MainActor func modelResidencyRegistryUnloadAllNowImmediatelyUnloadsRegisteredLiveSlots() {
+		let registry = ModelResidencyRegistry(startsTimer: false)
+		let unloads = Mutex(0)
+		let fakeSlot = FakeIdleUnloadable {
+			unloads.withLock { $0 += 1 }
+		}
+		registry.register(fakeSlot)
+		#expect(unloads.withLock { $0 } == 0)
+
+		let loadCount = Mutex(0)
+		let modelSlot = ModelSlot<String>(
+			load: {
+				let count = loadCount.withLock { current -> Int in
+					current += 1
+					return current
+				}
+				return "model-\(count)"
+			},
+			registry: registry
+		)
+		#expect(modelSlot.withModel { $0 } == "model-1")
+		#expect(loadCount.withLock { $0 } == 1)
+
+		registry.unloadAllNow()
+		#expect(unloads.withLock { $0 } == 1)
+		#expect(modelSlot.ifLoaded { _ in true } == nil)
+		#expect(modelSlot.withModel { $0 } == "model-2")
+		#expect(loadCount.withLock { $0 } == 2)
+
+		let sharedUnloads = Mutex(0)
+		do {
+			let sharedFake = FakeIdleUnloadable {
+				sharedUnloads.withLock { $0 += 1 }
+			}
+			ModelResidency.register(sharedFake)
+			ModelResidency.unloadAllNow()
+			#expect(sharedUnloads.withLock { $0 } == 1)
+		}
+
+		let passkeyCamera = CameraController(allowsBystanders: false, allowExternalDevices: false, fastFrames: true)
+		#expect(passkeyCamera.usesFastFramesForTesting)
 	}
 }

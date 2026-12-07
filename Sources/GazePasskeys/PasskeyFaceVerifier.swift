@@ -20,7 +20,7 @@ final class PasskeyFaceVerifier {
 		}
 		guard active() else { throw CancellationError() }
 
-		let camera = CameraController(allowsBystanders: false, allowExternalDevices: false)
+		let camera = CameraController(allowsBystanders: false, allowExternalDevices: false, fastFrames: true)
 		Self.scanning = true
 		session.onInvalidation = { camera.stop() }
 		defer {

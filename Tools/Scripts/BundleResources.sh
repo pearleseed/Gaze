@@ -36,8 +36,9 @@ resolve_gaze_model_source() {
 }
 
 stage_gaze_models() {
-	local root="$1" resources="$2" local_models="${3:-}" name resolved kind source
-	for name in FaceEmbedding IrisLandmarks Spoof; do
+	local root="$1" resources="$2" local_models="${3:-}" model_list="${4:-FaceEmbedding IrisLandmarks Spoof}"
+	local name resolved kind source
+	for name in $model_list; do
 		resolved="$(resolve_gaze_model_source "$root" "$name" "$local_models")"
 		if [ -n "$resolved" ]; then
 			kind="${resolved%%$'\t'*}"
@@ -71,15 +72,22 @@ stage_gaze_iris_notices() {
 }
 
 gaze_model_outputs_ready() {
-	local root="$1" resources="$2" local_models="${3:-}" name resolved
+	local root="$1" resources="$2" local_models="${3:-}" model_list="${4:-FaceEmbedding IrisLandmarks Spoof}"
+	local name resolved
 	[ -f "$resources/TourKit-LICENSE.txt" ] || return 1
-	for name in FaceEmbedding IrisLandmarks Spoof; do
+	for name in $model_list; do
 		resolved="$(resolve_gaze_model_source "$root" "$name" "$local_models")"
 		if [ -n "$resolved" ]; then
 			[ -d "$resources/$name.mlmodelc" ] || return 1
 		elif [ -d "$resources/$name.mlmodelc" ]; then
 			return 1
 		fi
+	done
+	for name in FaceEmbedding IrisLandmarks Spoof; do
+		case " $model_list " in
+			*" $name "*) ;;
+			*) [ ! -d "$resources/$name.mlmodelc" ] || return 1 ;;
+		esac
 	done
 	if [ -d "$resources/IrisLandmarks.mlmodelc" ]; then
 		[ -f "$resources/MediaPipeIris-LICENSE.txt" ] && [ -f "$resources/MediaPipeIris-NOTICE.txt" ] || return 1
@@ -90,11 +98,13 @@ gaze_model_outputs_ready() {
 }
 
 gaze_models_stamp() {
-	local root="$1" local_models="${2:-}"
-	local roots=() path
-	for path in "$root"/Resources/FaceEmbedding* "$root"/Resources/IrisLandmarks* "$root"/Resources/Spoof*; do
-		[ -e "$path" ] || [ -L "$path" ] || continue
-		roots+=("$path")
+	local root="$1" local_models="${2:-}" model_list="${3:-FaceEmbedding IrisLandmarks Spoof}"
+	local roots=() path name
+	for name in $model_list; do
+		for path in "$root"/Resources/"$name"*; do
+			[ -e "$path" ] || [ -L "$path" ] || continue
+			roots+=("$path")
+		done
 	done
 	if [ -n "$local_models" ] && [ -e "$local_models" ]; then
 		roots+=("$local_models")
@@ -109,7 +119,7 @@ gaze_models_stamp() {
 			roots+=("$path")
 		fi
 	done
-	printf 'local_models=%s\n' "$local_models"
+	printf 'local_models=%s\nmodel_list=%s\n' "$local_models" "$model_list"
 	if [ "${#roots[@]}" -gt 0 ]; then
 		{ find -L "${roots[@]}" -type f -print0 2>/dev/null || true; } \
 			| LC_ALL=C sort -z \

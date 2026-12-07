@@ -4,6 +4,7 @@ import Synchronization
 /// Dropped after idleness so Gaze doesn't pin Core ML weights forever.
 package protocol IdleUnloadable: AnyObject, Sendable {
 	func unloadIfIdle(for interval: TimeInterval)
+	func unloadNow()
 }
 
 /// One reloadable model. Two mutexes: `state` guards only the stored reference and is
@@ -47,9 +48,14 @@ package final class ModelSlot<Model>: IdleUnloadable, Sendable {
 		if let model = current(stamp: true) { return model }
 		return loadMutex.withLock { _ in
 			// Someone else may have finished loading while this caller waited.
-			if let model = current(stamp: true) { return model }
+			let snapshot = state.withLock { state -> (model: Model?, generation: UInt64) in
+				if state.value != nil { state.lastUse = Date() }
+				return (state.value, state.generation)
+			}
+			if let model = snapshot.model { return model }
 			guard let model = load() else { return nil }
 			state.withLock { state in
+				guard state.generation == snapshot.generation else { return }
 				state.value = model
 				state.lastUse = Date()
 				state.warmed = false
@@ -86,22 +92,26 @@ package final class ModelSlot<Model>: IdleUnloadable, Sendable {
 				expectedGeneration = snapshot.generation
 			} else {
 				guard let loadedModel = load() else { return false }
-				expectedGeneration = state.withLock { state in
-					state.value = loadedModel
-					state.lastUse = Date()
-					state.warmed = false
-					state.generation &+= 1
-					return state.generation
-				}
+				guard
+					let loadedGeneration = state.withLock({ state -> UInt64? in
+						guard state.generation == snapshot.generation else { return nil }
+						state.value = loadedModel
+						state.lastUse = Date()
+						state.warmed = false
+						state.generation &+= 1
+						return state.generation
+					})
+				else { return false }
+				expectedGeneration = loadedGeneration
 				model = loadedModel
 			}
 			guard body(model) else { return false }
-			state.withLock { state in
-				guard state.value != nil, state.generation == expectedGeneration else { return }
+			return state.withLock { state in
+				guard state.value != nil, state.generation == expectedGeneration else { return false }
 				state.warmed = true
 				state.lastUse = Date()
+				return true
 			}
-			return true
 		}
 	}
 
@@ -125,11 +135,18 @@ package final class ModelSlot<Model>: IdleUnloadable, Sendable {
 
 	package func unloadIfIdle(for interval: TimeInterval) {
 		state.withLock { state in
-			if Date().timeIntervalSince(state.lastUse) >= interval {
-				state.value = nil
-				state.warmed = false
-				state.generation &+= 1
-			}
+			guard state.value != nil, Date().timeIntervalSince(state.lastUse) >= interval else { return }
+			state.value = nil
+			state.warmed = false
+			state.generation &+= 1
+		}
+	}
+
+	package func unloadNow() {
+		state.withLock { state in
+			state.value = nil
+			state.warmed = false
+			state.generation &+= 1
 		}
 	}
 }
@@ -176,8 +193,8 @@ package final class ModelResidencyRegistry: Sendable {
 		}
 	}
 
-	package func reap() {
-		let current = state.withLock { state -> [any IdleUnloadable] in
+	private func liveSlots() -> [any IdleUnloadable] {
+		state.withLock { state in
 			var live: [any IdleUnloadable] = []
 			live.reserveCapacity(state.slots.count)
 			state.slots.removeAll { entry in
@@ -187,7 +204,14 @@ package final class ModelResidencyRegistry: Sendable {
 			}
 			return live
 		}
-		for slot in current { slot.unloadIfIdle(for: ModelResidency.idleLimit) }
+	}
+
+	package func reap() {
+		for slot in liveSlots() { slot.unloadIfIdle(for: ModelResidency.idleLimit) }
+	}
+
+	package func unloadAllNow() {
+		for slot in liveSlots() { slot.unloadNow() }
 	}
 
 	package var storedSlotCountForTesting: Int {
@@ -216,6 +240,10 @@ package enum ModelResidency {
 
 	package static func reapNowForTesting() {
 		sharedRegistry.reap()
+	}
+
+	package static func unloadAllNow() {
+		sharedRegistry.unloadAllNow()
 	}
 
 	package static var liveSlotCountForTesting: Int {

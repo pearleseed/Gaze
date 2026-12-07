@@ -249,6 +249,7 @@ package final class CameraController {
 	package var onFrameAnalyzed: (@MainActor (FaceAbsence?, UInt64, ContinuousClock.Instant) -> Void)?
 	/// Observes lightweight presence results when configured with `CameraAnalysisMode.presenceOnly`.
 	package var onPresenceObserved: (@MainActor (PresenceObservation) -> Void)?
+	package var usesFastFramesForTesting: Bool { capture.fastFrames }
 	private struct FrameWaiter {
 		let continuation: CheckedContinuation<Bool, Never>
 		let timeout: Task<Void, Never>
@@ -272,6 +273,7 @@ package final class CameraController {
 		allowsBystanders: Bool? = nil,
 		allowExternalDevices: Bool? = nil,
 		analysisMode: CameraAnalysisMode = .full,
+		fastFrames: Bool? = nil,
 		lease: CameraFrameLease = CameraFrameLease()
 	) {
 		self.analysisMode = analysisMode
@@ -284,7 +286,8 @@ package final class CameraController {
 		// 720p is quicker to scan, but it leaves the eyes too few pixels for the iris
 		// model: Follow the light only worked leaning in. Keep full size while it can be asked for.
 		// Presence-only mode runs only face rectangles, so 720p/30fps is always sufficient.
-		capture.fastFrames = analysisMode == .presenceOnly || (accessScope == .lockScreen && !Self.followLightOffered)
+		capture.fastFrames =
+			fastFrames ?? (analysisMode == .presenceOnly || (accessScope == .lockScreen && !Self.followLightOffered))
 		for name in [AVCaptureSession.runtimeErrorNotification, AVCaptureSession.wasInterruptedNotification] {
 			observers.append(
 				NotificationCenter.default.addObserver(forName: name, object: capture.session, queue: .main) {

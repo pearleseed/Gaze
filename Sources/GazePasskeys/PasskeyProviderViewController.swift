@@ -1,5 +1,6 @@
 import AppKit
 import AuthenticationServices
+import GazeRecognition
 
 @MainActor
 open class PasskeyProviderViewController: ASCredentialProviderViewController {
@@ -16,6 +17,12 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 	private var generation = UUID()
 	private var configuring = false
 	private var finished = false
+	private var memoryPressureSource: DispatchSourceMemoryPressure?
+
+	isolated deinit {
+		memoryPressureSource?.cancel()
+		memoryPressureSource = nil
+	}
 
 	override public func loadView() {
 		let view = NSView(frame: NSRect(x: 0, y: 0, width: 400, height: 220))
@@ -49,6 +56,23 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 			statusLabel.widthAnchor.constraint(equalTo: content.widthAnchor),
 			accounts.widthAnchor.constraint(lessThanOrEqualTo: content.widthAnchor),
 		])
+		installMemoryPressureObserver()
+	}
+
+	private func installMemoryPressureObserver() {
+		guard memoryPressureSource == nil else { return }
+		let source = DispatchSource.makeMemoryPressureSource(
+			eventMask: [.warning, .critical],
+			queue: .main
+		)
+		source.setEventHandler { [weak self] in
+			MainActor.assumeIsolated {
+				guard let self, self.job == nil else { return }
+				ModelResidency.unloadAllNow()
+			}
+		}
+		source.resume()
+		memoryPressureSource = source
 	}
 
 	override public func prepareInterfaceForExtensionConfiguration() {
@@ -126,7 +150,9 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 
 	override public func viewWillDisappear() {
 		job?.cancel()
+		job = nil
 		generation = UUID()
+		ModelResidency.unloadAllNow()
 		super.viewWillDisappear()
 	}
 
@@ -148,6 +174,7 @@ open class PasskeyProviderViewController: ASCredentialProviderViewController {
 		job?.cancel()
 		job = nil
 		generation = UUID()
+		ModelResidency.unloadAllNow()
 		finished = false
 		configuring = false
 		service = nil
