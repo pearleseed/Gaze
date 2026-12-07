@@ -642,3 +642,139 @@ test('per-tab hostIndex badges use text:null to clear overrides and are cleared/
   assert.ok(removedTexts.some(call => call.tabId === 7 && call.text === null));
   assert.equal(removedTexts.some(call => call.tabId !== undefined && call.text === ''), false);
 });
+
+test('clearAllTabOverrides clears tracked per-tab badges without querying all browser tabs', async () => {
+  const openTabs = [
+    { id: 1, active: true, url: 'https://a.example.com' },
+    { id: 2, active: false, url: 'https://b.example.com' },
+    { id: 99, active: false, url: 'https://c.example.com' },
+  ];
+  const env = mockBackgroundEnv({ hasTabsPermission: true, openTabs });
+  let queryCalls = 0;
+  const origQuery = env.tabs.query;
+  env.tabs.query = async (...args) => {
+    queryCalls += 1;
+    return origQuery(...args);
+  };
+
+  await env.broker.setTabBadge(1, 2);
+  env.badgeCalls.length = 0;
+  await env.broker.handleMessage({ type: 'badge:refreshHostIndex', enabled: false, tabId: 2 });
+  assert.equal(queryCalls, 0);
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 1 && c.text === null));
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 2 && c.text === null));
+  assert.equal(env.badgeCalls.some(c => c.tabId === 99), false);
+
+  await env.broker.setTabBadge(1, 3);
+  env.badgeCalls.length = 0;
+  await env.broker.flashBadge(true, 10);
+  assert.equal(queryCalls, 0);
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 1 && c.text === null));
+  assert.equal(env.badgeCalls.some(c => c.tabId === 2 || c.tabId === 99), false);
+});
+
+test('lookupHostCount caches SHA-256 digests per salt with FIFO eviction and clears on salt change', async () => {
+  const { broker } = mockBrokerEnv();
+  const s1LoginHash = await sha256Hex('s1:login.example.com');
+  const s2LoginHash = await sha256Hex('s2:login.example.com');
+
+  const origDigest = globalThis.crypto.subtle.digest;
+  let digestCalls = 0;
+  globalThis.crypto.subtle.digest = async (...args) => {
+    digestCalls += 1;
+    return origDigest.apply(globalThis.crypto.subtle, args);
+  };
+
+  try {
+    await broker.seedHostIndex({
+      salt: 's1',
+      counts: { [s1LoginHash]: 2 },
+    });
+
+    assert.equal(await broker.lookupHostCount('login.example.com'), 2);
+    assert.equal(await broker.lookupHostCount('https://login.example.com/account'), 2);
+    assert.equal(digestCalls, 1);
+
+    // Seeding a new salt invalidates cached digests
+    await broker.seedHostIndex({
+      salt: 's2',
+      counts: { [s2LoginHash]: 5 },
+    });
+    assert.equal(await broker.lookupHostCount('login.example.com'), 5);
+    assert.equal(digestCalls, 2);
+
+    // Bounded FIFO cache (max 256 entries)
+    digestCalls = 0;
+    for (let i = 0; i < 260; i += 1) {
+      await broker.lookupHostCount(`host-${i}.example.com`);
+    }
+    assert.equal(digestCalls, 260);
+
+    // Recent entry (host-259) hits cache; oldest evicted entry (host-0) recomputes
+    await broker.lookupHostCount('host-259.example.com');
+    assert.equal(digestCalls, 260);
+    await broker.lookupHostCount('host-0.example.com');
+    assert.equal(digestCalls, 261);
+  } finally {
+    delete globalThis.crypto.subtle.digest;
+  }
+});
+
+test('tabs.onUpdated caches tabs permission checks and short-circuits when denied with no locked hosts', async () => {
+  const openTabs = [
+    { id: 11, active: true, url: 'https://login.example.com' },
+    { id: 12, active: false, url: 'https://other.example.com' },
+  ];
+  const env = mockBackgroundEnv({ hasTabsPermission: false, openTabs });
+
+  let permCalls = 0;
+  const origContains = env.permissions.contains;
+  env.permissions.contains = async (...args) => {
+    permCalls += 1;
+    return origContains(...args);
+  };
+
+  async function waitFor(predicate) {
+    for (let i = 0; i < 50; i += 1) {
+      if (predicate()) return;
+      await new Promise(resolve => setTimeout(resolve, 2));
+    }
+  }
+
+  env.tabs.onUpdated.emit(11, { status: 'complete' }, openTabs[0]);
+  env.tabs.onUpdated.emit(12, { status: 'complete' }, openTabs[1]);
+  await new Promise(resolve => setImmediate(resolve));
+  env.tabs.onUpdated.emit(11, { url: 'https://login.example.com/next' }, { id: 11, url: 'https://login.example.com/next' });
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(permCalls, 1);
+  assert.equal(env.badgeCalls.length, 0);
+
+  // Granting permission via permissions.onAdded refreshes cache and sets count badges without re-checking on every tab update
+  await env.broker.seedHostIndex({
+    salt: 's1',
+    counts: { [await sha256Hex('s1:login.example.com')]: 4 },
+  });
+  env.permissions.setGranted(true);
+  env.permissions.onAdded.emit({ permissions: ['tabs'] });
+  await waitFor(() => env.badgeCalls.some(c => c.type === 'text' && c.tabId === 12));
+  const afterGrantPermCalls = permCalls;
+  env.badgeCalls.length = 0;
+
+  env.tabs.onUpdated.emit(11, { status: 'complete' }, openTabs[0]);
+  await waitFor(() => env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === '4'));
+  assert.equal(permCalls, afterGrantPermCalls);
+  assert.ok(env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === '4'));
+
+  // Removing permission invalidates cached grant immediately
+  env.badgeCalls.length = 0;
+  env.permissions.setGranted(false);
+  env.permissions.onRemoved.emit({ permissions: ['tabs'] });
+  await waitFor(() => env.badgeCalls.some(c => c.type === 'text' && c.tabId === 11 && c.text === null));
+  const afterRemovePermCalls = permCalls;
+
+  env.tabs.onUpdated.emit(11, { status: 'complete' }, openTabs[0]);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(permCalls, afterRemovePermCalls);
+  assert.equal(env.badgeCalls.some(c => c.tabId === 11 && c.text === '4'), false);
+});

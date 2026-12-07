@@ -19,6 +19,7 @@ const EPOCH_CHECK_ALARM = 'gaze-epoch-check';
 const EPOCH_CHECK_PERIOD_MINUTES = 1;
 const FOCUS_EPOCH_DEBOUNCE_MS = 5000;
 const SHIELD_SCRIPT_PREFIX = 'gaze-shield-';
+const MAX_DIGEST_CACHE_ENTRIES = 256;
 
 export async function sha256Hex(input) {
   const bytes = new TextEncoder().encode(String(input ?? ''));
@@ -83,7 +84,6 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const {
     hostName = NATIVE_HOST_NAME,
     permissions = null,
-    tabs = null,
     onFlashEnded = null,
     now = () => Date.now(),
     setTimer = (fn, delay) => {
@@ -100,11 +100,18 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   const popupCancelCallbacks = new Map();
   const perTabBadgeTabIds = new Set();
   const commandSuccessListeners = new Set();
+  const digestCache = new Map();
 
   let cachedHostIndex = null;
+  let digestCacheSalt = null;
   let inFlightHostIndexFetch = null;
   let flashTimer = null;
   let flashGeneration = 0;
+
+  function resetDigestCache(salt = null) {
+    digestCache.clear();
+    digestCacheSalt = salt;
+  }
 
   function onCommandSuccess(listener) {
     if (typeof listener !== 'function') return () => {};
@@ -154,15 +161,6 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
         registerPopupPort(port);
       }
     });
-  }
-
-  async function hasTabsPermission() {
-    if (!permissions?.contains) return false;
-    try {
-      return Boolean(await permissions.contains({ permissions: ['tabs'] }));
-    } catch {
-      return false;
-    }
   }
 
   async function clearTabOverride(tabId) {
@@ -223,20 +221,10 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   }
 
   async function clearAllTabOverrides({ extraTabIds = [] } = {}) {
-    const ids = new Set(perTabBadgeTabIds);
-    for (const id of extraTabIds) {
-      if (typeof id === 'number') ids.add(id);
-    }
-    if (tabs?.query && (ids.size > 0 || await hasTabsPermission())) {
-      try {
-        const queried = await tabs.query({});
-        for (const tab of queried ?? []) {
-          if (typeof tab?.id === 'number') ids.add(tab.id);
-        }
-      } catch {
-        // Ignore tab query failures.
-      }
-    }
+    const ids = new Set([
+      ...perTabBadgeTabIds,
+      ...(Array.isArray(extraTabIds) ? extraTabIds.filter(id => typeof id === 'number') : []),
+    ]);
     for (const tabId of ids) {
       await clearTabOverride(tabId);
     }
@@ -306,8 +294,12 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
   }
 
   async function seedHostIndex(hostIndex) {
+    const nextSalt = typeof hostIndex?.salt === 'string' ? hostIndex.salt : '';
+    if (digestCacheSalt !== nextSalt) {
+      resetDigestCache(nextSalt);
+    }
     cachedHostIndex = {
-      salt: typeof hostIndex?.salt === 'string' ? hostIndex.salt : '',
+      salt: nextSalt,
       revision: hostIndex?.revision ?? null,
       counts: hostIndex?.counts && typeof hostIndex.counts === 'object' ? { ...hostIndex.counts } : {},
     };
@@ -330,7 +322,23 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
     if (!host) return 0;
     const index = await getHostIndex();
     if (!index?.salt || !index?.counts) return 0;
-    const digest = await sha256Hex(`${index.salt}:${host}`);
+    if (digestCacheSalt !== index.salt) {
+      resetDigestCache(index.salt);
+    }
+    let digest = digestCache.get(host);
+    if (digest === undefined) {
+      const salt = index.salt;
+      digest = await sha256Hex(`${salt}:${host}`);
+      if (digestCacheSalt === salt) {
+        if (!digestCache.has(host) && digestCache.size >= MAX_DIGEST_CACHE_ENTRIES) {
+          const oldestKey = digestCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            digestCache.delete(oldestKey);
+          }
+        }
+        digestCache.set(host, digest);
+      }
+    }
     const count = index.counts[digest];
     return typeof count === 'number' && Number.isFinite(count) ? count : 0;
   }
@@ -340,6 +348,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
       const granted = await permissions.contains({ permissions: ['tabs'] });
       if (!granted) {
         cachedHostIndex = null;
+        resetDigestCache(null);
         await storage?.session?.remove?.('hostIndex');
         return { enabled: false, count: 0 };
       }
@@ -630,6 +639,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
       case 'badge:refreshHostIndex': {
         if (message.enabled === false) {
           cachedHostIndex = null;
+          resetDigestCache(null);
           await storage?.session?.remove?.('hostIndex');
           await clearAllTabOverrides({
             extraTabIds: typeof message.tabId === 'number' ? [message.tabId] : [],
@@ -675,6 +685,7 @@ export function createNativeBroker(runtime, storage, action, options = {}) {
     cancel,
     onCommandSuccess,
     seedHostIndex,
+    getHostIndex,
     lookupHostCount,
     refreshHostIndex,
     getLastActionResult,
@@ -714,6 +725,10 @@ function lockRuleChanged(previousRule, nextRule) {
   if (prevFaces === null && nextFaces === null) return false;
   if (prevFaces === null || nextFaces === null) return true;
   return !sameStringArray(prevFaces, nextFaces);
+}
+
+function hasEveryTimeLease(siteLeases) {
+  return Object.values(siteLeases ?? {}).some(lease => lease?.relockPolicy === 'everyTime');
 }
 
 /**
@@ -802,7 +817,7 @@ export function createLockController(chromeApi, broker, options = {}) {
   async function refreshBadgeForTab(tab, stateSnapshot = null) {
     if (!tab || !isValidTabId(tab.id)) return;
     if (typeof updateBadgeForTab === 'function') {
-      await updateBadgeForTab(tab, { waitForLockQueue: false });
+      await updateBadgeForTab(tab, { waitForLockQueue: false, stateSnapshot });
       return;
     }
     if (broker?.isFlashActive?.()) return;
@@ -814,7 +829,9 @@ export function createLockController(chromeApi, broker, options = {}) {
       host && state.websiteLockEnabled === true && (state.lockedHosts.includes(host) || state.lockRulesByHost[host]),
     );
     if (isProtected) {
-      const focusCtx = await getFocusContext();
+      const focusCtx = hasEveryTimeLease(state.siteLeases)
+        ? await getFocusContext()
+        : { activeTabId: undefined, focusedWindowId: undefined };
       const hasUnlockedLease = Boolean(findActiveLeaseForOrigin(state.siteLeases, {
         origin,
         lockEpoch: state.lockEpoch,
@@ -842,6 +859,8 @@ export function createLockController(chromeApi, broker, options = {}) {
   }
 
   async function refreshBadgesForOrigins(origins, stateSnapshot = null) {
+    if (!Array.isArray(origins) || origins.length === 0) return;
+    const resolvedState = stateSnapshot ?? await readLockSession();
     const seenTabIds = new Set();
     for (const rawOrigin of origins) {
       const origin = siteOrigin(rawOrigin);
@@ -850,13 +869,13 @@ export function createLockController(chromeApi, broker, options = {}) {
       for (const tab of tabs) {
         if (seenTabIds.has(tab.id)) continue;
         seenTabIds.add(tab.id);
-        await refreshBadgeForTab(tab, stateSnapshot);
+        await refreshBadgeForTab(tab, resolvedState);
       }
     }
   }
 
-  async function refreshLockedTabBadges() {
-    const state = await readLockSession();
+  async function refreshLockedTabBadges(stateSnapshot = null) {
+    const state = stateSnapshot ?? await readLockSession();
     const origins = state.lockedHosts.map(host => `https://${host}`);
     await refreshBadgesForOrigins(origins, state);
   }
@@ -939,8 +958,8 @@ export function createLockController(chromeApi, broker, options = {}) {
     return null;
   }
 
-  async function _reconcileAlarms({ relockExpired = true } = {}) {
-    const state = await readLockSession();
+  async function _reconcileAlarms({ relockExpired = true, stateSnapshot = null } = {}) {
+    const state = stateSnapshot ?? await readLockSession();
     const nowMs = now();
     const nextLeases = {};
     const expiredOrigins = new Set();
@@ -960,9 +979,10 @@ export function createLockController(chromeApi, broker, options = {}) {
       nextLeases[key] = lease;
     }
 
+    let nextState = state;
     if (prunedAny) {
       await writeLockSession({ siteLeases: nextLeases });
-      state.siteLeases = nextLeases;
+      nextState = { ...state, siteLeases: nextLeases };
     }
 
     const activeLeases = Object.values(nextLeases);
@@ -987,9 +1007,11 @@ export function createLockController(chromeApi, broker, options = {}) {
       const originsToRelock = [...expiredOrigins].filter(origin => !stillUnlockedOrigins.has(origin));
       if (originsToRelock.length > 0) {
         await sendRelockForOrigins(originsToRelock, { allowInjectFallback: false });
-        await refreshBadgesForOrigins(originsToRelock, state);
+        await refreshBadgesForOrigins(originsToRelock, nextState);
       }
     }
+
+    return nextState;
   }
 
   async function _reconcileContentScripts(desiredMap) {
@@ -1045,7 +1067,7 @@ export function createLockController(chromeApi, broker, options = {}) {
     }
 
     await writeLockSession({ siteLeases: {} });
-    await _reconcileAlarms({ relockExpired: false });
+    await _reconcileAlarms({ relockExpired: false, stateSnapshot: { ...prev, siteLeases: {} } });
 
     const originsList = [...originsToRelock];
     await sendRelockForOrigins(originsList, { allowInjectFallback: true });
@@ -1168,7 +1190,7 @@ export function createLockController(chromeApi, broker, options = {}) {
       siteLeases: nextLeases,
     };
     await writeLockSession(updatedState);
-    await _reconcileAlarms({ relockExpired: false });
+    await _reconcileAlarms({ relockExpired: false, stateSnapshot: updatedState });
 
     if (!enabled) {
       for (const origin of unlockedOrigins) {
@@ -1206,11 +1228,11 @@ export function createLockController(chromeApi, broker, options = {}) {
     };
   }
 
-  async function _checkEpoch() {
+  async function _checkEpoch(stateSnapshot = null) {
     lastMutationSyncMs = null;
     const checkNow = now();
     lastEpochCheckMs = checkNow;
-    const prev = await readLockSession();
+    const prev = stateSnapshot ?? await readLockSession();
     const response = await broker.send({ command: 'lockEpoch' });
     const nextEpoch = typeof response?.lockEpoch === 'string' && response.lockEpoch ? response.lockEpoch : null;
     const nextRevision = typeof response?.rulesRevision === 'string' && response.rulesRevision ? response.rulesRevision : null;
@@ -1238,11 +1260,11 @@ export function createLockController(chromeApi, broker, options = {}) {
     }
   }
 
-  async function _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId }) {
-    const state = await readLockSession();
+  async function _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId }, stateSnapshot = null) {
+    const state = stateSnapshot ?? await readLockSession();
     const leases = Object.values(state.siteLeases);
-    if (!leases.some(lease => lease?.relockPolicy === 'everyTime')) {
-      return;
+    if (!hasEveryTimeLease(state.siteLeases)) {
+      return state;
     }
 
     const tabWindowMap = new Map();
@@ -1261,7 +1283,7 @@ export function createLockController(chromeApi, broker, options = {}) {
       focusedWindowId,
       tabWindowMap: tabWindowMap.size > 0 ? tabWindowMap : undefined,
     });
-    if (revokedKeys.length === 0) return;
+    if (revokedKeys.length === 0) return state;
 
     const nextLeases = { ...state.siteLeases };
     const revokedTabs = [];
@@ -1273,7 +1295,7 @@ export function createLockController(chromeApi, broker, options = {}) {
 
     const updatedState = { ...state, siteLeases: nextLeases };
     await writeLockSession({ siteLeases: nextLeases });
-    await _reconcileAlarms({ relockExpired: false });
+    await _reconcileAlarms({ relockExpired: false, stateSnapshot: updatedState });
 
     for (const { tabId, origin } of revokedTabs) {
       await sendRelockToTab(tabId, origin, { allowInjectFallback: false });
@@ -1282,6 +1304,8 @@ export function createLockController(chromeApi, broker, options = {}) {
         await refreshBadgeForTab(tab, updatedState);
       }
     }
+
+    return updatedState;
   }
 
   async function _handleTabRemoved(tabId) {
@@ -1320,7 +1344,7 @@ export function createLockController(chromeApi, broker, options = {}) {
       delete nextLeases[key];
     }
     await writeLockSession({ siteLeases: nextLeases });
-    await _reconcileAlarms({ relockExpired: false });
+    await _reconcileAlarms({ relockExpired: false, stateSnapshot: { ...state, siteLeases: nextLeases } });
   }
 
   async function _handleMutateLockRuleSuccess(request, response) {
@@ -1356,7 +1380,7 @@ export function createLockController(chromeApi, broker, options = {}) {
         siteLeases: nextLeases,
       };
       await writeLockSession(updatedState);
-      await _reconcileAlarms({ relockExpired: false });
+      await _reconcileAlarms({ relockExpired: false, stateSnapshot: updatedState });
       // Notify open tabs and clear badges BEFORE revoking host permission so tabs.query({ url }) can still see tab URLs.
       await sendUnlockedForOrigin(normalizedOrigin, null);
       await refreshBadgesForOrigins([normalizedOrigin], updatedState);
@@ -1428,7 +1452,7 @@ export function createLockController(chromeApi, broker, options = {}) {
         siteLeases: nextLeases,
       };
       await writeLockSession(updatedState);
-      await _reconcileAlarms({ relockExpired: false });
+      await _reconcileAlarms({ relockExpired: false, stateSnapshot: updatedState });
 
       const hasActiveLease = Object.values(nextLeases).some(lease => lease?.origin === normalizedOrigin);
       if (updatedState.websiteLockEnabled && hasPerm && (shouldRelockOrigin || (action === 'add' && !hasActiveLease))) {
@@ -1475,16 +1499,20 @@ export function createLockController(chromeApi, broker, options = {}) {
       void enqueue(async () => {
         const state = await readLockSession();
         if (Object.keys(state.siteLeases).length === 0) {
-          await _reconcileAlarms({ relockExpired: false });
+          await _reconcileAlarms({ relockExpired: false, stateSnapshot: state });
           return;
         }
-        await _checkEpoch();
+        await _checkEpoch(state);
       }).catch(() => {});
     }
   });
 
   chromeApi.tabs?.onActivated?.addListener?.(activeInfo => {
     void enqueue(async () => {
+      const state = await readLockSession();
+      if (!hasEveryTimeLease(state.siteLeases)) {
+        return;
+      }
       let focusedWindowId = activeInfo?.windowId;
       let activeTabId = activeInfo?.tabId;
       if (chromeApi.windows?.getLastFocused) {
@@ -1503,37 +1531,36 @@ export function createLockController(chromeApi, broker, options = {}) {
           }
         }
       }
-      await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId });
+      await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId }, state);
     }).catch(() => {});
   });
 
   chromeApi.windows?.onFocusChanged?.addListener?.(windowId => {
     void enqueue(async () => {
-      let activeTabId;
-      if (windowId !== WINDOW_ID_NONE && chromeApi.tabs?.query) {
-        const activeTabs = await chromeApi.tabs.query({ active: true, windowId }).catch(() => []);
-        if (activeTabs?.length > 0 && isValidTabId(activeTabs[0]?.id)) {
-          activeTabId = activeTabs[0].id;
+      let state = await readLockSession();
+      if (hasEveryTimeLease(state.siteLeases)) {
+        let activeTabId;
+        if (windowId !== WINDOW_ID_NONE && chromeApi.tabs?.query) {
+          const activeTabs = await chromeApi.tabs.query({ active: true, windowId }).catch(() => []);
+          if (activeTabs?.length > 0 && isValidTabId(activeTabs[0]?.id)) {
+            activeTabId = activeTabs[0].id;
+          }
         }
+        state = await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId: windowId }, state);
       }
-      await _revokeEveryTimeForFocusChange({ activeTabId, focusedWindowId: windowId });
 
-      if (windowId !== WINDOW_ID_NONE) {
-        const state = await readLockSession();
-        if (Object.keys(state.siteLeases).length > 0) {
-          await _reconcileAlarms({ relockExpired: true });
-          const afterReconcile = await readLockSession();
-          if (Object.keys(afterReconcile.siteLeases).length > 0) {
-            const currentNow = now();
-            const effectiveLastEpochCheckMs = Math.max(
-              lastEpochCheckMs ?? -Infinity,
-              afterReconcile.lastEpochCheckMs ?? -Infinity,
-            );
-            if (!Number.isFinite(effectiveLastEpochCheckMs) || currentNow - effectiveLastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
-              lastEpochCheckMs = currentNow;
-              await writeLockSession({ lastEpochCheckMs: currentNow });
-              await _checkEpoch();
-            }
+      if (windowId !== WINDOW_ID_NONE && Object.keys(state.siteLeases).length > 0) {
+        const afterReconcile = await _reconcileAlarms({ relockExpired: true, stateSnapshot: state });
+        if (Object.keys(afterReconcile.siteLeases).length > 0) {
+          const currentNow = now();
+          const effectiveLastEpochCheckMs = Math.max(
+            lastEpochCheckMs ?? -Infinity,
+            afterReconcile.lastEpochCheckMs ?? -Infinity,
+          );
+          if (!Number.isFinite(effectiveLastEpochCheckMs) || currentNow - effectiveLastEpochCheckMs >= FOCUS_EPOCH_DEBOUNCE_MS) {
+            lastEpochCheckMs = currentNow;
+            await writeLockSession({ lastEpochCheckMs: currentNow });
+            await _checkEpoch(afterReconcile);
           }
         }
       }
@@ -1639,10 +1666,10 @@ export function createLockController(chromeApi, broker, options = {}) {
     return enqueue(() => _reconcileAlarms(opts));
   }
 
-  async function getOriginBadgeContext(origin, tab = null) {
+  async function getOriginBadgeContext(origin, tab = null, stateSnapshot = null) {
     const normalized = siteOrigin(origin);
     if (!normalized) return { isLocked: false, hasUnlockedLease: false };
-    const state = await readLockSession();
+    const state = stateSnapshot ?? await readLockSession();
     if (state.websiteLockEnabled !== true) {
       return { isLocked: false, hasUnlockedLease: false };
     }
@@ -1650,7 +1677,9 @@ export function createLockController(chromeApi, broker, options = {}) {
     const isLocked = state.lockedHosts.includes(host) || Boolean(state.lockRulesByHost[host]);
     if (!isLocked) return { isLocked: false, hasUnlockedLease: false };
 
-    const focusCtx = await getFocusContext();
+    const focusCtx = hasEveryTimeLease(state.siteLeases)
+      ? await getFocusContext()
+      : { activeTabId: undefined, focusedWindowId: undefined };
     const activeLease = findActiveLeaseForOrigin(state.siteLeases, {
       origin: normalized,
       lockEpoch: state.lockEpoch,
@@ -1662,8 +1691,8 @@ export function createLockController(chromeApi, broker, options = {}) {
     return { isLocked: true, hasUnlockedLease: Boolean(activeLease) };
   }
 
-  async function hasLockedHosts() {
-    const state = await readLockSession();
+  async function hasLockedHosts(stateSnapshot = null) {
+    const state = stateSnapshot ?? await readLockSession();
     return Boolean(state.websiteLockEnabled === true && state.lockedHosts.length > 0);
   }
 
@@ -1786,7 +1815,9 @@ export function createLockController(chromeApi, broker, options = {}) {
           }
         }
 
-        const focusCtx = await getFocusContext();
+        const focusCtx = state.websiteLockEnabled === true && hasEveryTimeLease(state.siteLeases)
+          ? await getFocusContext()
+          : { activeTabId: undefined, focusedWindowId: undefined };
         const activeLease = state.websiteLockEnabled === true
           ? findActiveLeaseForOrigin(state.siteLeases, {
               origin,
@@ -1914,7 +1945,7 @@ export function createLockController(chromeApi, broker, options = {}) {
             siteLeases: nextLeases,
           };
           await writeLockSession(updatedState);
-          await _reconcileAlarms({ relockExpired: false });
+          await _reconcileAlarms({ relockExpired: false, stateSnapshot: updatedState });
           await sendUnlockedForOrigin(unlockedOrigin, created, {
             targetTabId: created.relockPolicy === 'everyTime' ? tabId : null,
           });
@@ -2021,6 +2052,7 @@ export function createLockController(chromeApi, broker, options = {}) {
     lockAllSites,
     reconcileAlarms,
     seedLease,
+    readLockSession,
     handleMessage,
     whenIdle,
     getOriginBadgeContext,
@@ -2032,8 +2064,49 @@ export function createLockController(chromeApi, broker, options = {}) {
 export function initBackground(chromeApi, options = {}) {
   let broker = null;
   let lockController = null;
+  let cachedHasTabsPermission = null;
+  let inFlightTabsPermissionCheck = null;
+  let tabsPermissionGeneration = 0;
 
-  async function updateBadgeForTab(tab, { waitForLockQueue = true } = {}) {
+  async function refreshHasTabsPermission() {
+    if (!chromeApi.permissions?.contains) {
+      cachedHasTabsPermission = false;
+      return false;
+    }
+    if (!inFlightTabsPermissionCheck) {
+      const generation = tabsPermissionGeneration;
+      const pending = (async () => {
+        try {
+          const granted = Boolean(await chromeApi.permissions.contains({ permissions: ['tabs'] }));
+          if (tabsPermissionGeneration === generation) {
+            cachedHasTabsPermission = granted;
+          }
+          return cachedHasTabsPermission ?? granted;
+        } catch {
+          if (tabsPermissionGeneration === generation) {
+            cachedHasTabsPermission = false;
+          }
+          return false;
+        } finally {
+          if (inFlightTabsPermissionCheck === pending) {
+            inFlightTabsPermissionCheck = null;
+          }
+        }
+      })();
+      inFlightTabsPermissionCheck = pending;
+    }
+    return inFlightTabsPermissionCheck;
+  }
+
+  async function getHasTabsPermission() {
+    return cachedHasTabsPermission ?? refreshHasTabsPermission();
+  }
+
+  async function updateBadgeForTab(tab, {
+    waitForLockQueue = true,
+    stateSnapshot = null,
+    hasTabsPermission = null,
+  } = {}) {
     if (!broker || broker.isFlashActive()) return;
     if (!tab || typeof tab.id !== 'number') return;
 
@@ -2043,7 +2116,7 @@ export function initBackground(chromeApi, options = {}) {
     }
 
     const origin = siteOrigin(tab.url);
-    const lockState = origin ? await lockController?.getOriginBadgeContext?.(origin, tab) : null;
+    const lockState = origin ? await lockController?.getOriginBadgeContext?.(origin, tab, stateSnapshot) : null;
     if (lockState?.isLocked) {
       const badge = computeBadgeState({
         isLocked: true,
@@ -2058,12 +2131,9 @@ export function initBackground(chromeApi, options = {}) {
       return;
     }
 
-    let hasTabs = false;
-    try {
-      hasTabs = await chromeApi.permissions.contains({ permissions: ['tabs'] });
-    } catch {
-      hasTabs = false;
-    }
+    const hasTabs = typeof hasTabsPermission === 'boolean'
+      ? hasTabsPermission
+      : await getHasTabsPermission();
 
     if (!hasTabs) {
       if (broker.hasTabBadgeOverride?.(tab.id)) {
@@ -2079,8 +2149,10 @@ export function initBackground(chromeApi, options = {}) {
       return;
     }
 
-    const stored = await chromeApi.storage.session.get('hostIndex').catch(() => ({}));
-    if (!stored?.hostIndex) {
+    const existingIndex = broker.getHostIndex
+      ? await broker.getHostIndex().catch(() => null)
+      : (await chromeApi.storage.session.get('hostIndex').catch(() => ({})))?.hostIndex ?? null;
+    if (!existingIndex) {
       try {
         await broker.refreshHostIndex({ origin });
       } catch {
@@ -2089,7 +2161,7 @@ export function initBackground(chromeApi, options = {}) {
     }
 
     const count = await broker.lookupHostCount(origin);
-    if (broker.isFlashActive()) return;
+    if (broker.isFlashActive() || cachedHasTabsPermission === false) return;
     const badge = computeBadgeState({
       isLocked: false,
       hasUnlockedLease: false,
@@ -2100,12 +2172,20 @@ export function initBackground(chromeApi, options = {}) {
 
   async function syncActiveTabBadge() {
     try {
-      const hasTabs = await chromeApi.permissions.contains({ permissions: ['tabs'] });
+      await lockController?.whenIdle?.();
+      tabsPermissionGeneration += 1;
+      inFlightTabsPermissionCheck = null;
+      const hasTabs = await refreshHasTabsPermission();
       if (hasTabs) {
+        const stateSnapshot = (await lockController?.readLockSession?.()) ?? null;
         const openTabs = await chromeApi.tabs.query({});
         for (const tab of openTabs ?? []) {
-          if (broker?.isFlashActive()) return;
-          await updateBadgeForTab(tab);
+          if (broker?.isFlashActive() || cachedHasTabsPermission !== true) return;
+          await updateBadgeForTab(tab, {
+            waitForLockQueue: false,
+            stateSnapshot,
+            hasTabsPermission: true,
+          });
         }
         return;
       }
@@ -2147,17 +2227,39 @@ export function initBackground(chromeApi, options = {}) {
   chromeApi.tabs?.onActivated?.addListener?.(activeInfo => {
     void (async () => {
       await lockController.whenIdle();
-      const hasTabs = await chromeApi.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false);
-      const hasLocks = await lockController.hasLockedHosts();
+      const hasTabs = await getHasTabsPermission();
+      const stateSnapshot = await lockController.readLockSession();
+      const hasLocks = await lockController.hasLockedHosts(stateSnapshot);
       if (!hasTabs && !hasLocks) return;
       const tab = await chromeApi.tabs.get(activeInfo.tabId);
-      await updateBadgeForTab(tab);
+      await updateBadgeForTab(tab, {
+        waitForLockQueue: false,
+        stateSnapshot,
+        hasTabsPermission: hasTabs,
+      });
     })().catch(() => {});
   });
 
   chromeApi.tabs?.onUpdated?.addListener?.((tabId, changeInfo, tab) => {
     if (changeInfo.url || changeInfo.status === 'complete') {
-      void updateBadgeForTab(tab).catch(() => {});
+      void (async () => {
+        const hasTabsInitial = await getHasTabsPermission();
+        if (!hasTabsInitial) {
+          await lockController.whenIdle();
+          const hasTabsAfterIdle = await getHasTabsPermission();
+          if (!hasTabsAfterIdle) {
+            const stateSnapshot = await lockController.readLockSession();
+            if (!(await lockController.hasLockedHosts(stateSnapshot))) return;
+            await updateBadgeForTab(tab, {
+              waitForLockQueue: false,
+              stateSnapshot,
+              hasTabsPermission: false,
+            });
+            return;
+          }
+        }
+        await updateBadgeForTab(tab);
+      })().catch(() => {});
     }
   });
 
@@ -2165,12 +2267,21 @@ export function initBackground(chromeApi, options = {}) {
     broker.forgetTabBadge(tabId);
   });
 
-  chromeApi.permissions?.onAdded?.addListener?.(() => {
+  chromeApi.permissions?.onAdded?.addListener?.(added => {
+    if (!added?.permissions || added.permissions.includes('tabs')) {
+      tabsPermissionGeneration += 1;
+      inFlightTabsPermissionCheck = null;
+      cachedHasTabsPermission = added?.permissions?.includes('tabs') ? true : null;
+    }
     void syncActiveTabBadge();
   });
 
   chromeApi.permissions?.onRemoved?.addListener?.(removed => {
     if (removed?.permissions?.includes('tabs')) {
+      tabsPermissionGeneration += 1;
+      inFlightTabsPermissionCheck = null;
+      cachedHasTabsPermission = false;
+      void refreshHasTabsPermission();
       void broker.handleMessage({ type: 'badge:refreshHostIndex', enabled: false });
     }
   });

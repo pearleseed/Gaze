@@ -1646,3 +1646,101 @@ test('post-mutate siteLock:sync within 500ms skips duplicate lockRules spawn and
   assert.equal(expiredSync.ok, true);
   assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
 });
+
+test('refreshLockedTabBadges reuses stateSnapshot and skips getFocusContext when no everyTime leases exist', async () => {
+  const env = mockLockWorkerEnv({
+    hasTabsPermission: true,
+    grantedOrigins: ['https://bank.example.com/*'],
+    openTabs: [
+      { id: 10, windowId: 1, url: 'https://bank.example.com/a', active: true },
+      { id: 11, windowId: 1, url: 'https://bank.example.com/b', active: false },
+    ],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+  });
+  await env.controller.syncLockedSites();
+  env.badgeCalls.length = 0;
+
+  let sessionGetCalls = 0;
+  let lastFocusedCalls = 0;
+  const origGet = env.chromeApi.storage.session.get;
+  env.chromeApi.storage.session.get = async (...args) => {
+    sessionGetCalls += 1;
+    return origGet(...args);
+  };
+  const origFocused = env.chromeApi.windows.getLastFocused;
+  env.chromeApi.windows.getLastFocused = async (...args) => {
+    lastFocusedCalls += 1;
+    return origFocused(...args);
+  };
+
+  await env.controller.refreshLockedTabBadges();
+  assert.equal(sessionGetCalls, 1);
+  assert.equal(lastFocusedCalls, 0);
+  assert.equal(env.badgeCalls.filter(c => c.type === 'text' && c.text === 'LOCK').length, 2);
+});
+
+test('tabs.onActivated and windows.onFocusChanged skip focus queries and extra session reads when no everyTime leases exist', async () => {
+  const env = mockLockWorkerEnv({
+    hasTabsPermission: true,
+    grantedOrigins: ['https://bank.example.com/*'],
+    nativeRules: [{ host: 'bank.example.com', relockPolicy: 'afterFiveMinutes' }],
+    openTabs: [
+      { id: 10, windowId: 1, active: true, url: 'https://bank.example.com/a' },
+      { id: 11, windowId: 1, active: false, url: 'https://bank.example.com/b' },
+    ],
+    nowMs: 100_000,
+  });
+
+  await env.controller.syncLockedSites();
+  await env.controller.seedLease('https://bank.example.com', {
+    lockEpoch: 'e1',
+    relockPolicy: 'afterFiveMinutes',
+    nowMs: 100_000,
+  });
+  // Prime tabs permission cache and focus epoch debounce
+  await env.fireWindowFocusChanged(1);
+  await env.controller.whenIdle();
+  await env.bg.syncActiveTabBadge();
+
+  let sessionGetCalls = 0;
+  let lastFocusedCalls = 0;
+  let tabsQueryCalls = 0;
+  let permContainsCalls = 0;
+  const origGet = env.chromeApi.storage.session.get;
+  env.chromeApi.storage.session.get = async (...args) => {
+    sessionGetCalls += 1;
+    return origGet(...args);
+  };
+  const origFocused = env.chromeApi.windows.getLastFocused;
+  env.chromeApi.windows.getLastFocused = async (...args) => {
+    lastFocusedCalls += 1;
+    return origFocused(...args);
+  };
+  const origQuery = env.chromeApi.tabs.query;
+  env.chromeApi.tabs.query = async (...args) => {
+    tabsQueryCalls += 1;
+    return origQuery(...args);
+  };
+  const origContains = env.chromeApi.permissions.contains;
+  env.chromeApi.permissions.contains = async (...args) => {
+    permContainsCalls += 1;
+    return origContains(...args);
+  };
+
+  // Switch active tab with no everyTime leases -> no getLastFocused, no tabs.query, cached tabs permission
+  await env.fireTabActivated(11, 1);
+  await env.controller.whenIdle();
+  assert.equal(lastFocusedCalls, 0);
+  assert.equal(tabsQueryCalls, 0);
+  assert.equal(permContainsCalls, 0);
+  assert.equal(sessionGetCalls, 2);
+
+  // Window focus change within 5s debounce with no everyTime leases -> 1 session read, 0 tabs.query, 0 getLastFocused
+  sessionGetCalls = 0;
+  env.advanceNow(1_000);
+  await env.fireWindowFocusChanged(2);
+  await env.controller.whenIdle();
+  assert.equal(lastFocusedCalls, 0);
+  assert.equal(tabsQueryCalls, 0);
+  assert.equal(sessionGetCalls, 1);
+});
