@@ -29,7 +29,7 @@ struct RecognitionTestView: View {
 	var body: some View {
 		let onSetupAction: (() -> Void)? = store.isEnrolled ? nil : { handleSetup() }
 		RecognitionTestPanel(
-			readout: model.readout(store: store),
+			readout: model.readout(store: store, includeDiagnostics: showsDetail),
 			showsDetail: $showsDetail,
 			next: { model.nextChallenge() },
 			reset: { model.reset() },

@@ -15,6 +15,7 @@ struct GazeLookingCompanion: View {
 	@State private var to = Target(look: 0, smile: 0)
 	@State private var changedAt = Date.timeIntervalSinceReferenceDate
 	@State private var rendererFailed = false
+	@State private var isVisible = false
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	struct Target: Equatable {
@@ -28,19 +29,23 @@ struct GazeLookingCompanion: View {
 		let sampler = makeSampler()
 		Group {
 			if rendererFailed {
-				TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion)) { context in
+				TimelineView(.animation(minimumInterval: 1.0 / 60, paused: reduceMotion || !isVisible)) { context in
 					GazeFaceDrawing(
 						pose: sampler(context.date.timeIntervalSinceReferenceDate).face,
 						motion: .resting, material: .ink, bodyOpacity: 0.68)
 				}
 			} else {
 				GazeCompanionRenderer(
-					pose: sampler, running: !reduceMotion, material: .ink,
+					pose: sampler, running: !reduceMotion && isVisible, material: .ink,
 					opacity: 0.68, failure: { _ in rendererFailed = true })
 			}
 		}
 		.accessibilityHidden(true)
-		.onAppear { retarget() }
+		.onAppear {
+			isVisible = true
+			retarget()
+		}
+		.onDisappear { isVisible = false }
 		.onChange(of: look) { _, _ in retarget() }
 		.onChange(of: happy) { _, _ in retarget() }
 	}

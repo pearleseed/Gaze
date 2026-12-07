@@ -266,4 +266,22 @@ struct ToolbarLogicTests {
 		let app2 = GazeBrand.appIcon
 		#expect(app1 === app2)
 	}
+
+	@Test func gazeToolbarControlSkipsRedundantDrawsForUnchangedQuantizedGaze() {
+		#expect(GazeToolbarControl.quantizedGazeKey(for: CGPoint(x: 0.123, y: -0.456)) == (12, -46))
+
+		let control = GazeToolbarControl()
+		control.segmentCount = 1
+		control.configure(dark: true, reducedMotion: false, opaque: true)
+		let t = ProcessInfo.processInfo.systemUptime
+		control.advanceForTesting(at: t)
+		control.advanceForTesting(at: t + 0.016)
+		control.advanceForTesting(at: t + 0.032)
+		#expect(control.drawCountForTesting == 1)
+
+		control.retarget(CGPoint(x: 1, y: 0))
+		control.advanceForTesting(at: control.gaze.started + 1)
+		#expect(control.drawCountForTesting == 2)
+		#expect(control.animationTimer == nil)
+	}
 }

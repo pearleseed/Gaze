@@ -13,7 +13,6 @@ import Vision
 internal final class RecognitionTestState {
 	enum EyeCheckStep: String, CaseIterable { case middle, left, right }
 
-	@Observable
 	final class PendingStats {
 		var score: Float = 0
 		var matched = false
@@ -57,7 +56,7 @@ internal final class RecognitionTestState {
 	var eyeCheckStep: EyeCheckStep?
 	private var eyeCheckReadings: [EyeCheckStep: [(pixel: Double?, vision: Double?)]] = [:]
 	var eyeCheckResult: String?
-	@ObservationIgnored private let speech = AVSpeechSynthesizer()
+	@ObservationIgnored private var speech: AVSpeechSynthesizer?
 
 	/// One label per face in view, so the test can be run with a friend beside the owner.
 	var faceLabels: [RecognitionFaceLabel] = []
@@ -112,44 +111,50 @@ internal final class RecognitionTestState {
 		return lockWillUnlock ? "Recognised" : lockVerdict
 	}
 
-	func readout(store: FaceEnrollmentStore) -> RecognitionTestReadout {
+	func readout(store: FaceEnrollmentStore, includeDiagnostics: Bool = true) -> RecognitionTestReadout {
 		let yaw = currentYaw(store: store)
 		let pitch = currentPitch(store: store)
 		let challenging = canChallenge(store: store)
-		var rows: [(String, String)] = [
-			("At the lock screen", lockVerdict),
-			("Analyzed / expired frames", "\(camera.analyzedFrames) / \(camera.expiredFrames)"),
-			("Requested movement", challenge.guidancePrompt),
-			("Match score", String(format: "%.3f", score)),
-			("Match threshold", String(format: "%.2f", store.embedder.matchThreshold)),
-			("Lowest / highest", String(format: "%.3f / %.3f", floor == 1 ? 0 : floor, peak)),
-			("Samples", "\(samples)"),
-			("Last problem", lastProblem ?? "None"),
-			("Yaw (raw)", yaw.map { String(format: "%+.2f rad", $0) } ?? "—"),
-			("Pitch (raw)", pitch.map { String(format: "%+.2f rad", $0) } ?? "—"),
-			("Blink observed", blinked ? "Yes" : "Not yet"),
-			("Eye openness", String(format: "%.3f · %@", eyeOpen, eyesShut ? "shut" : "open")),
-		]
-		if challenging,
-			let movement = challenge.poseMeasurement(
-				yaw: pose.yaw, pitch: pose.pitch,
-				yawSource: pose.yawSource, pitchSource: pose.pitchSource)
-		{
-			rows.append(("Movement from start", String(format: "%+.2f rad", movement.offset)))
-			rows.append(("Requested excursion", String(format: "%+.2f rad", movement.target)))
-			rows.append(("Return to start", String(format: "within ±%.2f rad", movement.returnTolerance)))
-		}
-		if spoof != nil {
-			let threshold = AntiSpoofGate.defaultSpoofRejectThreshold
-			rows.append(
-				(
-					"Photo / screen detector",
-					spoofConf.map { $0 < threshold ? "Clear" : "Device seen" } ?? "Not evaluated"
-				))
-			rows.append(
-				("Detector score / threshold", spoofConf.map { String(format: "%.3f / %.2f", $0, threshold) } ?? "—"))
-		} else {
-			rows.append(("Photo / screen detector", "Model unavailable"))
+		var rows: [(String, String)] = []
+		if includeDiagnostics {
+			rows = [
+				("At the lock screen", lockVerdict),
+				("Analyzed / expired frames", "\(camera.analyzedFrames) / \(camera.expiredFrames)"),
+				("Requested movement", challenge.guidancePrompt),
+				("Match score", String(format: "%.3f", score)),
+				("Match threshold", String(format: "%.2f", store.embedder.matchThreshold)),
+				("Lowest / highest", String(format: "%.3f / %.3f", floor == 1 ? 0 : floor, peak)),
+				("Samples", "\(samples)"),
+				("Last problem", lastProblem ?? "None"),
+				("Yaw (raw)", yaw.map { String(format: "%+.2f rad", $0) } ?? "—"),
+				("Pitch (raw)", pitch.map { String(format: "%+.2f rad", $0) } ?? "—"),
+				("Blink observed", blinked ? "Yes" : "Not yet"),
+				("Eye openness", String(format: "%.3f · %@", eyeOpen, eyesShut ? "shut" : "open")),
+			]
+			if challenging,
+				let movement = challenge.poseMeasurement(
+					yaw: pose.yaw, pitch: pose.pitch,
+					yawSource: pose.yawSource, pitchSource: pose.pitchSource)
+			{
+				rows.append(("Movement from start", String(format: "%+.2f rad", movement.offset)))
+				rows.append(("Requested excursion", String(format: "%+.2f rad", movement.target)))
+				rows.append(("Return to start", String(format: "within ±%.2f rad", movement.returnTolerance)))
+			}
+			if spoof != nil {
+				let threshold = AntiSpoofGate.defaultSpoofRejectThreshold
+				rows.append(
+					(
+						"Photo / screen detector",
+						spoofConf.map { $0 < threshold ? "Clear" : "Device seen" } ?? "Not evaluated"
+					))
+				rows.append(
+					(
+						"Detector score / threshold",
+						spoofConf.map { String(format: "%.3f / %.2f", $0, threshold) } ?? "—"
+					))
+			} else {
+				rows.append(("Photo / screen detector", "Model unavailable"))
+			}
 		}
 		let instruction: String
 		if !store.isEnrolled {
@@ -263,13 +268,13 @@ internal final class RecognitionTestState {
 				(.right, "Now look at the right edge of the screen."),
 			]
 			for (step, line) in prompts {
-				speech.speak(AVSpeechUtterance(string: line))
+				speak(line)
 				try? await Task.sleep(for: .seconds(1.8))
 				eyeCheckStep = step
 				try? await Task.sleep(for: .seconds(2.5))
 				eyeCheckStep = nil
 			}
-			speech.speak(AVSpeechUtterance(string: "Done. You can look back."))
+			speak("Done. You can look back.")
 			let readings = eyeCheckReadings
 			func mean(_ step: EyeCheckStep, _ pick: ((pixel: Double?, vision: Double?)) -> Double?) -> Double? {
 				let values = (readings[step] ?? []).compactMap(pick)
@@ -288,6 +293,12 @@ internal final class RecognitionTestState {
 			}
 			try? csv.write(toFile: "/tmp/gaze-eyes.csv", atomically: true, encoding: .utf8)
 		}
+	}
+
+	private func speak(_ line: String) {
+		let synthesizer = speech ?? AVSpeechSynthesizer()
+		speech = synthesizer
+		synthesizer.speak(AVSpeechUtterance(string: line))
 	}
 
 	/// One inference at a time, at most 10Hz. The actor keeps both neural passes off

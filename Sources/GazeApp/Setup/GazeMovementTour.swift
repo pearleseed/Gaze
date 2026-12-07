@@ -87,7 +87,7 @@ private struct GazeTourFollowLight: View {
 	private static let travel: CGFloat = 130
 
 	var body: some View {
-		TimelineView(.animation) { timeline in
+		TimelineView(.animation(paused: reduceMotion)) { timeline in
 			ZStack {
 				Circle()
 					.fill(

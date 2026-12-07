@@ -70,15 +70,24 @@ struct GazeSettingsPicker: NSViewRepresentable {
 }
 
 final class GazeToolbarControl: NSSegmentedControl {
+	private struct DrawnGazeState: Equatable {
+		let qx: Int
+		let qy: Int
+		let dark: Bool
+		let opaque: Bool
+	}
+
 	var onSelection: ((Int) -> Void)?
 	private(set) var gaze = GazeToolbarGaze()
 	private(set) var animationTimer: Timer?
 	private(set) var isTrackingDrag = false
+	package private(set) var drawCountForTesting = 0
 	private var gazeTracking: NSTrackingArea?
 	private var resignation: NSObjectProtocol?
 	private var dark = false
 	private var reducedMotion = false
 	private var opaqueBody = false
+	private var lastDrawnState: DrawnGazeState?
 
 	@objc func choosePane() {
 		guard selectedSegment >= 0, selectedSegment < segmentCount else { return }
@@ -168,12 +177,17 @@ final class GazeToolbarControl: NSSegmentedControl {
 
 	private func startTimer() {
 		guard animationTimer == nil else { return }
-		let timer = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in
+		let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] _ in
 			MainActor.assumeIsolated { self?.advance() }
 		}
+		timer.tolerance = 0.002
 		animationTimer = timer
 		RunLoop.main.add(timer, forMode: .common)
 		RunLoop.main.add(timer, forMode: .eventTracking)
+	}
+
+	package func advanceForTesting(at now: TimeInterval) {
+		advance(at: now)
 	}
 
 	func advance(at time: Double = ProcessInfo.processInfo.systemUptime) {
@@ -191,11 +205,23 @@ final class GazeToolbarControl: NSSegmentedControl {
 		}
 	}
 
+	static func quantizedGazeKey(for point: CGPoint) -> (Int, Int) {
+		(Int((point.x * 100).rounded()), Int((point.y * 100).rounded()))
+	}
+
 	private func drawGaze(at time: Double) {
 		guard segmentCount > 0 else { return }
+		let point = gaze.value(at: time)
+		let (qx, qy) = Self.quantizedGazeKey(for: point)
+		let nextState = DrawnGazeState(qx: qx, qy: qy, dark: dark, opaque: opaqueBody)
+		if lastDrawnState == nextState && image(forSegment: 0) != nil {
+			return
+		}
+		lastDrawnState = nextState
+		drawCountForTesting += 1
 		let image = GazeBrand.toolbarIcon(
 			dark: dark,
-			gaze: gaze.value(at: time),
+			gaze: point,
 			opaque: opaqueBody,
 			accessibilityDescription: "Unlock"
 		)
