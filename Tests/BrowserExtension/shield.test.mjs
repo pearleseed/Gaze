@@ -200,9 +200,9 @@ function createMockDomEnv({ initialOverflow = '', hostname = 'mail.google.com' }
     resetStyleWriteCount() {
       styleWriteCount = 0;
     },
-    triggerObserver() {
+    triggerObserver(records = []) {
       if (observerActive && observerCallback) {
-        observerCallback([], observerInstance);
+        observerCallback(records, observerInstance);
       }
     },
     async onUnlock() {
@@ -577,7 +577,7 @@ test('remount cancels in-flight attemptUnlock so buttons remain usable and stale
   assert.equal(shield.ownerFallbackButton.dataset.prominent, 'true');
 });
 
-test('shield uses setProperty(..., "important") including all: initial on host.style, enforces on heal, and updates disabled button feedback', async () => {
+function createImportantTrackingShieldFixture({ onUnlock, normalizeValue, trackCssText = false } = {}) {
   const { mountShield } = require('../../BrowserExtension/shield.js');
   const env = createMockDomEnv();
   const hostCalls = [];
@@ -592,7 +592,8 @@ test('shield uses setProperty(..., "important") including all: initial on host.s
       el.style = {
         setProperty(prop, value, priority) {
           hostCalls.push({ prop, value, priority });
-          el._styleData[prop] = { value, priority };
+          const storedValue = normalizeValue ? normalizeValue(prop, value) : value;
+          el._styleData[prop] = { value: storedValue, priority };
         },
         getPropertyValue(prop) {
           return el._styleData[prop]?.value ?? '';
@@ -601,13 +602,44 @@ test('shield uses setProperty(..., "important") including all: initial on host.s
           return el._styleData[prop]?.priority ?? '';
         },
       };
+      if (trackCssText) {
+        Object.defineProperties(el.style, {
+          length: {
+            get() {
+              return Object.keys(el._styleData).length;
+            },
+          },
+          cssText: {
+            get() {
+              return Object.entries(el._styleData)
+                .map(([prop, entry]) => `${prop}:${entry.value}${entry.priority ? `!${entry.priority}` : ''}`)
+                .join(';');
+            },
+          },
+        });
+      }
     }
     return el;
   };
 
-  let resolveUnlock;
   const shield = mountShield(env.doc, {
     host: 'mail.google.com',
+    onUnlock,
+  });
+
+  return {
+    env,
+    doc: env.doc,
+    shield,
+    host: shield.host,
+    hostCalls,
+    triggerObserver: env.triggerObserver,
+  };
+}
+
+test('shield uses setProperty(..., "important") including all: initial on host.style, enforces on heal, and updates disabled button feedback', async () => {
+  let resolveUnlock;
+  const { shield, hostCalls, triggerObserver } = createImportantTrackingShieldFixture({
     onUnlock: () => new Promise(resolve => {
       resolveUnlock = resolve;
     }),
@@ -636,7 +668,7 @@ test('shield uses setProperty(..., "important") including all: initial on host.s
   // Tamper and trigger observer -> heal() must re-enforce all: initial and critical host styles with !important
   hostCalls.length = 0;
   shield.host.style.setProperty('display', 'none', '');
-  env.triggerObserver();
+  triggerObserver();
   assert.deepEqual(hostCalls[1], { prop: 'all', value: 'initial', priority: 'important' });
   const healedDisplay = hostCalls.find((call, idx) => idx > 0 && call.prop === 'display');
   assert.deepEqual(healedDisplay, { prop: 'display', value: 'flex', priority: 'important' });
@@ -657,4 +689,63 @@ test('shield uses setProperty(..., "important") including all: initial on host.s
   assert.equal(shield.faceButton.style.cursor, 'pointer');
   assert.equal(shield.ownerFallbackButton.style.opacity, '1');
   assert.equal(shield.ownerFallbackButton.style.cursor, 'pointer');
+});
+
+test('shield.js heal skips style rewrites on benign documentElement mutations when host styles are intact', () => {
+  const { doc, host, hostCalls, triggerObserver } = createImportantTrackingShieldFixture();
+  const initialCallCount = hostCalls.length;
+  assert.ok(initialCallCount > 0);
+
+  // Trigger a benign documentElement childList mutation without modifying host or overflow.
+  doc.documentElement.append(doc.createElement('script'));
+  triggerObserver([{ type: 'childList', target: doc.documentElement }]);
+  assert.equal(hostCalls.length, initialCallCount);
+
+  // Now tamper host display -> heal MUST reapply all: initial !important first and restore display: flex !important.
+  host.style.setProperty('display', 'none', '');
+  const beforeTamperHeal = hostCalls.length;
+  triggerObserver([{ type: 'attributes', target: host, attributeName: 'style' }]);
+  assert.ok(hostCalls.length > beforeTamperHeal);
+  assert.deepEqual(hostCalls[beforeTamperHeal], { prop: 'all', value: 'initial', priority: 'important' });
+  assert.equal(host.style.getPropertyValue('display'), 'flex');
+  assert.equal(host.style.getPropertyPriority('display'), 'important');
+});
+
+test('shield.js heal restyles when host receives an attribute mutation record even if tracked props match', () => {
+  const { host, hostCalls, triggerObserver } = createImportantTrackingShieldFixture();
+  const initialCallCount = hostCalls.length;
+
+  // Attacker injects an unlisted style property (e.g. transform) directly on host
+  host.style.setProperty('transform', 'scale(0)', 'important');
+  const beforeHeal = hostCalls.length;
+  assert.equal(beforeHeal, initialCallCount + 1);
+
+  triggerObserver([{ type: 'attributes', target: host, attributeName: 'style' }]);
+  assert.ok(hostCalls.length > beforeHeal);
+  assert.deepEqual(hostCalls[beforeHeal], { prop: 'all', value: 'initial', priority: 'important' });
+});
+
+test('shield.js heal avoids false-positive restyles under CSSOM normalization and catches length/cssText drift', () => {
+  const { doc, host, hostCalls, triggerObserver } = createImportantTrackingShieldFixture({
+    trackCssText: true,
+    normalizeValue(prop, value) {
+      if (prop === 'all') return '';
+      if (prop === 'color' && value === '#f3f4f6') return 'rgb(243, 244, 246)';
+      if ((prop === 'inset' || prop === 'top') && value === '0') return '0px';
+      return value;
+    },
+  });
+  const initialCallCount = hostCalls.length;
+
+  // Benign documentElement mutation must not restyle even though CSSOM normalized values differ from raw HOST_STYLES literals
+  doc.documentElement.append(doc.createElement('div'));
+  triggerObserver([{ type: 'childList', target: doc.documentElement }]);
+  assert.equal(hostCalls.length, initialCallCount);
+
+  // Adding an unlisted style without a host-targeted record still trips length/cssText drift detection
+  host.style.setProperty('clip-path', 'inset(100%)', 'important');
+  const beforeDriftHeal = hostCalls.length;
+  triggerObserver([{ type: 'childList', target: doc.documentElement }]);
+  assert.ok(hostCalls.length > beforeDriftHeal);
+  assert.deepEqual(hostCalls[beforeDriftHeal], { prop: 'all', value: 'initial', priority: 'important' });
 });

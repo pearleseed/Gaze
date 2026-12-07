@@ -45,6 +45,10 @@
     return kebab;
   }
 
+  var HOST_STYLE_ENTRIES = Object.keys(HOST_STYLES).map(function (key) {
+    return [key, toCssProp(key), HOST_STYLES[key]];
+  });
+
   function applyStyles(el, styles, important) {
     if (!el || !el.style || !styles) return;
     var useImportantSetProperty = Boolean(important) && typeof el.style.setProperty === 'function';
@@ -56,6 +60,19 @@
         el.style.setProperty(toCssProp(key), value, 'important');
       } else if (el.style[key] !== value) {
         el.style[key] = value;
+      }
+    }
+  }
+
+  function applyHostStyles(el) {
+    if (!el || !el.style) return;
+    var useImportantSetProperty = typeof el.style.setProperty === 'function';
+    for (var i = 0; i < HOST_STYLE_ENTRIES.length; i += 1) {
+      var entry = HOST_STYLE_ENTRIES[i];
+      if (useImportantSetProperty) {
+        el.style.setProperty(entry[1], entry[2], 'important');
+      } else if (el.style[entry[0]] !== entry[2]) {
+        el.style[entry[0]] = entry[2];
       }
     }
   }
@@ -122,7 +139,7 @@
     host.setAttribute('role', 'dialog');
     host.setAttribute('aria-modal', 'true');
     host.setAttribute('aria-label', 'Locked by Gaze');
-    applyStyles(host, HOST_STYLES, true);
+    applyHostStyles(host);
 
     var shadow = host.attachShadow({ mode: 'closed' });
 
@@ -266,21 +283,93 @@
     var consecutiveFaceFailures = 0;
     var priorOverflow = (doc.documentElement.style && doc.documentElement.style.overflow) || '';
     var observer = null;
+    var expectedValues = null;
+    var expectedStyleLength = null;
+    var expectedCssText = null;
 
-    function heal() {
+    function captureHostStyleBaseline(el) {
+      if (!el || !el.style) return;
+      if (typeof el.style.getPropertyValue === 'function') {
+        expectedValues = new Array(HOST_STYLE_ENTRIES.length);
+        for (var i = 0; i < HOST_STYLE_ENTRIES.length; i += 1) {
+          expectedValues[i] = el.style.getPropertyValue(HOST_STYLE_ENTRIES[i][1]);
+        }
+      } else {
+        expectedValues = null;
+      }
+      expectedStyleLength = typeof el.style.length === 'number' ? el.style.length : null;
+      expectedCssText = typeof el.style.cssText === 'string' ? el.style.cssText : null;
+    }
+
+    function hostStylesNeedHeal(el) {
+      if (!el || !el.style) return false;
+      if (
+        expectedStyleLength !== null &&
+        typeof el.style.length === 'number' &&
+        el.style.length !== expectedStyleLength
+      ) {
+        return true;
+      }
+      if (
+        expectedCssText !== null &&
+        typeof el.style.cssText === 'string' &&
+        el.style.cssText !== expectedCssText
+      ) {
+        return true;
+      }
+      if (typeof el.style.getPropertyValue === 'function' && typeof el.style.getPropertyPriority === 'function') {
+        for (var i = 0; i < HOST_STYLE_ENTRIES.length; i += 1) {
+          var entry = HOST_STYLE_ENTRIES[i];
+          var cssProp = entry[1];
+          if (cssProp === 'all') continue;
+          var expected = expectedValues ? expectedValues[i] : entry[2];
+          if (
+            el.style.getPropertyValue(cssProp) !== expected ||
+            el.style.getPropertyPriority(cssProp) !== 'important'
+          ) {
+            return true;
+          }
+        }
+        return false;
+      }
+      for (var j = 0; j < HOST_STYLE_ENTRIES.length; j += 1) {
+        var fallbackEntry = HOST_STYLE_ENTRIES[j];
+        if (fallbackEntry[0] === 'all') continue;
+        if (el.style[fallbackEntry[0]] !== fallbackEntry[2]) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    function heal(records) {
       if (!locked || healing) return;
       healing = true;
       try {
+        var needsRestyle = false;
+        if (Array.isArray(records)) {
+          for (var i = 0; i < records.length; i += 1) {
+            if (records[i] && records[i].target === host) {
+              needsRestyle = true;
+              break;
+            }
+          }
+        }
         if (host.parentNode !== doc.documentElement) {
           doc.documentElement.append(host);
+          needsRestyle = true;
         }
         if (doc.documentElement.style && doc.documentElement.style.overflow !== 'hidden') {
           doc.documentElement.style.overflow = 'hidden';
         }
         if (host.hidden) {
           host.hidden = false;
+          needsRestyle = true;
         }
-        applyStyles(host, HOST_STYLES, true);
+        if (needsRestyle || hostStylesNeedHeal(host)) {
+          applyHostStyles(host);
+          captureHostStyleBaseline(host);
+        }
         if (observer && typeof observer.takeRecords === 'function') {
           observer.takeRecords();
         }
@@ -290,8 +379,8 @@
     }
 
     if (typeof ObserverCtor === 'function') {
-      observer = new ObserverCtor(function () {
-        heal();
+      observer = new ObserverCtor(function (records) {
+        heal(records);
       });
     }
 
@@ -302,7 +391,8 @@
       if (host.hidden) {
         host.hidden = false;
       }
-      applyStyles(host, HOST_STYLES, true);
+      applyHostStyles(host);
+      captureHostStyleBaseline(host);
       if (host.parentNode !== doc.documentElement) {
         doc.documentElement.append(host);
       }
