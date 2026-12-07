@@ -71,7 +71,7 @@ extension SettingsUnlockPane {
 					label: \.title)
 			}
 
-			if let problem = readinessProblem, PasswordReplaySafety.isEnabled {
+			if let problem = currentReadinessProblem, PasswordReplaySafety.isEnabled {
 				RowDivider(inset: 0)
 				StatusLine(kind: problem.kind, message: problem.message)
 			}
@@ -87,6 +87,7 @@ extension SettingsUnlockPane {
 				settings.unlockBackend = $0
 				// Apply immediately rather than at next launch.
 				AppServices.shared.startUnlockTrigger()
+				refreshReadiness()
 			})
 	}
 
@@ -105,24 +106,6 @@ extension SettingsUnlockPane {
 	internal var capsuleOutcomeLine: String {
 		guard let capsule = NotchCapsuleController.lastBuildOutcome else { return "Not built yet" }
 		return capsule.message + " (" + Self.relative.localizedString(for: capsule.at, relativeTo: Date()) + ")"
-	}
-
-	/// The readiness line, but only when there is something wrong with it.
-	///
-	/// A green "Ready." sitting permanently in the window is noise: the state it reports is
-	/// the state the user already expects.
-	internal var readinessProblem: (kind: StatusLine.Kind, message: String)? {
-		let backend: UnlockBackend =
-			switch settings.unlockBackend {
-			case .none: NoUnlockBackend()
-			case .keystroke: KeystrokeUnlockBackend()
-			}
-
-		switch backend.readiness() {
-		case .ready: return nil
-		case .needsSetup(let message): return (.warning, message)
-		case .unavailable(let message): return (.error, message)
-		}
 	}
 
 	/// A stored password kept while recognition-only mode is selected.
@@ -192,7 +175,7 @@ extension SettingsUnlockPane {
 							.frame(width: 140)
 						Button("Store") { storePassword() }
 							.gazeButton()
-							.disabled(form.passwordEntry.isEmpty)
+							.disabled(form.passwordEntry.isEmpty || isPasswordVerificationInFlight)
 							.fixedSize()
 					}
 
@@ -231,23 +214,6 @@ extension SettingsUnlockPane {
 
 	// MARK: - Actions
 
-	private func storePassword() {
-		Task {
-			guard await BiometricGate.authorize(.storePassword) else { return }
-			do {
-				if try PasswordVault.store(form.passwordEntry) {
-					form.passwordEntry = ""
-					form.passwordError = nil
-					hasStoredPassword = true
-				} else {
-					form.passwordError = "That password didn't match your account."
-				}
-			} catch {
-				form.passwordError = error.localizedDescription
-			}
-		}
-	}
-
 	/// Clear the stored password. Brings the entry field (and Store) back, so it reads as
 	/// a toggle between "stored" and "not stored" rather than a one-way door.
 	private func revokePassword() {
@@ -261,17 +227,6 @@ extension SettingsUnlockPane {
 			} catch {
 				form.passwordError = error.localizedDescription
 			}
-		}
-	}
-
-	internal func clearLockout() {
-		if PasswordVault.verify(form.lockoutPassword) {
-			lockout.clearAfterPasswordAuth()
-			form.lockoutError = nil
-			form.lockoutPassword = ""
-		} else {
-			form.lockoutPassword = ""
-			form.lockoutError = "That password didn’t match. Try again."
 		}
 	}
 }

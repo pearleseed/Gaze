@@ -36,12 +36,30 @@ struct SettingsUnlockPane: View {
 	@Environment(\.openWindow) private var openWindow
 	@Environment(\.colorScheme) internal var colorScheme
 
+	@State private var readinessProblem: (kind: StatusLine.Kind, message: String)?
+	@State private var isVerifyingPassword = false
+
+	internal var currentReadinessProblem: (kind: StatusLine.Kind, message: String)? { readinessProblem }
+	internal var isPasswordVerificationInFlight: Bool { isVerifyingPassword }
+
 	var body: some View {
-		if lockout.isLockedOut { lockoutSection }
-		hero.settingsDestination("hero", highlightedSection: highlightedSection)
-		if store.isEnrolled { manageSection }
-		unlockSection.settingsDestination("unlockSection", highlightedSection: highlightedSection)
-		UnlockAttemptsSection().settingsDestination("unlockAttemptsSection", highlightedSection: highlightedSection)
+		Group {
+			if lockout.isLockedOut { lockoutSection }
+			hero.settingsDestination("hero", highlightedSection: highlightedSection)
+			if store.isEnrolled { manageSection }
+			unlockSection.settingsDestination("unlockSection", highlightedSection: highlightedSection)
+			UnlockAttemptsSection().settingsDestination("unlockAttemptsSection", highlightedSection: highlightedSection)
+		}
+		.onAppear { refreshReadiness() }
+		.onChange(of: settings.unlockBackend) { _, _ in refreshReadiness() }
+		.onChange(of: hasStoredPassword) { _, _ in refreshReadiness() }
+		.onChange(of: accessibilityGranted) { _, _ in refreshReadiness() }
+		.onChange(of: cameraGranted) { _, _ in refreshReadiness() }
+		.onReceive(
+			NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+		) { _ in
+			refreshReadiness()
+		}
 	}
 
 	// MARK: - Overview
@@ -297,12 +315,77 @@ struct SettingsUnlockPane: View {
 							}
 						Button("Unlock") { clearLockout() }
 							.gazeButton()
-							.disabled(form.lockoutPassword.isEmpty)
+							.disabled(form.lockoutPassword.isEmpty || isVerifyingPassword)
 					}
 				}
 				if let lockoutError = form.lockoutError {
 					StatusLine(kind: .error, message: lockoutError)
 				}
+			}
+		}
+	}
+
+	// MARK: - Readiness & Password Verification
+
+	internal func refreshReadiness() {
+		let backend: UnlockBackend =
+			switch settings.unlockBackend {
+			case .none: NoUnlockBackend()
+			case .keystroke: KeystrokeUnlockBackend()
+			}
+
+		switch backend.readiness() {
+		case .ready:
+			readinessProblem = nil
+		case .needsSetup(let message):
+			readinessProblem = (.warning, message)
+		case .unavailable(let message):
+			readinessProblem = (.error, message)
+		}
+	}
+
+	internal func storePassword() {
+		guard !isVerifyingPassword else { return }
+		let entered = form.passwordEntry
+		isVerifyingPassword = true
+		Task {
+			guard await BiometricGate.authorize(.storePassword) else {
+				isVerifyingPassword = false
+				return
+			}
+			let outcome = await Task.detached(priority: .userInitiated) { () -> Result<Bool, Error> in
+				do { return .success(try PasswordVault.store(entered)) } catch { return .failure(error) }
+			}.value
+			isVerifyingPassword = false
+			switch outcome {
+			case .success(true):
+				form.passwordEntry = ""
+				form.passwordError = nil
+				hasStoredPassword = true
+			case .success(false):
+				form.passwordError = "That password didn't match your account."
+			case .failure(let error):
+				form.passwordError = error.localizedDescription
+			}
+		}
+	}
+
+	private func clearLockout() {
+		guard !isVerifyingPassword else { return }
+		let entered = form.lockoutPassword
+		isVerifyingPassword = true
+		Task {
+			let verified = await Task.detached(priority: .userInitiated) {
+				PasswordVault.verify(entered)
+			}.value
+			isVerifyingPassword = false
+			if verified {
+				lockout.clearAfterPasswordAuth()
+				form.lockoutError = nil
+				form.lockoutPassword = ""
+			} else {
+				form.lockoutPassword = ""
+				form.lockoutError = "That password didn’t match. Try again."
 			}
 		}
 	}

@@ -935,3 +935,59 @@ struct IdleEfficiencyTests {
 			) == false)
 	}
 }
+
+// MARK: - BiometricGate Availability Cache
+
+extension IdleEfficiencyTests {
+	@Test func biometricGateCachesAvailabilityWithinTTLAndInvalidatesOnReset() {
+		defer { BiometricGate.invalidateAvailabilityCacheForTesting() }
+		BiometricGate.invalidateAvailabilityCacheForTesting()
+		var probes = 0
+		let t0 = ContinuousClock.now
+		let result1 = BiometricGate.cachedAvailabilityForTesting(ttl: .seconds(5), now: t0) {
+			probes += 1
+			return true
+		}
+		let result2 = BiometricGate.cachedAvailabilityForTesting(
+			ttl: .seconds(5),
+			now: t0.advanced(by: .seconds(4))
+		) {
+			probes += 1
+			return false
+		}
+		#expect(result1 == true && result2 == true)
+		#expect(probes == 1)
+
+		// TTL expiration re-probes.
+		let expired = BiometricGate.cachedAvailabilityForTesting(
+			ttl: .seconds(5),
+			now: t0.advanced(by: .seconds(5))
+		) {
+			probes += 1
+			return false
+		}
+		#expect(expired == false && probes == 2)
+
+		// Explicit reset invalidates the cache.
+		BiometricGate.invalidateAvailabilityCacheForTesting()
+		let result3 = BiometricGate.cachedAvailabilityForTesting(
+			ttl: .seconds(5),
+			now: t0.advanced(by: .seconds(5))
+		) {
+			probes += 1
+			return true
+		}
+		#expect(result3 == true && probes == 3)
+
+		// NSApplication.didBecomeActiveNotification invalidates the cache.
+		NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+		let afterBecomeActive = BiometricGate.cachedAvailabilityForTesting(
+			ttl: .seconds(5),
+			now: t0.advanced(by: .seconds(5))
+		) {
+			probes += 1
+			return false
+		}
+		#expect(afterBecomeActive == false && probes == 4)
+	}
+}

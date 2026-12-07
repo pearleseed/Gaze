@@ -1,6 +1,7 @@
 import AppKit
 import Foundation
 import LocalAuthentication
+import Synchronization
 
 /// Touch ID (or the account password) as authorisation for changes inside the app.
 ///
@@ -39,10 +40,53 @@ package enum BiometricGate {
 		case unlockWebsite = "unlock a protected website"
 	}
 
+	private static let availabilityCache = Mutex<(value: Bool, at: ContinuousClock.Instant)?>(nil)
+
+	private static let availabilityObserverToken: Void = {
+		_ = NotificationCenter.default.addObserver(
+			forName: NSApplication.didBecomeActiveNotification,
+			object: nil,
+			queue: nil
+		) { _ in
+			availabilityCache.withLock { $0 = nil }
+		}
+	}()
+
 	package static var isAvailable: Bool {
-		var error: NSError?
-		return LAContext().canEvaluatePolicy(
-			.deviceOwnerAuthenticationWithBiometrics, error: &error)
+		cachedAvailability(ttl: .seconds(5), now: .now) {
+			var error: NSError?
+			return LAContext().canEvaluatePolicy(
+				.deviceOwnerAuthenticationWithBiometrics, error: &error)
+		}
+	}
+
+	package static func invalidateAvailabilityCacheForTesting() {
+		availabilityCache.withLock { $0 = nil }
+	}
+
+	package static func cachedAvailabilityForTesting(
+		ttl: Duration,
+		now: ContinuousClock.Instant,
+		probe: () -> Bool
+	) -> Bool {
+		cachedAvailability(ttl: ttl, now: now, probe: probe)
+	}
+
+	private static func cachedAvailability(
+		ttl: Duration,
+		now: ContinuousClock.Instant,
+		probe: () -> Bool
+	) -> Bool {
+		_ = availabilityObserverToken
+		if let cached = availabilityCache.withLock({ $0 }),
+			cached.at <= now,
+			cached.at.duration(to: now) < ttl
+		{
+			return cached.value
+		}
+		let value = probe()
+		availabilityCache.withLock { $0 = (value: value, at: now) }
+		return value
 	}
 
 	/// Prompts for Touch ID, falling back to the account password automatically.

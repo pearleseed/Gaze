@@ -232,4 +232,38 @@ struct ToolbarLogicTests {
 			#expect(control.animationTimer == nil && control.gaze.target == .zero)
 		}
 	}
+
+	@Test func gazeBrandCachesNeutralToolbarIconAndAppIcon() {
+		let icon1 = GazeBrand.toolbarIcon(dark: true, gaze: .zero, opaque: true)
+		let icon2 = GazeBrand.toolbarIcon(dark: true, gaze: .zero, opaque: true)
+		#expect(icon1 === icon2)
+
+		let unlockIcon1 = GazeBrand.toolbarIcon(
+			dark: true,
+			gaze: .zero,
+			opaque: true,
+			accessibilityDescription: "Unlock"
+		)
+		let unlockIcon2 = GazeBrand.toolbarIcon(
+			dark: true,
+			gaze: .zero,
+			opaque: true,
+			accessibilityDescription: "Unlock"
+		)
+		#expect(unlockIcon1 === unlockIcon2)
+		#expect(unlockIcon1 !== icon1)
+		#expect(unlockIcon1.accessibilityDescription == "Unlock")
+		#expect(icon1.accessibilityDescription == "Gaze")
+
+		let nonZero1 = GazeBrand.toolbarIcon(dark: true, gaze: CGPoint(x: 0.5, y: 0), opaque: true)
+		let nonZero2 = GazeBrand.toolbarIcon(dark: true, gaze: CGPoint(x: 0.5, y: 0), opaque: true)
+		#expect(nonZero1 !== nonZero2)
+
+		let lightIcon = GazeBrand.toolbarIcon(dark: false, gaze: .zero, opaque: true)
+		#expect(lightIcon !== icon1)
+
+		let app1 = GazeBrand.appIcon
+		let app2 = GazeBrand.appIcon
+		#expect(app1 === app2)
+	}
 }

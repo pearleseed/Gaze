@@ -193,8 +193,12 @@ final class GazeToolbarControl: NSSegmentedControl {
 
 	private func drawGaze(at time: Double) {
 		guard segmentCount > 0 else { return }
-		let image = GazeBrand.toolbarIcon(dark: dark, gaze: gaze.value(at: time), opaque: opaqueBody)
-		image.accessibilityDescription = "Unlock"
+		let image = GazeBrand.toolbarIcon(
+			dark: dark,
+			gaze: gaze.value(at: time),
+			opaque: opaqueBody,
+			accessibilityDescription: "Unlock"
+		)
 		setImage(image, forSegment: 0)
 	}
 

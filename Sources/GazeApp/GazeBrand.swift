@@ -12,7 +12,54 @@ enum GazeBrand {
 		return NSImage(contentsOf: url)
 	}
 
-	static func toolbarIcon(dark: Bool, gaze: CGPoint = .zero, opaque: Bool = false) -> NSImage {
+	private struct NeutralToolbarIconKey: Hashable {
+		let dark: Bool
+		let opaque: Bool
+		let accessibilityDescription: String
+	}
+
+	@MainActor
+	private static var neutralToolbarIconCache: [NeutralToolbarIconKey: NSImage] = [:]
+
+	@MainActor
+	static func toolbarIcon(
+		dark: Bool,
+		gaze: CGPoint = .zero,
+		opaque: Bool = false,
+		accessibilityDescription: String = "Gaze"
+	) -> NSImage {
+		if gaze == .zero {
+			let key = NeutralToolbarIconKey(
+				dark: dark,
+				opaque: opaque,
+				accessibilityDescription: accessibilityDescription
+			)
+			if let cached = neutralToolbarIconCache[key] {
+				return cached
+			}
+			let rendered = renderToolbarIcon(
+				dark: dark,
+				gaze: .zero,
+				opaque: opaque,
+				accessibilityDescription: accessibilityDescription
+			)
+			neutralToolbarIconCache[key] = rendered
+			return rendered
+		}
+		return renderToolbarIcon(
+			dark: dark,
+			gaze: gaze,
+			opaque: opaque,
+			accessibilityDescription: accessibilityDescription
+		)
+	}
+
+	private static func renderToolbarIcon(
+		dark: Bool,
+		gaze: CGPoint,
+		opaque: Bool,
+		accessibilityDescription: String
+	) -> NSImage {
 		let body = dark ? whiteBody : blackBody
 		let image = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
 			NSGraphicsContext.saveGraphicsState()
@@ -38,7 +85,7 @@ enum GazeBrand {
 			return true
 		}
 		image.isTemplate = false
-		image.accessibilityDescription = "Gaze"
+		image.accessibilityDescription = accessibilityDescription
 		return image
 	}
 

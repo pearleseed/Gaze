@@ -11,14 +11,19 @@ extension SettingsView {
 
 @MainActor
 extension GazeBrand {
+	private static let cachedCaptureDemoAppIcon: NSImage? = {
+		guard let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns") else { return nil }
+		return NSImage(contentsOf: url)
+	}()
+
+	private static let cachedWorkspaceAppIcon: NSImage = NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+
 	/// The capture tool's fresh ad-hoc bundle gets a generic icon from Launch Services
 	/// until it is indexed, so under capture it reads the Gaze icon file directly.
 	static var appIcon: NSImage {
-		if ProductCaptureDemo.isOn, let url = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
-			let icon = NSImage(contentsOf: url)
-		{
+		if ProductCaptureDemo.isOn, let icon = cachedCaptureDemoAppIcon {
 			return icon
 		}
-		return NSWorkspace.shared.icon(forFile: Bundle.main.bundlePath)
+		return cachedWorkspaceAppIcon
 	}
 }

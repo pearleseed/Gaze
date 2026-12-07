@@ -9,9 +9,11 @@ import Foundation
 package final class RepoRevealHelper {
 	package static let shared = RepoRevealHelper()
 
+	package let repositoryURL: URL? = RepoRevealHelper.resolveRepositoryURL()
+
 	package init() {}
 
-	package var repositoryURL: URL? {
+	private static func resolveRepositoryURL() -> URL? {
 		var directory = Bundle.main.bundleURL.deletingLastPathComponent()
 		for _ in 0..<5 {
 			if FileManager.default.fileExists(atPath: directory.appending(path: ".git").path) {
