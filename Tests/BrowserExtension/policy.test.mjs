@@ -231,3 +231,62 @@ test('fillPageAction stops mid-fill if a synchronous event detaches later fields
   assert.equal(fillPageAction(origin, { action: 'otp', origin, code: '482910' }, otpNavPage), false);
   assert.equal(otpBoxesNav[3].value, '');
 });
+
+test('inspectLoginPage and fillPageAction skip getClientRects on non-candidate inputs and memoize usable() per input', () => {
+  let hiddenRectCalls = 0;
+  let checkboxRectCalls = 0;
+  let searchboxRectCalls = 0;
+  let usernameRectCalls = 0;
+
+  const hiddenInput = {
+    value: '', type: 'hidden', isConnected: true,
+    getClientRects: () => { hiddenRectCalls += 1; return [1]; },
+  };
+  const checkboxInput = {
+    value: '', type: 'checkbox', isConnected: true,
+    getClientRects: () => { checkboxRectCalls += 1; return [1]; },
+  };
+  const searchInput = {
+    value: '', type: 'text', isConnected: true,
+    getAttribute: name => (name === 'role' ? 'searchbox' : null),
+    getClientRects: () => { searchboxRectCalls += 1; return [1]; },
+  };
+  const usernameInput = {
+    value: '', type: 'text', autocomplete: 'username', isConnected: true,
+    getClientRects: () => { usernameRectCalls += 1; return [1]; },
+    dispatchEvent: () => {},
+  };
+
+  const page = {
+    location: { origin },
+    baseURI: origin,
+    querySelectorAll: sel => {
+      if (sel.includes('password')) return [];
+      if (sel === 'input') return [hiddenInput, checkboxInput, searchInput, usernameInput];
+      return [];
+    },
+  };
+
+  // Execute via serialized copy too, proving strict self-containment.
+  const serializedInspect = new Function(`return (${inspectLoginPage.toString()})`)();
+  const inspected = serializedInspect(origin, page);
+  assert.equal(inspected.ok, true);
+  assert.equal(inspected.mode, 'username-only');
+  assert.equal(hiddenRectCalls, 0);
+  assert.equal(checkboxRectCalls, 0);
+  assert.equal(usernameRectCalls, 1);
+
+  // Also verify fillPageAction skips non-candidates (including role="searchbox") before layout reads.
+  hiddenRectCalls = 0;
+  checkboxRectCalls = 0;
+  searchboxRectCalls = 0;
+  usernameRectCalls = 0;
+  const serializedFill = new Function(`return (${fillPageAction.toString()})`)();
+  const filled = serializedFill(origin, { action: 'username-only', origin, username: 'alice@example.com' }, page);
+  assert.equal(filled, true);
+  assert.equal(usernameInput.value, 'alice@example.com');
+  assert.equal(hiddenRectCalls, 0);
+  assert.equal(checkboxRectCalls, 0);
+  assert.equal(searchboxRectCalls, 0);
+  assert.equal(usernameRectCalls, 1);
+});

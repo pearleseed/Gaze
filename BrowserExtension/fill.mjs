@@ -80,14 +80,23 @@ export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
   function inputType(field) {
     return String(field?.type || 'text').toLowerCase();
   }
+  const usableCache = new Map();
   function usable(field) {
-    if (!field || !field.isConnected || field.disabled || field.readOnly) return false;
-    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) return false;
-    const style = page.defaultView?.getComputedStyle?.(field);
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+    if (!field || !field.isConnected || field.disabled || field.readOnly || field.hidden || inputType(field) === 'hidden') {
       return false;
     }
-    return true;
+    if (usableCache.has(field)) return usableCache.get(field);
+    let ok = true;
+    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) {
+      ok = false;
+    } else {
+      const style = page.defaultView?.getComputedStyle?.(field);
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+        ok = false;
+      }
+    }
+    usableCache.set(field, ok);
+    return ok;
   }
   function isFormSafe(form) {
     if (!form) return true;
@@ -148,13 +157,12 @@ export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
   }
   function findUsername(candidates) {
     const visible = candidates.filter(el => {
-      if (!usable(el)) return false;
       const type = inputType(el);
       if (type !== 'email' && type !== 'text' && type !== 'tel') return false;
       if (el.getAttribute?.('role') === 'searchbox') return false;
-      if (tokens(el.autocomplete).includes('one-time-code')) return false;
       if (el.maxLength === 1) return false;
-      return true;
+      if (tokens(el.autocomplete).includes('one-time-code')) return false;
+      return usable(el);
     });
     const byUsername = visible.filter(el => tokens(el.autocomplete).includes('username'));
     const byEmail = visible.filter(el => tokens(el.autocomplete).includes('email'));
@@ -173,9 +181,8 @@ export function inspectLoginPage(expectedOrigin, page = globalThis.document) {
   }
   function findOtpFields(inputs) {
     const textLike = inputs.filter(el => {
-      if (!usable(el)) return false;
       const type = inputType(el);
-      return type === 'text' || type === 'tel' || type === 'number';
+      return (type === 'text' || type === 'tel' || type === 'number') && usable(el);
     });
     const explicit = textLike.filter(el => tokens(el.autocomplete).includes('one-time-code'));
     if (explicit.length === 1) return explicit;
@@ -310,14 +317,23 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
   function inputType(field) {
     return String(field?.type || 'text').toLowerCase();
   }
+  const usableCache = new Map();
   function usable(field) {
-    if (!field || !field.isConnected || field.disabled || field.readOnly) return false;
-    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) return false;
-    const style = page.defaultView?.getComputedStyle?.(field);
-    if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+    if (!field || !field.isConnected || field.disabled || field.readOnly || field.hidden || inputType(field) === 'hidden') {
       return false;
     }
-    return true;
+    if (usableCache.has(field)) return usableCache.get(field);
+    let ok = true;
+    if (typeof field.getClientRects === 'function' && field.getClientRects().length === 0) {
+      ok = false;
+    } else {
+      const style = page.defaultView?.getComputedStyle?.(field);
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0')) {
+        ok = false;
+      }
+    }
+    usableCache.set(field, ok);
+    return ok;
   }
   function isFormSafe(form) {
     if (!form) return true;
@@ -378,13 +394,12 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
   }
   function findUsername(candidates) {
     const visible = candidates.filter(el => {
-      if (!usable(el)) return false;
       const type = inputType(el);
       if (type !== 'email' && type !== 'text' && type !== 'tel') return false;
       if (el.getAttribute?.('role') === 'searchbox') return false;
-      if (tokens(el.autocomplete).includes('one-time-code')) return false;
       if (el.maxLength === 1) return false;
-      return true;
+      if (tokens(el.autocomplete).includes('one-time-code')) return false;
+      return usable(el);
     });
     const byUsername = visible.filter(el => tokens(el.autocomplete).includes('username'));
     const byEmail = visible.filter(el => tokens(el.autocomplete).includes('email'));
@@ -403,9 +418,8 @@ export function fillPageAction(expectedOrigin, payload, page = globalThis.docume
   }
   function findOtpFields(inputs) {
     const textLike = inputs.filter(el => {
-      if (!usable(el)) return false;
       const type = inputType(el);
-      return type === 'text' || type === 'tel' || type === 'number';
+      return (type === 'text' || type === 'tel' || type === 'number') && usable(el);
     });
     const explicit = textLike.filter(el => tokens(el.autocomplete).includes('one-time-code'));
     if (explicit.length === 1) return explicit;
