@@ -225,9 +225,14 @@ let portConnected = true;
 
 const readyPromise = new Promise(resolve => {
   let settled = false;
+  let readyTimer = null;
   const finish = () => {
     if (settled) return;
     settled = true;
+    if (readyTimer !== null) {
+      clearTimeout(readyTimer);
+      readyTimer = null;
+    }
     resolve();
   };
   const onMessage = message => {
@@ -247,7 +252,9 @@ const readyPromise = new Promise(resolve => {
     portConnected = false;
     finish();
   }
-  setTimeout(finish, 150);
+  if (!settled) {
+    readyTimer = setTimeout(finish, 150);
+  }
 });
 
 const els = {
@@ -499,10 +506,17 @@ function selectTab(tabName) {
   els.panelLock.hidden = tabName !== 'lock';
 }
 
+function updateAccountButtonsAvailability() {
+  if (!els.accountList) return;
+  for (const button of els.accountList.querySelectorAll('button')) {
+    button.disabled = state.busy;
+  }
+}
+
 function setBusy(busy, requestId = null) {
   state.busy = busy;
   state.activeScanRequestId = requestId;
-  renderAccounts();
+  updateAccountButtonsAvailability();
   updateSaveFormAvailability();
   updateLockControlsAvailability();
 }
@@ -1017,7 +1031,7 @@ async function inspectCurrentTab() {
   }
 }
 
-async function refreshLockState() {
+async function fetchLockState() {
   const [hasTabs, pendingResp, statusResp] = await Promise.all([
     chrome.permissions?.contains?.({ permissions: ['tabs'] }).catch(() => false) ?? false,
     chrome.runtime.sendMessage({ type: 'siteLock:pendingPermissions' }).catch(() => null),
@@ -1033,6 +1047,10 @@ async function refreshLockState() {
   state.tabsBadgeEnabled = Boolean(hasTabs);
   state.pendingPermissions = pendingResp?.ok ? pendingResp : null;
   state.lockStatus = statusResp?.ok ? statusResp : null;
+}
+
+async function refreshLockState() {
+  await fetchLockState();
   renderLockTab();
 }
 
@@ -1596,6 +1614,8 @@ async function init() {
   els.pageModeNote.textContent = pageModeLabel(state.inspection);
   els.pageModeNote.hidden = !els.pageModeNote.textContent;
 
+  const lockStatePromise = fetchLockState();
+
   try {
     const status = await sendNative({ command: 'status' });
     state.status = status;
@@ -1633,9 +1653,10 @@ async function init() {
     });
   }
 
+  await lockStatePromise;
   populateSaveForm();
   renderAccounts();
-  await refreshLockState();
+  renderLockTab();
 }
 
 void init();

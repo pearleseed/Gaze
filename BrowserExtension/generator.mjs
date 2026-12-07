@@ -3,13 +3,12 @@ const LOWERCASE = 'abcdefghijklmnopqrstuvwxyz';
 const DIGITS = '0123456789';
 const SYMBOLS = '!@#$%^&*()-_=+[]{};:,.<>?';
 
-function randomIndex(max) {
+function randomIndex(max, nextUint32) {
   const limit = Math.floor(0x100000000 / max) * max;
-  const buffer = new Uint32Array(1);
   while (true) {
-    globalThis.crypto.getRandomValues(buffer);
-    if (buffer[0] < limit) {
-      return buffer[0] % max;
+    const value = nextUint32();
+    if (value < limit) {
+      return value % max;
     }
   }
 }
@@ -35,14 +34,24 @@ export function generatePassword({
     throw new Error('At least one character class must be enabled.');
   }
 
-  const chars = groups.map(group => group[randomIndex(group.length)]);
+  const pool = new Uint32Array(Math.max(64, length * 2 + 16));
+  let cursor = pool.length;
+  const nextUint32 = () => {
+    if (cursor >= pool.length) {
+      globalThis.crypto.getRandomValues(pool);
+      cursor = 0;
+    }
+    return pool[cursor++];
+  };
+
+  const chars = groups.map(group => group[randomIndex(group.length, nextUint32)]);
   const charset = groups.join('');
   while (chars.length < length) {
-    chars.push(charset[randomIndex(charset.length)]);
+    chars.push(charset[randomIndex(charset.length, nextUint32)]);
   }
 
   for (let i = chars.length - 1; i > 0; i -= 1) {
-    const j = randomIndex(i + 1);
+    const j = randomIndex(i + 1, nextUint32);
     [chars[i], chars[j]] = [chars[j], chars[i]];
   }
 

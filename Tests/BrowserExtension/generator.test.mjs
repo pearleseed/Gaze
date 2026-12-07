@@ -38,3 +38,25 @@ test('generatePassword rejects when all character classes are disabled', () => {
     Error,
   );
 });
+
+test('generatePassword batches crypto.getRandomValues instead of calling it once per character', () => {
+  const original = globalThis.crypto.getRandomValues.bind(globalThis.crypto);
+  let calls = 0;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis.crypto, 'getRandomValues');
+  Object.defineProperty(globalThis.crypto, 'getRandomValues', {
+    configurable: true,
+    value(arr) {
+      calls += 1;
+      return original(arr);
+    },
+  });
+  try {
+    const pw = generatePassword({ length: 32 });
+    assert.equal(pw.length, 32);
+    // 1 batched Uint32Array call (at most 2 on extreme rejection luck) instead of ~64+ calls.
+    assert.ok(calls <= 2, `Expected batched getRandomValues (<=2 calls), got ${calls}`);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis.crypto, 'getRandomValues', descriptor);
+    else delete globalThis.crypto.getRandomValues;
+  }
+});
