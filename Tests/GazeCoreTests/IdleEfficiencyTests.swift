@@ -1070,3 +1070,40 @@ extension IdleEfficiencyTests {
 		#expect(defaultsWriteNotifications == 3)
 	}
 }
+
+// MARK: - LockoutManager Clean Unlock Fast Path
+
+extension IdleEfficiencyTests {
+	@Test func lockoutManagerRecordSuccessSkipsVaultWriteWhenAlreadyClean() {
+		var state = LockoutManager.State()
+		var loadCalls = 0
+		var saveCalls = 0
+		let lockout = LockoutManager(
+			load: {
+				loadCalls += 1
+				return state
+			},
+			save: { newState in
+				saveCalls += 1
+				state = newState
+			}
+		)
+		let loadsAfterInit = loadCalls
+		lockout.recordSuccess()
+		#expect(loadCalls == loadsAfterInit)
+		#expect(saveCalls == 0)
+
+		lockout.recordFailure()
+		let loadsAfterFailure = loadCalls
+		let savesAfterFailure = saveCalls
+		lockout.recordSuccess()
+		#expect(loadCalls > loadsAfterFailure)
+		#expect(saveCalls == savesAfterFailure + 1)
+
+		// Calling recordSuccess again when already cleared does not load or write again.
+		let loadsAfterClear = loadCalls
+		lockout.recordSuccess()
+		#expect(loadCalls == loadsAfterClear)
+		#expect(saveCalls == savesAfterFailure + 1)
+	}
+}

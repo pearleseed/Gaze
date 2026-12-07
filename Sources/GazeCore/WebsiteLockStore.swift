@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// When a locked website locks again after a face or owner unlock.
 public enum WebsiteLockRelockPolicy: String, CaseIterable, Codable, Sendable {
@@ -96,7 +97,15 @@ public final class WebsiteLockStore: @unchecked Sendable {
 		static let rulesRevision = "websiteLockRulesRevision"
 	}
 
+	private struct RulesCache: Sendable {
+		var revision: String?
+		var rules: [WebsiteLockRule] = []
+		var byHost: [String: WebsiteLockRule] = [:]
+		var decodeCount = 0
+	}
+
 	private let defaults: UserDefaults
+	private let cache = Mutex(RulesCache())
 
 	public init(defaults: UserDefaults = .standard) {
 		self.defaults = defaults
@@ -129,17 +138,28 @@ public final class WebsiteLockStore: @unchecked Sendable {
 		}
 	}
 
+	package var decodeCountForTesting: Int {
+		cache.withLock { $0.decodeCount }
+	}
+
 	public private(set) var rules: [WebsiteLockRule] {
 		get {
-			guard let data = defaults.data(forKey: Key.rules),
-				let decoded = try? JSONDecoder().decode([WebsiteLockRule].self, from: data)
-			else { return [] }
-			return decoded
+			withCachedState { $0.rules }
 		}
 		set {
 			let encoded = try? JSONEncoder().encode(newValue)
-			defaults.set(encoded, forKey: Key.rules)
-			bumpRulesRevision()
+			var byHost: [String: WebsiteLockRule] = [:]
+			byHost.reserveCapacity(newValue.count)
+			for rule in newValue where byHost[rule.host] == nil {
+				byHost[rule.host] = rule
+			}
+			cache.withLock { state in
+				defaults.set(encoded, forKey: Key.rules)
+				let nextRevision = bumpRulesRevision()
+				state.revision = nextRevision
+				state.rules = newValue
+				state.byHost = byHost
+			}
 		}
 	}
 
@@ -260,7 +280,7 @@ public final class WebsiteLockStore: @unchecked Sendable {
 
 	public func rule(forHost host: String) -> WebsiteLockRule? {
 		guard let normalized = Self.normalizeHost(host) else { return nil }
-		return rules.first { $0.host == normalized }
+		return withCachedState { $0.byHost[normalized] }
 	}
 
 	@discardableResult
@@ -287,6 +307,30 @@ public final class WebsiteLockStore: @unchecked Sendable {
 			return !newSet.isSubset(of: oldSet)
 		case (.none, _):
 			return false
+		}
+	}
+
+	private func withCachedState<T>(_ body: (RulesCache) -> T) -> T {
+		cache.withLock { state in
+			let revision = rulesRevision
+			if state.revision != revision {
+				let decoded: [WebsiteLockRule]
+				if let data = defaults.data(forKey: Key.rules) {
+					state.decodeCount += 1
+					decoded = (try? JSONDecoder().decode([WebsiteLockRule].self, from: data)) ?? []
+				} else {
+					decoded = []
+				}
+				var byHost: [String: WebsiteLockRule] = [:]
+				byHost.reserveCapacity(decoded.count)
+				for rule in decoded where byHost[rule.host] == nil {
+					byHost[rule.host] = rule
+				}
+				state.revision = revision
+				state.rules = decoded
+				state.byHost = byHost
+			}
+			return body(state)
 		}
 	}
 

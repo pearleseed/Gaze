@@ -52,7 +52,12 @@ package final class AppLockStateMachine {
 	/// Lazily expires time-based unlocks, so asking is what relocks an app
 	/// left in the background past the limit.
 	package func isUnlocked(_ bundleID: String, now: Date = Date()) -> Bool {
-		guard store.isLocked(bundleID), unlocked.contains(bundleID) else { return false }
+		guard store.isLocked(bundleID) else { return false }
+		return isUnlockedAssumingLocked(bundleID, now: now)
+	}
+
+	private func isUnlockedAssumingLocked(_ bundleID: String, now: Date) -> Bool {
+		guard unlocked.contains(bundleID) else { return false }
 		switch store.relockPolicy {
 		case .afterQuit, .everyTime:
 			return true
@@ -71,7 +76,7 @@ package final class AppLockStateMachine {
 	package func needsShield(_ bundleID: String, now: Date = Date()) -> Bool {
 		guard store.isLocked(bundleID) else { return false }
 		if let at = unlockedAt[bundleID], now >= at, now.timeIntervalSince(at) < Self.unlockGrace { return false }
-		return !isUnlocked(bundleID, now: now)
+		return !isUnlockedAssumingLocked(bundleID, now: now)
 	}
 
 	// MARK: - Face misses

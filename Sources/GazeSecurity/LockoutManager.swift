@@ -139,6 +139,7 @@ package final class LockoutManager {
 
 	/// Records a match. Only ever called after a successful unlock.
 	package func recordSuccess() {
+		guard state.consecutiveFailures > 0, !isLockedOut else { return }
 		withWriteLock {
 			guard refreshAndMayAttempt(), state.consecutiveFailures > 0 else { return }
 			state = State()

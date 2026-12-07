@@ -435,4 +435,36 @@ struct AppLockTests {
 		status.phase = .locked
 		#expect(status.shouldAnimateMark == false)
 	}
+
+	@Test func appLockStoreCachesLockedBundleIDsAndInvalidatesOnExternalDefaultsChange() throws {
+		let suiteName = "com.pearleseed.Gaze.AppLockTests.\(UUID().uuidString)"
+		let groupName = suiteName + ".group"
+		let defaults = try #require(UserDefaults(suiteName: suiteName))
+		let group = try #require(UserDefaults(suiteName: groupName))
+		defaults.removePersistentDomain(forName: suiteName)
+		group.removePersistentDomain(forName: groupName)
+		defer {
+			defaults.removePersistentDomain(forName: suiteName)
+			group.removePersistentDomain(forName: groupName)
+		}
+
+		let store = AppLockStore(defaults: defaults, groupDefaults: group)
+		#expect(store.add(Self.lockedApp))
+		let readsAfterAdd = store.defaultsReadCountForTesting
+
+		// Repeated lookups hit the in-memory Set cache without re-reading UserDefaults.
+		#expect(store.isLocked(Self.lockedApp))
+		#expect(!store.isLocked(Self.freeApp))
+		#expect(store.lockedBundleIDs == [Self.lockedApp])
+		#expect(store.defaultsReadCountForTesting == readsAfterAdd)
+
+		// External UserDefaults write invalidates the cache via UserDefaults.didChangeNotification.
+		defaults.set([Self.lockedApp, Self.freeApp], forKey: "appLockLockedApps")
+		#expect(store.isLocked(Self.freeApp))
+		#expect(store.defaultsReadCountForTesting == readsAfterAdd + 1)
+
+		// Subsequent lookup stays cached.
+		#expect(store.isLocked(Self.lockedApp))
+		#expect(store.defaultsReadCountForTesting == readsAfterAdd + 1)
+	}
 }

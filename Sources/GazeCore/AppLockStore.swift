@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 /// When a locked app locks again after a successful unlock.
 ///
@@ -58,8 +59,19 @@ public final class AppLockStore {
 		static let isEnabled = "appLockEnabled"
 	}
 
+	private struct CacheState: Sendable {
+		var lockedBundleIDs: Set<String>?
+		var readCount = 0
+	}
+
+	private final class CacheBox: Sendable {
+		let state = Mutex(CacheState())
+	}
+
 	private let defaults: UserDefaults
 	private let groupDefaults: UserDefaults?
+	private let cache = CacheBox()
+	private let defaultsObserver: any NSObjectProtocol
 
 	public init(
 		defaults: UserDefaults = .standard,
@@ -75,18 +87,45 @@ public final class AppLockStore {
 		{
 			defaults.set(shared, forKey: Key.lockedApps)
 		}
+		let cache = self.cache
+		defaultsObserver = NotificationCenter.default.addObserver(
+			forName: UserDefaults.didChangeNotification,
+			object: nil,
+			queue: nil
+		) { _ in
+			cache.state.withLock { $0.lockedBundleIDs = nil }
+		}
+	}
+
+	deinit {
+		NotificationCenter.default.removeObserver(defaultsObserver)
+	}
+
+	package var defaultsReadCountForTesting: Int {
+		cache.state.withLock { $0.readCount }
 	}
 
 	/// Every locked bundle ID, never including the never-lockable list.
 	public var lockedBundleIDs: Set<String> {
 		get {
-			let stored = defaults.stringArray(forKey: Key.lockedApps) ?? []
-			return Set(stored).subtracting(Self.neverLockable)
+			cache.state.withLock { state in
+				if let cached = state.lockedBundleIDs {
+					return cached
+				}
+				state.readCount += 1
+				let stored = defaults.stringArray(forKey: Key.lockedApps) ?? []
+				let resolved = Set(stored).subtracting(Self.neverLockable)
+				state.lockedBundleIDs = resolved
+				return resolved
+			}
 		}
 		set {
 			let sorted = Array(Set(newValue).subtracting(Self.neverLockable)).sorted()
 			defaults.set(sorted, forKey: Key.lockedApps)
 			groupDefaults?.set(sorted, forKey: Key.lockedApps)
+			cache.state.withLock { state in
+				state.lockedBundleIDs = Set(sorted)
+			}
 		}
 	}
 

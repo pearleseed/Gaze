@@ -191,4 +191,23 @@ struct WebsiteLockStoreTests {
 		#expect(!WebsiteLockStore.isWeakening(from: anyFaceNil, to: anyFaceEmpty))
 		#expect(!WebsiteLockStore.isWeakening(from: anyFaceEmpty, to: anyFaceNil))
 	}
+
+	@Test func websiteLockStoreCachesDecodedRulesPerRevisionAndInvalidatesAcrossInstances() throws {
+		let (defaults, suite) = try makeIsolatedDefaults()
+		defer { defaults.removePersistentDomain(forName: suite) }
+
+		let reader = WebsiteLockStore(defaults: defaults)
+		let writer = WebsiteLockStore(defaults: defaults)
+		writer.add(host: "bank.example.com", allowedFaceIDs: nil, relockPolicy: .everyTime)
+
+		_ = reader.rule(forHost: "bank.example.com")
+		_ = reader.rules
+		_ = reader.rule(forHost: "bank.example.com")
+		#expect(reader.decodeCountForTesting == 1)
+
+		// External mutation bumps rulesRevision -> reader immediately invalidates and re-decodes once.
+		writer.add(host: "mail.example.com", allowedFaceIDs: nil, relockPolicy: .afterFiveMinutes)
+		#expect(reader.rule(forHost: "mail.example.com") != nil)
+		#expect(reader.decodeCountForTesting == 2)
+	}
 }
