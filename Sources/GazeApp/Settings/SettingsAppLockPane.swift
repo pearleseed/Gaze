@@ -14,10 +14,19 @@ struct SettingsAppLockPane: View {
 	let enrollment: FaceEnrollmentStore
 	let highlightedSection: String?
 
+	@State private var metadataCache = AppLockMetadataCache()
+	@State private var swipePool = SwipeScrollMonitorPool()
+	@State private var metadataRefreshRevision = 0
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	var body: some View {
-		appLockSection.settingsDestination("appLockSection", highlightedSection: highlightedSection)
+		let _ = metadataRefreshRevision
+		appLockSection
+			.settingsDestination("appLockSection", highlightedSection: highlightedSection)
+			.onAppear { refreshMetadataCache() }
+			.onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+				refreshMetadataCache()
+			}
 		appLockListSection.settingsDestination("appLockListSection", highlightedSection: highlightedSection)
 		appLockOptionsSection.settingsDestination("appLockOptionsSection", highlightedSection: highlightedSection)
 		SettingsWebsiteLockSection(enrollment: enrollment)
@@ -92,15 +101,12 @@ struct SettingsAppLockPane: View {
 
 	/// Apps people usually want private, that are installed and not locked yet.
 	private var suggestedApps: [String] {
-		let candidates = [
-			"com.apple.MobileSMS", "com.apple.Photos", "com.apple.Notes", "com.apple.mail",
-			"net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.whispersystems.signal-desktop",
-			"com.hnc.Discord", "com.apple.iCal", "com.apple.Passwords",
-		]
-		return candidates.filter { id in
-			!lockedApps.contains(id) && NSWorkspace.shared.urlForApplication(withBundleIdentifier: id) != nil
-		}
-		.prefix(5).map { $0 }
+		metadataCache.suggestedApps(excluding: lockedApps)
+	}
+
+	private func refreshMetadataCache() {
+		metadataCache.invalidate()
+		metadataRefreshRevision &+= 1
 	}
 
 	private func lockSuggestedApp(_ bundleID: String) {
@@ -114,7 +120,7 @@ struct SettingsAppLockPane: View {
 		guard appLockEnabled else { return "Turn on to have apps ask for your face before they open" }
 		switch lockedApps.count {
 		case 0: return "Add apps that should ask for your face"
-		case 1: return "\(Self.appName(for: lockedApps[0])) asks for your face before it opens"
+		case 1: return "\(metadataCache.appName(for: lockedApps[0])) asks for your face before it opens"
 		default: return "\(lockedApps.count) apps ask for your face before they open"
 		}
 	}
@@ -146,10 +152,12 @@ struct SettingsAppLockPane: View {
 			} else {
 				ForEach(Array(lockedApps.enumerated()), id: \.element) { index, bundleID in
 					if index > 0 { RowDivider() }
+					let appName = metadataCache.appName(for: bundleID)
 					TrackpadSwipeToRemove(
+						swipePool: swipePool,
 						onRemove: { removeLockedApp(bundleID) },
 						content: {
-							SettingRow(title: Self.appName(for: bundleID), portrait: Self.appIcon(for: bundleID)) {
+							SettingRow(title: appName, portrait: metadataCache.appIcon(for: bundleID)) {
 								Button {
 									removeLockedApp(bundleID)
 								} label: {
@@ -160,13 +168,13 @@ struct SettingsAppLockPane: View {
 										.contentShape(Circle())
 								}
 								.buttonStyle(.plain)
-								.help("Remove \(Self.appName(for: bundleID))")
-								.accessibilityLabel("Remove \(Self.appName(for: bundleID))")
+								.help("Remove \(appName)")
+								.accessibilityLabel("Remove \(appName)")
 							}
 						}
 					)
 					.contextMenu {
-						Button("Remove \(Self.appName(for: bundleID))", role: .destructive) {
+						Button("Remove \(appName)", role: .destructive) {
 							removeLockedApp(bundleID)
 						}
 					}
@@ -202,14 +210,15 @@ struct SettingsAppLockPane: View {
 					.foregroundStyle(Theme.secondaryLabel)
 				HStack(spacing: 8) {
 					ForEach(suggestedApps, id: \.self) { bundleID in
+						let appName = metadataCache.appName(for: bundleID)
 						Button {
 							lockSuggestedApp(bundleID)
 						} label: {
 							HStack(spacing: 6) {
-								if let icon = Self.appIcon(for: bundleID) {
+								if let icon = metadataCache.appIcon(for: bundleID) {
 									Image(nsImage: icon).resizable().interpolation(.high).frame(width: 18, height: 18)
 								}
-								Text(Self.appName(for: bundleID)).font(.system(size: 12, weight: .medium))
+								Text(appName).font(.system(size: 12, weight: .medium))
 								Image(systemName: "plus").font(.system(size: 10, weight: .semibold))
 									.foregroundStyle(Theme.secondaryLabel)
 							}
@@ -218,8 +227,8 @@ struct SettingsAppLockPane: View {
 							.contentShape(Capsule())
 						}
 						.buttonStyle(.plain)
-						.help("Lock \(Self.appName(for: bundleID))")
-						.accessibilityLabel("Lock \(Self.appName(for: bundleID))")
+						.help("Lock \(appName)")
+						.accessibilityLabel("Lock \(appName)")
 					}
 				}
 			}
@@ -338,16 +347,6 @@ struct SettingsAppLockPane: View {
 		}
 	}
 
-	private static func appName(for bundleID: String) -> String {
-		guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return bundleID }
-		let stripped = (FileManager.default.displayName(atPath: url.path) as NSString).deletingPathExtension
-		return stripped.isEmpty ? bundleID : stripped
-	}
-
-	private static func appIcon(for bundleID: String) -> NSImage? {
-		guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-		return NSWorkspace.shared.icon(forFile: url.path)
-	}
 }
 
 /// A row you can two-finger swipe left on the trackpad to reveal Remove, like Mail and
@@ -357,6 +356,7 @@ struct SettingsAppLockPane: View {
 /// swipe actions live, so this reads the trackpad's scroll events itself: only horizontal
 /// swipes that start over the row are taken; vertical scrolling passes through untouched.
 private struct TrackpadSwipeToRemove<Content: View>: View {
+	let swipePool: SwipeScrollMonitorPool
 	let onRemove: () -> Void
 	@ViewBuilder let content: Content
 
@@ -365,7 +365,7 @@ private struct TrackpadSwipeToRemove<Content: View>: View {
 	@State private var tracking = false
 	/// The flick that follows a swipe belongs to the swipe, not to the page.
 	@State private var swallowMomentum = false
-	@State private var monitor: Any?
+	@State private var monitorToken: UUID?
 	@Environment(\.accessibilityReduceMotion) private var reduceMotion
 
 	private static var reveal: CGFloat { 88 }
@@ -414,40 +414,48 @@ private struct TrackpadSwipeToRemove<Content: View>: View {
 	}
 
 	private func install() {
-		guard monitor == nil else { return }
-		monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-			// Trackpad gestures have phases; a mouse wheel doesn't, and is left alone.
-			if event.phase == .began {
-				tracking = hovering && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
-			}
-			if !event.momentumPhase.isEmpty {
-				guard swallowMomentum else { return event }
-				if event.momentumPhase == .ended { swallowMomentum = false }
-				return nil
-			}
-			guard tracking else { return event }
-			let wasPast = offset <= -Self.removeDistance
-			offset = min(0, max(-Self.removeDistance - 40, offset + event.scrollingDeltaX))
-			// A tap under the fingers as the swipe crosses into "remove", like Mail.
-			if wasPast != (offset <= -Self.removeDistance) {
-				NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
-			}
-			if event.phase == .ended || event.phase == .cancelled {
-				tracking = false
-				swallowMomentum = true
-				if offset <= -Self.removeDistance {
-					settle(to: 0)
-					onRemove()
-				} else {
-					settle(to: offset < -Self.reveal / 2 ? -Self.reveal : 0)
-				}
-			}
-			return nil
+		guard monitorToken == nil else { return }
+		monitorToken = swipePool.register { event in
+			handleScrollEvent(event)
 		}
 	}
 
 	private func uninstall() {
-		if let monitor { NSEvent.removeMonitor(monitor) }
-		monitor = nil
+		if let monitorToken {
+			swipePool.unregister(monitorToken)
+		}
+		monitorToken = nil
+		tracking = false
+		swallowMomentum = false
+	}
+
+	private func handleScrollEvent(_ event: NSEvent) -> Bool {
+		// Trackpad gestures have phases; a mouse wheel doesn't, and is left alone.
+		if event.phase == .began {
+			tracking = hovering && abs(event.scrollingDeltaX) > abs(event.scrollingDeltaY)
+		}
+		if !event.momentumPhase.isEmpty {
+			guard swallowMomentum else { return false }
+			if event.momentumPhase == .ended { swallowMomentum = false }
+			return true
+		}
+		guard tracking else { return false }
+		let wasPast = offset <= -Self.removeDistance
+		offset = min(0, max(-Self.removeDistance - 40, offset + event.scrollingDeltaX))
+		// A tap under the fingers as the swipe crosses into "remove", like Mail.
+		if wasPast != (offset <= -Self.removeDistance) {
+			NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
+		}
+		if event.phase == .ended || event.phase == .cancelled {
+			tracking = false
+			swallowMomentum = true
+			if offset <= -Self.removeDistance {
+				settle(to: 0)
+				onRemove()
+			} else {
+				settle(to: offset < -Self.reveal / 2 ? -Self.reveal : 0)
+			}
+		}
+		return true
 	}
 }
