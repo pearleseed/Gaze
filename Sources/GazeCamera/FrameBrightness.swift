@@ -85,63 +85,49 @@ public enum FrameBrightness {
 	}
 
 	private static func meanOfPlane0(_ pixelBuffer: CVPixelBuffer) -> Float? {
-		guard
-			let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0),
-			CVPixelBufferGetWidthOfPlane(pixelBuffer, 0) > 0,
-			CVPixelBufferGetHeightOfPlane(pixelBuffer, 0) > 0
-		else { return nil }
-
+		guard let base = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0) else { return nil }
 		let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
 		let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
 		let rowBytes = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-
-		let rowStride = max(1, height / 64)
-		let columnStride = max(1, width / 64)
-		var sum: UInt64 = 0
-		var count: UInt64 = 0
-		for row in stride(from: 0, to: height, by: rowStride) {
-			let rowBase = base.advanced(by: row * rowBytes)
-			for column in stride(from: 0, to: width, by: columnStride) {
-				sum += UInt64(rowBase.load(fromByteOffset: column, as: UInt8.self))
-				count += 1
-			}
-		}
-		guard count > 0 else { return nil }
-		return Float(sum) / Float(count) / 255
+		guard width > 0, height > 0, rowBytes >= width else { return nil }
+		return sampledMean(base, width: width, height: height, rowBytes: rowBytes, pixelBytes: 1)
 	}
 
-	/// 32BGRA and other packed formats: average the colour bytes of sampled pixels.
 	private static func meanOfPacked(_ pixelBuffer: CVPixelBuffer) -> Float? {
-		guard
-			let base = CVPixelBufferGetBaseAddress(pixelBuffer),
-			CVPixelBufferGetWidth(pixelBuffer) > 0,
-			CVPixelBufferGetHeight(pixelBuffer) > 0
-		else { return nil }
-
+		guard let base = CVPixelBufferGetBaseAddress(pixelBuffer) else { return nil }
 		let width = CVPixelBufferGetWidth(pixelBuffer)
 		let height = CVPixelBufferGetHeight(pixelBuffer)
 		let rowBytes = CVPixelBufferGetBytesPerRow(pixelBuffer)
-		// `CVPixelBufferGetBytesPerPixel` is a C macro and is not imported; the
-		// row stride over a full-width row is the same number for the tight-packed
-		// camera formats this path exists for.
-		let bytesPerPixel = rowBytes / width
-		guard bytesPerPixel >= 3 else { return nil }
+		guard width > 0, height > 0 else { return nil }
+		// BGRA pixels are four bytes even when the row has alignment padding.
+		let pixelBytes = CVPixelBufferGetPixelFormatType(pixelBuffer) == kCVPixelFormatType_32BGRA
+			? 4 : rowBytes / width
+		guard pixelBytes >= 3, rowBytes / width >= pixelBytes else { return nil }
+		return sampledMean(base, width: width, height: height, rowBytes: rowBytes, pixelBytes: pixelBytes)
+	}
 
-		let rowStride = max(1, height / 64)
-		let columnStride = max(1, width / 64)
-		var sum: UInt64 = 0
-		var count: UInt64 = 0
-		for row in stride(from: 0, to: height, by: rowStride) {
-			let rowBase = base.advanced(by: row * rowBytes)
-			for column in stride(from: 0, to: width, by: columnStride) {
-				let pixel = rowBase.advanced(by: column * bytesPerPixel)
-				for channel in 0..<3 {
-					sum += UInt64(pixel.load(fromByteOffset: channel, as: UInt8.self))
-					count += 1
+	@inline(__always)
+	private static func sampledMean(
+		_ base: UnsafeRawPointer, width: Int, height: Int, rowBytes: Int, pixelBytes: Int
+	) -> Float {
+		let rowStep = max(1, height / 64)
+		let columnStep = max(1, width / 64)
+		let rows = 1 + (height - 1) / rowStep
+		let columns = 1 + (width - 1) / columnStep
+		let byteStep = columnStep * pixelBytes
+		let pixels = base.assumingMemoryBound(to: UInt8.self)
+		// At most 127 samples per axis, each contributing at most 3 * 255.
+		var sum = 0
+		for y in 0..<rows {
+			let row = pixels + y * rowStep * rowBytes
+			for x in 0..<columns {
+				let offset = x &* byteStep
+				sum &+= Int(row[offset])
+				if pixelBytes != 1 {
+					sum &+= Int(row[offset &+ 1]) &+ Int(row[offset &+ 2])
 				}
 			}
 		}
-		guard count > 0 else { return nil }
-		return Float(sum) / Float(count) / 255
+		return Float(sum) / Float(rows * columns * (pixelBytes == 1 ? 1 : 3)) / 255
 	}
 }

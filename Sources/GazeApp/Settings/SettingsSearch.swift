@@ -1,8 +1,9 @@
 import Foundation
+import Synchronization
 
 /// One searchable row in Settings.
 ///
-/// Foundation-only on purpose: the matching logic is compiled unchanged into a
+/// Independent of the app on purpose: the matching logic is compiled unchanged into a
 /// small regression harness, so it must not import SwiftUI or touch preferences,
 /// the keychain, the camera, enrolment or any security state. A result only
 /// *navigates* — SettingsView maps `pane` back through `SettingsPane(rawValue:)`
@@ -346,19 +347,29 @@ struct SettingsSearchItem: Identifiable, Hashable, Sendable {
 		),
 	]
 
+	// Keep only the current locale's index. Queries never enter the cache.
+	private static let index = Mutex((locale: Locale?.none, rows: [String]()))
+
 	/// Matches in declared order. The query is trimmed, folded for case and
 	/// diacritics, and split on whitespace; every token must appear somewhere
 	/// in the item's title, subtitle or keywords. Blank queries match nothing.
-	static func results(for query: String) -> [SettingsSearchItem] {
+	static func results(for query: String, locale: Locale = .current) -> [SettingsSearchItem] {
+		func normalized(_ text: String) -> String {
+			text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
+		}
 		let tokens = normalized(query).split(whereSeparator: \.isWhitespace).map(String.init)
 		guard !tokens.isEmpty else { return [] }
-		return all.filter { item in
-			let haystack = normalized(([item.title, item.subtitle] + item.keywords).joined(separator: " "))
-			return tokens.allSatisfy { haystack.contains($0) }
+		let rows = index.withLock { cache in
+			if cache.locale != locale {
+				cache.rows = all.map { item in
+					normalized(([item.title, item.subtitle] + item.keywords).joined(separator: " "))
+				}
+				cache.locale = locale
+			}
+			return cache.rows
 		}
-	}
-
-	private static func normalized(_ text: String) -> String {
-		text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: .current)
+		return zip(all, rows).compactMap { item, text in
+			tokens.allSatisfy { text.contains($0) } ? item : nil
+		}
 	}
 }

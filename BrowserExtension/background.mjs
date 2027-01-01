@@ -814,6 +814,32 @@ export function createLockController(chromeApi, broker, options = {}) {
     );
   }
 
+  async function findTabsByOrigin(origins) {
+    const groups = new Map();
+    for (const raw of origins) {
+      const origin = siteOrigin(raw);
+      if (origin && !groups.has(origin)) groups.set(origin, []);
+    }
+    if (!groups.size || !chromeApi.tabs?.query) return groups;
+
+    if (groups.size > 1) {
+      const url = Array.from(groups.keys(), originPattern);
+      const tabs = await chromeApi.tabs.query({ url }).catch(() => null);
+      // A hidden URL can't be assigned to one of several origins. Retry the
+      // individual patterns in that case, or if the browser rejected the batch.
+      if (tabs && tabs.every(tab => typeof tab?.url === 'string')) {
+        for (const tab of tabs) {
+          if (isValidTabId(tab.id)) groups.get(siteOrigin(tab.url))?.push(tab);
+        }
+        return groups;
+      }
+    }
+    for (const origin of groups.keys()) {
+      groups.set(origin, await findTabsForOrigin(origin));
+    }
+    return groups;
+  }
+
   async function refreshBadgeForTab(tab, stateSnapshot = null) {
     if (!tab || !isValidTabId(tab.id)) return;
     if (typeof updateBadgeForTab === 'function') {
@@ -862,10 +888,8 @@ export function createLockController(chromeApi, broker, options = {}) {
     if (!Array.isArray(origins) || origins.length === 0) return;
     const resolvedState = stateSnapshot ?? await readLockSession();
     const seenTabIds = new Set();
-    for (const rawOrigin of origins) {
-      const origin = siteOrigin(rawOrigin);
-      if (!origin) continue;
-      const tabs = await findTabsForOrigin(origin);
+    const groups = await findTabsByOrigin(origins);
+    for (const tabs of groups.values()) {
       for (const tab of tabs) {
         if (seenTabIds.has(tab.id)) continue;
         seenTabIds.add(tab.id);
@@ -888,14 +912,16 @@ export function createLockController(chromeApi, broker, options = {}) {
       if (!allowInjectFallback || !chromeApi.scripting?.executeScript) return;
       const granted = await getGrantedOriginsSet();
       if (!hasOriginPermission(granted, originPattern(origin))) return;
+      // The tab may have navigated while earlier relock messages were in flight.
+      const current = await chromeApi.tabs.get(tabId).catch(() => null);
+      if (siteOrigin(current?.url) !== origin) return;
       await chromeApi.scripting.executeScript({ target: { tabId }, files: ['shield.js'] }).catch(() => {});
     }
   }
 
   async function sendRelockForOrigins(origins, { allowInjectFallback = true } = {}) {
-    const uniqueOrigins = [...new Set(origins.map(siteOrigin).filter(Boolean))];
-    for (const origin of uniqueOrigins) {
-      const tabs = await findTabsForOrigin(origin);
+    const groups = await findTabsByOrigin(origins);
+    for (const [origin, tabs] of groups) {
       for (const tab of tabs) {
         await sendRelockToTab(tab.id, origin, { allowInjectFallback });
       }
@@ -1312,35 +1338,19 @@ export function createLockController(chromeApi, broker, options = {}) {
     const state = await readLockSession();
     const leases = Object.values(state.siteLeases);
     const hasEveryTime = leases.some(lease => lease?.relockPolicy === 'everyTime' && lease.tabId === tabId);
-    const onTabCloseOrigins = [
-      ...new Set(leases.filter(lease => lease?.relockPolicy === 'onTabClose').map(lease => lease.origin)),
-    ];
+    const onTabCloseOrigins = leases.filter(lease => lease?.relockPolicy === 'onTabClose').map(lease => lease.origin);
     if (!hasEveryTime && onTabCloseOrigins.length === 0) return;
 
-    const revokedSet = new Set(
-      leasesToRevokeOnTabClose(leases, {
-        closedTabId: tabId,
-        closedOrigin: null,
-        remainingTabCountForOrigin: 1,
-      }),
-    );
-
-    for (const origin of onTabCloseOrigins) {
-      const openForOrigin = await findTabsForOrigin(origin);
-      const remainingTabCountForOrigin = openForOrigin.filter(tab => tab.id !== tabId).length;
-      for (const key of leasesToRevokeOnTabClose(leases, {
-        closedTabId: tabId,
-        closedOrigin: origin,
-        remainingTabCountForOrigin,
-      })) {
-        revokedSet.add(key);
-      }
+    const groups = await findTabsByOrigin(onTabCloseOrigins);
+    const closedOrigins = new Set();
+    for (const [origin, tabs] of groups) {
+      if (!tabs.some(tab => tab.id !== tabId)) closedOrigins.add(origin);
     }
-
-    if (revokedSet.size === 0) return;
+    const revoked = leasesToRevokeOnTabClose(leases, { closedTabId: tabId, closedOrigins });
+    if (revoked.length === 0) return;
 
     const nextLeases = { ...state.siteLeases };
-    for (const key of revokedSet) {
+    for (const key of revoked) {
       delete nextLeases[key];
     }
     await writeLockSession({ siteLeases: nextLeases });

@@ -195,6 +195,19 @@ test('onTabClose leases are origin-scoped and persist until the last tab for tha
   );
 });
 
+test('a batch of closed origins revokes only their onTabClose leases and the closed tab', () => {
+  const make = (origin, relockPolicy, tabId) => createLease({ origin, relockPolicy, tabId, lockEpoch: 'e1' });
+  const a = 'https://a.example.com';
+  const b = 'https://b.example.com';
+  const leases = [
+    make(a, 'onTabClose'), make(b, 'onTabClose'), make('https://c.example.com', 'onTabClose'),
+    make(a, 'everyTime', 10), make(b, 'everyTime', 11), make(a, 'afterFiveMinutes'),
+  ];
+  assert.deepEqual(leasesToRevokeOnTabClose(leases, {
+    closedTabId: 10, closedOrigins: new Set([a, b]),
+  }), [a, b, `${a}#10`]);
+});
+
 test('leasesToRevokeOnTabClose revokes everyTime for the closed tab and keeps timed leases alive', () => {
   const everyTime = createLease({
     origin: 'https://mail.google.com',

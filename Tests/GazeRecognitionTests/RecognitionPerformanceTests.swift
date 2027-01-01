@@ -12,6 +12,10 @@ import Vision
 
 @testable import GazeRecognition
 
+private let embeddingModelURL = URL(fileURLWithPath: #filePath)
+	.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+	.appendingPathComponent("Resources/FaceEmbedding.mlmodelc")
+
 private struct StubEmbedder: FaceEmbedder {
 	let identifier = "coreml:test"
 	let usesCosineSimilarity = true
@@ -25,7 +29,7 @@ private struct StubEmbedder: FaceEmbedder {
 
 private final class ConditionalStubEmbedder: FaceEmbedder {
 	enum Call: Equatable {
-		case full, upper, combinedFull, combinedUpper, similarity
+		case full, upper, combinedFull, combinedUpper, enrollmentPair, similarity
 	}
 
 	let identifier = "coreml:test"
@@ -47,6 +51,11 @@ private final class ConditionalStubEmbedder: FaceEmbedder {
 	func embedUpperFace(_ sample: FaceSample) -> Faceprint? {
 		calls.withLock { $0.append(.upper) }
 		return upper
+	}
+
+	func embedBoth(_ sample: FaceSample) -> (full: Faceprint?, upper: Faceprint?) {
+		calls.withLock { $0.append(.enrollmentPair) }
+		return (full, upper)
 	}
 
 	func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
@@ -335,6 +344,60 @@ struct FaceAlignerRenderingTests {
 
 @Suite("Recognition & Core ML Performance")
 struct RecognitionPerformanceTests {
+	@Test @MainActor func livenessMeasurementsMatchLandmarkExtrema() throws {
+		let landmarks = try makeStubLandmarks(
+			pixelBuffer: makePixelBuffer(width: 640, height: 480),
+			boundingBox: CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.55))
+		let left = try #require(landmarks.leftEye?.normalizedPoints)
+		let right = try #require(landmarks.rightEye?.normalizedPoints)
+		let lips = try #require(landmarks.innerLips?.normalizedPoints)
+		func aspect(_ points: [CGPoint]) -> Float {
+			let xs = points.map(\.x)
+			let ys = points.map(\.y)
+			return Float((ys.max()! - ys.min()!) / (xs.max()! - xs.min()!))
+		}
+		func shift(_ eye: [CGPoint], _ pupil: [CGPoint]) -> Double {
+			let xs = eye.map(\.x)
+			let x = pupil.map(\.x).reduce(0, +) / Double(pupil.count)
+			return (x - (xs.min()! + xs.max()!) / 2) / (xs.max()! - xs.min()!)
+		}
+		let leftShift = shift(left, try #require(landmarks.leftPupil?.normalizedPoints))
+		let rightShift = shift(right, try #require(landmarks.rightPupil?.normalizedPoints))
+		#expect(LivenessChallenge.eyeOpenness(landmarks) == max(aspect(left), aspect(right)))
+		#expect(LivenessChallenge.mouthOpenness(landmarks) == aspect(lips))
+		#expect(LivenessChallenge.gazeOffset(landmarks) == (leftShift + rightShift) / 2)
+	}
+
+	@Test func pupilCentroidWeightsEveryPixelTiedAtCutoff() throws {
+		let buffer = try makePixelBuffer(width: 32, height: 16, fillByte: 180)
+		try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+		let stride = CVPixelBufferGetBytesPerRow(buffer)
+		let base = CVPixelBufferGetBaseAddress(buffer)!
+		for row in 0..<16 {
+			memset(base + row * stride + 4 * 6, 10, 2 * 4)
+			memset(base + row * stride + 4 * 16, 30, 4 * 4)
+		}
+		CVPixelBufferUnlockBaseAddress(buffer, [])
+		let outline = [CGPoint(x: 4, y: 0), CGPoint(x: 28, y: 0), CGPoint(x: 28, y: 16), CGPoint(x: 4, y: 16)]
+		let actual = try #require(PupilLocator.offset(inEye: outline, pixelBuffer: buffer))
+		let centroid = (6.5 * 2 * 21 + 17.5 * 4) / (2 * 21 + 4)
+		#expect(actual == (centroid - 16) / 24)
+	}
+
+	@Test(arguments: [17, 112])
+	func tensorMatchesScalarRGBOnEveryRow(side: Int) throws {
+		let crop = try makeGradientBGRACrop(side: side)
+		let scratch = try #require(CoreMLEmbedder.TensorScratch(side: side))
+		let input = try cropPixels(crop)
+		let expected = [2, 1, 0].flatMap { channel in
+			stride(from: channel, to: input.count, by: 4).map { (Float(input[$0]) - 127.5) / 128 }
+		}
+		let tensor = try #require(CoreMLEmbedder.fillTensor(from: crop, into: scratch))
+		let actual = CoreMLEmbedder.extractFloats(from: tensor)
+		#expect(actual.count == expected.count)
+		#expect(zip(actual, expected).allSatisfy { $0.bitPattern == $1.bitPattern })
+	}
+
 	@Test(arguments: [kCVPixelFormatType_420YpCbCr8BiPlanarFullRange, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange])
 	func pupilLocatorMatchesPackedLumaOnConcaveOutline(format: OSType) throws {
 		let width = 62
@@ -600,6 +663,93 @@ struct RecognitionPerformanceTests {
 		#expect(zip(actual, scalar).allSatisfy { $0.bitPattern == $1.bitPattern })
 	}
 
+	@Test func enrollmentDispatchesPairThroughAdjustedEmbedder() throws {
+		let sample = FaceSample(
+			landmarks: nil, boundingBox: .zero, pose: .zero, quality: 1,
+			hasQualityMeasurement: true, pixelBuffer: try makePixelBuffer(width: 32, height: 32))
+		let full = Faceprint(values: [1, 0], source: "coreml:test")
+		let upper = Faceprint(values: [0, 1], source: full.source)
+		let base = ConditionalStubEmbedder(full: full, upper: upper)
+		let embedder: any FaceEmbedder = AdjustedThresholdEmbedder(base: base, offset: 0.1)
+		let pair = embedder.embedBoth(sample)
+		#expect(pair.full == full && pair.upper == upper)
+		#expect(base.calls.withLock { $0 } == [.enrollmentPair])
+	}
+
+	@Test func enrollmentBatchRequiresExactParityAndDisablesOnFailure() {
+		let full = Faceprint(values: [1, 0], source: "fixture")
+		let upper = Faceprint(values: [0, 1], source: "fixture")
+		let changed = Faceprint(values: [0, Float(1).nextDown], source: "fixture")
+		var mode = CoreMLEmbedder.EnrollmentBatch.unchecked
+		var sequentialCalls = 0
+		func sequential() -> (Faceprint?, Faceprint?) {
+			sequentialCalls += 1
+			return (full, upper)
+		}
+		for _ in 0..<3 {
+			let result = mode.predict(batch: { (full, upper) }, sequential: sequential)
+			#expect(result.full == full && result.upper == upper)
+		}
+		#expect(sequentialCalls == 1)
+		let recovered = mode.predict(batch: { nil }, sequential: sequential)
+		#expect(recovered.full == full && recovered.upper == upper)
+		#expect(mode == .disabled)
+		for candidate in [(full, changed), (changed, upper), (upper, full)] {
+			mode = .unchecked
+			let reference = mode.predict(batch: { candidate }, sequential: sequential)
+			#expect(reference.full == full && reference.upper == upper)
+			#expect(mode == .disabled)
+			_ = mode.predict(batch: { Issue.record("Retried a disabled batch"); return nil }, sequential: sequential)
+		}
+		mode = .unchecked
+		let missing = mode.predict(batch: { (full, upper) }, sequential: { (nil, nil) })
+		#expect(missing.full == nil && missing.upper == nil && mode == .disabled)
+	}
+
+	@Test(.enabled(if: FileManager.default.fileExists(atPath: embeddingModelURL.path)))
+	func bundledEmbeddingPairsMatchSequentialVectorsAndDecisions() throws {
+		let model = try #require(CoreMLEmbedder(modelURL: embeddingModelURL))
+		let embedder: any FaceEmbedder = model
+		let buffer = try makeGradientBGRACrop(side: 256)
+		let landmarks = try makeStubLandmarks(
+			pixelBuffer: buffer, boundingBox: CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.55))
+		var previous: Faceprint?
+		var batchedPairs = 0
+		for index in 0..<16 {
+			let box = CGRect(
+				x: 0.1 + Double(index % 4) * 0.08, y: 0.12 + Double(index / 4) * 0.07,
+				width: 0.5, height: 0.55)
+			let sample = FaceSample(
+				landmarks: landmarks, boundingBox: box, pose: .zero, quality: 1,
+				hasQualityMeasurement: true, pixelBuffer: buffer)
+			let reference = embedder.embed(sample, alsoUpperIf: { _ in true })
+			let verified = model.enrollmentBatchForTesting == .verified
+			let pair = embedder.embedBoth(sample)
+			if verified && model.enrollmentBatchForTesting == .verified { batchedPairs += 1 }
+			let full = try #require(pair.full)
+			let upper = try #require(pair.upper)
+			#expect(full != previous && full != upper)
+			previous = full
+			for (candidate, original, threshold) in [
+				(full, reference.full, embedder.matchThreshold),
+				(upper, reference.upper, embedder.matchThreshold + 0.05),
+			] {
+				let expected = try #require(original)
+				#expect(candidate.source == expected.source && candidate.values.count == 512)
+				#expect(candidate.values.elementsEqual(expected.values) { $0.bitPattern == $1.bitPattern })
+				let opposite = Faceprint(values: expected.values.map { -$0 }, source: expected.source)
+				for template in [expected, opposite] {
+					let matcher = FaceTemplateMatcher(templates: [[template, template]], embedder: embedder)
+					let before = try #require(try matcher.bestMatch(to: expected))
+					let after = try #require(try matcher.bestMatch(to: candidate))
+					#expect(after.score.bitPattern == before.score.bitPattern)
+					#expect((after.score >= threshold) == (template == expected))
+				}
+			}
+		}
+		print("Bundled model parity checked 16 pairs, including \(batchedPairs) returned by batch inference.")
+	}
+
 	@Test(arguments: [true, false])
 	func unlockFrameEvaluatorTriesUpperOnlyForBelowThresholdFullScores(fullMatches: Bool) async throws {
 		let box = CGRect(x: 0.25, y: 0.2, width: 0.5, height: 0.6)
@@ -744,6 +894,8 @@ struct RecognitionPerformanceTests {
 			pixelBuffer: frameBuffer
 		)
 		#expect(embedder.embed(sample) == nil)
+		let pair = embedder.embedBoth(sample)
+		#expect(pair.full == nil && pair.upper == nil)
 	}
 
 	@Test func spoofDetectorInitDoesNotSynchronouslyLoadModel() throws {

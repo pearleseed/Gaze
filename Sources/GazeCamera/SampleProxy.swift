@@ -234,9 +234,30 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 		// (LockWatcher filters every candidate through FrameQuality.rejection before
 		// matching), so drop them before the landmark pass instead of analysing them.
 		let minFaceHeight = FrameQuality.minFaceHeight
-		return Array(
-			faces.filter { $0.boundingBox.height >= minFaceHeight }
-				.sorted { $0.boundingBox.area > $1.boundingBox.area }.prefix(maximumCandidates))
+		// With a single bystander, one comparison is enough.
+		if faces.count == 2 {
+			let first = faces[0].boundingBox
+			let second = faces[1].boundingBox
+			guard first.height >= minFaceHeight else {
+				return second.height >= minFaceHeight ? [faces[1]] : []
+			}
+			guard second.height >= minFaceHeight else { return [faces[0]] }
+			return second.width * second.height > first.width * first.height ? [faces[1], faces[0]] : faces
+		}
+		// Keep only the largest candidates. Insert after equal areas to preserve
+		// Vision's order when several faces tie at the cutoff.
+		var best: [(face: VNFaceObservation, area: CGFloat)] = []
+		best.reserveCapacity(maximumCandidates)
+		for face in faces {
+			let box = face.boundingBox
+			guard box.height >= minFaceHeight else { continue }
+			let area = box.width * box.height
+			let index = best.firstIndex { $0.area < area } ?? best.count
+			guard index < maximumCandidates else { continue }
+			if best.count == maximumCandidates { best.removeLast() }
+			best.insert((face, area), at: index)
+		}
+		return best.map(\.face)
 	}
 
 	package func captureOutput(
@@ -330,8 +351,4 @@ package final class SampleProxy: NSObject, AVCaptureVideoDataOutputSampleBufferD
 		primary.bystanders = Array(samples.dropFirst())
 		onOutput(.full(sample: primary, absence: nil, capturedAt: capturedAt))
 	}
-}
-
-extension CGRect {
-	fileprivate var area: CGFloat { width * height }
 }

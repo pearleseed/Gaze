@@ -23,7 +23,12 @@ package struct Faceprint: Codable, Sendable, Equatable {
 	}
 
 	package static func normalizedInPlace(_ values: inout [Float], source: String) -> Faceprint? {
-		guard !source.isEmpty, !values.isEmpty, values.allSatisfy(\.isFinite) else { return nil }
+		guard !source.isEmpty, !values.isEmpty else { return nil }
+		// After clearing the sign, every infinity and NaN sorts above all finite
+		// Float bit patterns. Integer max lets the compiler check lanes in parallel
+		// without a floating-point max silently discarding a NaN.
+		let largestMagnitude = values.reduce(UInt32.zero) { max($0, $1.magnitude.bitPattern) }
+		guard largestMagnitude < Float.infinity.bitPattern else { return nil }
 		let count = vDSP_Length(values.count)
 		var energy: Float = 0
 		vDSP_svesq(values, 1, &energy, count)
@@ -76,6 +81,8 @@ package protocol FaceEmbedder: Sendable {
 	func embed(_ sample: FaceSample) -> Faceprint?
 	/// The same face described by its upper half alone, for matching under a mask.
 	func embedUpperFace(_ sample: FaceSample) -> Faceprint?
+	/// Enrollment always requests both views. Unlock uses the conditional method below.
+	func embedBoth(_ sample: FaceSample) -> (full: Faceprint?, upper: Faceprint?)
 	/// Calls the predicate with a successful full print before embedding the upper face.
 	/// The predicate runs synchronously and should only inspect the full print.
 	func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
@@ -239,12 +246,44 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	/// and low-light validation are still required with the actual bundled weights.
 	package let matchThreshold: Float = 0.45
 
-	/// `@unchecked Sendable` for non-Sendable `MLModel`; Core ML predictions are synchronized
-	/// by `PredictionBox.mutex` (or isolated warm-up tensors) via `ModelSlot`.
-	private struct ValidatedModel: @unchecked Sendable {
+	/// Predictions, warm-up and the batch decision all run under `PredictionBox.mutex`.
+	/// Each residency load gets a fresh decision, including after memory pressure.
+	private final class ValidatedModel: @unchecked Sendable {
 		let model: MLModel
 		let inputName: String
 		let outputName: String
+		var enrollmentBatch = EnrollmentBatch.unchecked
+
+		init(model: MLModel, inputName: String, outputName: String) {
+			self.model = model
+			self.inputName = inputName
+			self.outputName = outputName
+		}
+	}
+
+	/// Only enable batching after the first pair matches both sequential prints
+	/// bit for bit on this model and device. Keep no reference to the prints.
+	enum EnrollmentBatch {
+		case unchecked, verified, disabled
+
+		mutating func predict(
+			batch: () -> (Faceprint, Faceprint)?,
+			sequential: () -> (Faceprint?, Faceprint?)
+		) -> (full: Faceprint?, upper: Faceprint?) {
+			guard self != .disabled else { return sequential() }
+			guard let pair = batch() else {
+				self = .disabled
+				return sequential()
+			}
+			if self == .verified { return pair }
+			let reference = sequential()
+			func identical(_ print: Faceprint, _ expected: Faceprint?) -> Bool {
+				guard let expected, print.source == expected.source else { return false }
+				return print.values.elementsEqual(expected.values) { $0.bitPattern == $1.bitPattern }
+			}
+			self = identical(pair.0, reference.0) && identical(pair.1, reference.1) ? .verified : .disabled
+			return reference
+		}
 	}
 
 	private let slot: ModelSlot<ValidatedModel>
@@ -252,6 +291,12 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	/// Core ML prediction executes inside `predictionBox.mutex`.
 	private let predictionBox: PredictionBox
 	private let side: Int
+
+	var enrollmentBatchForTesting: EnrollmentBatch? {
+		slot.ifLoaded { loaded in
+			predictionBox.mutex.withLock { _ in loaded.enrollmentBatch }
+		}
+	}
 
 	/// Expected side length of the bundled planar [1, 3, S, S] embedding model, validated
 	/// against the loaded `MLModel`'s actual description on first off-main load.
@@ -313,7 +358,9 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 				let input = try? MLDictionaryFeatureProvider(
 					dictionary: [loaded.inputName: MLFeatureValue(multiArray: tensor)])
 			else { return false }
-			return (try? loaded.model.prediction(from: input)) != nil
+			return predictionBox.mutex.withLock { _ in
+				(try? loaded.model.prediction(from: input)) != nil
+			}
 		}
 	}
 
@@ -335,11 +382,41 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 		-> (full: Faceprint?, upper: Faceprint?)
 	{
 		withPreparedTensor(for: sample) { tensor, loaded, input -> (full: Faceprint?, upper: Faceprint?)? in
-			guard let full = predict(loaded, from: input) else { return nil }
-			guard shouldComputeUpper(full) else { return (full, nil) }
-			Self.maskLowerTensorRowsForUpperFace(tensor, side: side)
-			return (full, predict(loaded, from: input))
+			predictSequentially(loaded, input: input, tensor: tensor, alsoUpperIf: shouldComputeUpper)
 		} ?? (nil, nil)
+	}
+
+	package func embedBoth(_ sample: FaceSample) -> (full: Faceprint?, upper: Faceprint?) {
+		withPreparedTensor(for: sample) { tensor, loaded, input in
+			loaded.enrollmentBatch.predict {
+				// The batch must own two distinct inputs for the duration of inference.
+				guard let masked = try? MLMultiArray(shape: tensor.shape, dataType: .float32) else { return nil }
+				tensor.transfer(to: masked)
+				Self.maskLowerTensorRowsForUpperFace(masked, side: side)
+				guard let upperInput = try? MLDictionaryFeatureProvider(
+					dictionary: [loaded.inputName: MLFeatureValue(multiArray: masked)])
+				else { return nil }
+				let batch = MLArrayBatchProvider(array: [input, upperInput])
+				guard let outputs = try? loaded.model.predictions(fromBatch: batch), outputs.count == 2,
+					let full = faceprint(from: outputs.features(at: 0), name: loaded.outputName),
+					let upper = faceprint(from: outputs.features(at: 1), name: loaded.outputName),
+					full.values.count == upper.values.count
+				else { return nil }
+				return (full, upper)
+			} sequential: {
+				predictSequentially(loaded, input: input, tensor: tensor, alsoUpperIf: { _ in true })
+			}
+		} ?? (nil, nil)
+	}
+
+	private func predictSequentially(
+		_ loaded: ValidatedModel, input: MLDictionaryFeatureProvider, tensor: MLMultiArray,
+		alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool
+	) -> (Faceprint?, Faceprint?) {
+		guard let full = predict(loaded, from: input) else { return (nil, nil) }
+		guard shouldComputeUpper(full) else { return (full, nil) }
+		Self.maskLowerTensorRowsForUpperFace(tensor, side: side)
+		return (full, predict(loaded, from: input))
 	}
 
 	private func withPreparedTensor<Output: Sendable>(
@@ -360,8 +437,12 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 	}
 
 	private func predict(_ loaded: ValidatedModel, from input: MLDictionaryFeatureProvider) -> Faceprint? {
-		guard let output = try? loaded.model.prediction(from: input),
-			let array = output.featureValue(for: loaded.outputName)?.multiArrayValue,
+		guard let output = try? loaded.model.prediction(from: input) else { return nil }
+		return faceprint(from: output, name: loaded.outputName)
+	}
+
+	private func faceprint(from output: any MLFeatureProvider, name: String) -> Faceprint? {
+		guard let array = output.featureValue(for: name)?.multiArrayValue,
 			(1...4096).contains(array.count)
 		else { return nil }
 		var values = Self.extractFloats(from: array)
@@ -483,31 +564,26 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 			data: base, height: vImagePixelCount(side), width: vImagePixelCount(side),
 			rowBytes: CVPixelBufferGetBytesPerRow(buffer))
 
-		// Split the interleaved bytes into planar R, G, B. vImage channel indices are
-		// positional: byte 0 = B, byte 1 = G, byte 2 = R, byte 3 = A.
-		let plane = scratch.plane
-		for (planeIndex, channel) in [2, 1, 0].enumerated() {
-			var dest = vImage_Buffer(
-				data: scratch.planar + planeIndex * plane,
-				height: vImagePixelCount(side), width: vImagePixelCount(side),
-				rowBytes: side)
-			guard
-				vImageExtractChannel_ARGB8888(&src, &dest, channel, vImage_Flags(kvImageNoFlags))
-					== kvImageNoError
-			else { return nil }
-		}
-
-		// All three planes are contiguous in both buffers.
-		let count = vDSP_Length(3 * plane)
-		var scale = Float(1.0 / 128.0)
-		var shift = Float(-127.5 / 128.0)
-		scratch.tensor.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
+		// vImage splits in byte order. Route B, G, R to planes 2, 1, 0 and
+		// discard alpha in the reusable fourth buffer. The endpoints make
+		// (max - min) / 255 exactly 1/128 for every channel.
+		let limit: Float = 127.5 / 128
+		let result = scratch.tensor.withUnsafeMutableBufferPointer(ofType: Float.self) { buffer, _ in
+			func destination(_ address: UnsafeMutablePointer<Float>) -> vImage_Buffer {
+				vImage_Buffer(
+					data: address, height: src.height, width: src.width,
+					rowBytes: side * MemoryLayout<Float>.stride)
+			}
 			let floats = buffer.baseAddress!
-			vDSP_vfltu8(scratch.planar, 1, floats, 1, count)
-			vDSP_vsmsa(floats, 1, &scale, &shift, floats, 1, count)
+			var blue = destination(floats + 2 * scratch.plane)
+			var green = destination(floats + scratch.plane)
+			var red = destination(floats)
+			var alpha = destination(scratch.alpha)
+			return vImageConvert_ARGB8888toPlanarF(
+				&src, &blue, &green, &red, &alpha,
+				[limit, limit, limit, limit], [-limit, -limit, -limit, -limit], vImage_Flags(kvImageNoFlags))
 		}
-
-		return scratch.tensor
+		return result == kvImageNoError ? scratch.tensor : nil
 	}
 
 	/// Reference-counted holder for the non-copyable `Synchronization.Mutex` so value copies
@@ -520,11 +596,11 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 		}
 	}
 
-	/// The input tensor, its feature provider and a byte buffer for the three RGB planes.
+	/// The input tensor, its feature provider and a discard plane for the unused alpha channel.
 	/// `@unchecked Sendable` because all shared access occurs inside `PredictionBox.mutex`.
 	final class TensorScratch: @unchecked Sendable {
 		let tensor: MLMultiArray
-		fileprivate let planar: UnsafeMutablePointer<UInt8>
+		fileprivate let alpha: UnsafeMutablePointer<Float>
 		fileprivate let plane: Int
 		fileprivate let side: Int
 		private var inputFeature: (name: String, provider: MLDictionaryFeatureProvider)?
@@ -536,7 +612,7 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 					shape: [1, 3, NSNumber(value: side), NSNumber(value: side)], dataType: .float32)
 			else { return nil }
 			self.tensor = tensor
-			self.planar = UnsafeMutablePointer<UInt8>.allocate(capacity: 3 * plane)
+			self.alpha = UnsafeMutablePointer<Float>.allocate(capacity: plane)
 			self.plane = plane
 			self.side = side
 		}
@@ -552,6 +628,6 @@ package struct CoreMLEmbedder: FaceEmbedder, Sendable {
 			return provider
 		}
 
-		deinit { planar.deallocate() }
+		deinit { alpha.deallocate() }
 	}
 }

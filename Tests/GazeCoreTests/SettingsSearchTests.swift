@@ -33,6 +33,23 @@ struct SettingsSearchTests {
 		#expect(SettingsSearchItem.results(for: "zxqvkj").isEmpty, "unknown query returns no results")
 	}
 
+	@Test func repeatedSearchMatchesFreshFoldingAcrossLocaleChanges() {
+		for identifier in ["en_US", "tr_TR", "en_US"] {
+			let locale = Locale(identifier: identifier)
+			func fold(_ text: String) -> String {
+				text.folding(options: [.diacriticInsensitive, .caseInsensitive], locale: locale)
+			}
+			for query in ["ıd", "ID", "  touch\tSTÖRED password", "face id", "notch", "İ", "unknownword"] {
+				let tokens = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
+				let expected = SettingsSearchItem.all.filter { item in
+					let text = fold(([item.title, item.subtitle] + item.keywords).joined(separator: " "))
+					return tokens.allSatisfy { text.contains($0) }
+				}
+				#expect(SettingsSearchItem.results(for: query, locale: locale) == expected)
+			}
+		}
+	}
+
 	@Test func requiredTopicQueriesAndEnrolmentDestination() throws {
 		#expect(ids(SettingsSearchItem.results(for: "password")).contains("password"))
 		let website = try #require(

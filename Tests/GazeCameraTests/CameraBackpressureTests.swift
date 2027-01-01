@@ -92,6 +92,56 @@ private func makeStubFaceSample() throws -> FaceSample {
 
 @Suite("Camera Backpressure & Presence-Only Pipeline")
 struct CameraBackpressureTests {
+	@Test func brightnessSkipsRowPaddingAndAlphaOnNarrowFrames() throws {
+		let width = 17
+		var result: CVPixelBuffer?
+		try #require(CVPixelBufferCreate(
+			kCFAllocatorDefault, width, 5, kCVPixelFormatType_32BGRA,
+			[kCVPixelBufferBytesPerRowAlignmentKey: 128] as CFDictionary, &result) == kCVReturnSuccess)
+		let buffer = try #require(result)
+		try #require(CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess)
+		let stride = CVPixelBufferGetBytesPerRow(buffer)
+		let base = CVPixelBufferGetBaseAddress(buffer)!.assumingMemoryBound(to: UInt8.self)
+		memset(base, 255, 5 * stride)
+		for y in 0..<5 {
+			for x in 0..<width {
+				let offset = y * stride + 4 * x
+				base[offset] = UInt8(x)
+				base[offset + 1] = UInt8(y)
+				base[offset + 2] = 20
+			}
+		}
+		CVPixelBufferUnlockBaseAddress(buffer, [])
+		#expect(FrameBrightness.mean(buffer) == Float(10) / 255)
+	}
+
+	@Test func sampleProxyKeepsFirstThreeLargestFacesInStableOrder() throws {
+		let boxes = [0.20, 0.25, 0.25, 0.25, 0.30, 0.25].enumerated().map { index, width in
+			CGRect(x: CGFloat(index) / 10, y: 0.2, width: width, height: 0.3)
+		}
+		let runner = CountingVisionRunner(faces: boxes.map { VNFaceObservation(boundingBox: $0) })
+		let proxy = SampleProxy(allowsBystanders: true, makeVisionRunner: { _ in runner }, onOutput: { _ in })
+		proxy.process(buffer: try makeStubPixelBuffer(), capturedAt: .now)
+		#expect(runner.recordedCounts.batchedFaceBoxes == [[boxes[4], boxes[1], boxes[2]]])
+	}
+
+	@Test func twoFaceSelectionPreservesSizeFilterAndTieOrder() throws {
+		let first = CGRect(x: 0.1, y: 0.1, width: 0.25, height: 0.25)
+		let tied = CGRect(x: 0.6, y: 0.1, width: 0.25, height: 0.25)
+		let large = CGRect(x: 0.5, y: 0.1, width: 0.3, height: 0.4)
+		let tiny = CGRect(x: 0.5, y: 0.1, width: 0.05, height: 0.05)
+		let buffer = try makeStubPixelBuffer()
+		for (boxes, expected) in [
+			([first, tied], [first, tied]), ([first, large], [large, first]), ([large, first], [large, first]),
+			([first, tiny], [first]), ([tiny, first], [first]), ([tiny, tiny], []),
+		] {
+			let runner = CountingVisionRunner(faces: boxes.map { VNFaceObservation(boundingBox: $0) })
+			let proxy = SampleProxy(allowsBystanders: true, makeVisionRunner: { _ in runner }, onOutput: { _ in })
+			proxy.process(buffer: buffer, capturedAt: .now)
+			#expect(runner.recordedCounts.batchedFaceBoxes == (expected.isEmpty ? [] : [expected]))
+		}
+	}
+
 	@Test(arguments: [0.1, Double.nan])
 	func facePoseResolvedDoesNotEvaluateEstimateWhenVisionSuppliesAllAxes(visionYaw: Double) {
 		var estimateCalls = 0

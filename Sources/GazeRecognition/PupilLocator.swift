@@ -119,13 +119,16 @@ package enum PupilLocator {
 			let pixel = row + x * 4
 			return (29 * Int(pixel[0]) + 150 * Int(pixel[1]) + 77 * Int(pixel[2])) >> 8
 		}
-		// First pass: histogram the outline's pixels to find the pupil darkness cutoff.
-		return withUnsafeTemporaryAllocation(of: Int.self, capacity: 256) { histogram in
-			histogram.initialize(repeating: 0)
+		// All pixels of one luminance receive the same weight. Accumulate their
+		// count and x sum together so the centroid needs no second image scan.
+		return withUnsafeTemporaryAllocation(of: SIMD2<Int>.self, capacity: 256) { histogram in
+			histogram.initialize(repeating: .zero)
 			var count = 0
 			for (y, columns) in spans {
 				let row = pixels + y * rowBytes
-				for x in columns { histogram[luminance(x: x, row: row)] += 1 }
+				for x in columns {
+					histogram[luminance(x: x, row: row)] &+= SIMD2(1, x)
+				}
 				count += columns.count
 			}
 			guard count >= 20 else { return nil }
@@ -133,24 +136,19 @@ package enum PupilLocator {
 			let target = max(1, count * 18 / 100)
 			var threshold = 255
 			for lum in histogram.indices {
-				cumulative += histogram[lum]
+				cumulative += histogram[lum].x
 				if cumulative >= target {
 					threshold = lum
 					break
 				}
 			}
-			// Second pass: weighted centroid of the dark pixels, darker weighing more.
+			// Include the entire cutoff bin, even when it overshoots the target.
 			var sumX = 0.0
 			var sumW = 0.0
-			for (y, columns) in spans {
-				let row = pixels + y * rowBytes
-				for x in columns {
-					let lum = luminance(x: x, row: row)
-					guard lum <= threshold else { continue }
-					let weight = Double(threshold - lum + 1)
-					sumX += Double(x) * weight
-					sumW += weight
-				}
+			for lum in 0...threshold {
+				let weight = Double(threshold - lum + 1)
+				sumX += Double(histogram[lum].y) * weight
+				sumW += Double(histogram[lum].x) * weight
 			}
 			guard sumW > 0 else { return nil }
 			return (sumX / sumW - (minX + maxX) / 2) / boxWidth

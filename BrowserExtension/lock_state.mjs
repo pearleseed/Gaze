@@ -161,11 +161,12 @@ export function leasesToRevokeOnFocusChange(
 }
 
 /**
- * Returns keys of leases that must be revoked when a tab closes.
+ * Returns keys of leases that must be revoked when a tab closes. A batched
+ * tab lookup supplies the set of canonical origins with no remaining tabs.
  */
 export function leasesToRevokeOnTabClose(
   leases,
-  { closedTabId, closedOrigin, remainingTabCountForOrigin } = {}
+  { closedTabId, closedOrigin, remainingTabCountForOrigin, closedOrigins } = {}
 ) {
   const normalizedClosedOrigin = typeof closedOrigin === 'string'
     ? (siteOrigin(closedOrigin) ?? closedOrigin)
@@ -182,9 +183,8 @@ export function leasesToRevokeOnTabClose(
     }
     if (lease.relockPolicy === 'onTabClose') {
       if (
-        normalizedClosedOrigin !== null &&
-        lease.origin === normalizedClosedOrigin &&
-        remainingTabCountForOrigin === 0
+        closedOrigins?.has(lease.origin) ||
+        (normalizedClosedOrigin !== null && lease.origin === normalizedClosedOrigin && remainingTabCountForOrigin === 0)
       ) {
         revoked.push(lease.key);
       }

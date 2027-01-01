@@ -130,8 +130,13 @@ package struct FacePose: Sendable, Equatable {
 				yaw: .nan, pitch: .nan, roll: roll,
 				yawSource: .unavailable, pitchSource: .unavailable, rollSource: rollSource)
 		}
-		let noseX = nose.map(\.x).reduce(0, +) / CGFloat(nose.count)
-		let noseY = nose.map(\.y).reduce(0, +) / CGFloat(nose.count)
+		var sum = CGPoint.zero
+		for point in nose {
+			sum.x += point.x
+			sum.y += point.y
+		}
+		let noseX = sum.x / CGFloat(nose.count)
+		let noseY = sum.y / CGFloat(nose.count)
 		let dx = (noseX - eyeMidX) / interocular
 		let dy = (noseY - eyeMidY) / interocular
 		let yaw = Double(dx) * 1.6

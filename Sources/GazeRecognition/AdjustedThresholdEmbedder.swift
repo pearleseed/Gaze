@@ -22,6 +22,9 @@ package struct AdjustedThresholdEmbedder: FaceEmbedder, Sendable {
 
 	package func embed(_ sample: FaceSample) -> Faceprint? { base.embed(sample) }
 	package func embedUpperFace(_ sample: FaceSample) -> Faceprint? { base.embedUpperFace(sample) }
+	package func embedBoth(_ sample: FaceSample) -> (full: Faceprint?, upper: Faceprint?) {
+		base.embedBoth(sample)
+	}
 	package func embed(_ sample: FaceSample, alsoUpperIf shouldComputeUpper: (Faceprint) -> Bool)
 		-> (full: Faceprint?, upper: Faceprint?)
 	{

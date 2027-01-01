@@ -1647,6 +1647,87 @@ test('post-mutate siteLock:sync within 500ms skips duplicate lockRules spawn and
   assert.deepEqual(env.nativeCalls.map(c => c.command), ['mutateLockRule', 'lockRules']);
 });
 
+function multiSiteEnvironment(count) {
+  const hosts = Array.from({ length: count }, (_, i) => `site${i}.example.com`);
+  const patterns = hosts.map(host => `https://${host}/*`);
+  const env = mockLockWorkerEnv({
+    grantedOrigins: patterns,
+    nativeRules: hosts.map(host => ({ host, relockPolicy: 'onTabClose' })),
+    openTabs: hosts.map((host, id) => ({ id, windowId: 1, url: `https://${host}/page` })),
+  });
+  const queries = [];
+  const query = env.chromeApi.tabs.query;
+  env.chromeApi.tabs.query = async info => {
+    if (info.url) queries.push(info.url);
+    return query(info);
+  };
+  return { env, queries, hosts, patterns };
+}
+
+test('multi-site lock and badge refresh each use one targeted tab query and route exact origins', async () => {
+  const { env, queries, hosts, patterns } = multiSiteEnvironment(32);
+  const query = env.chromeApi.tabs.query;
+  env.chromeApi.tabs.query = async info => [
+    ...(await query(info)).reverse(),
+    { id: 100, url: 'https://other.example.com/' },
+    { id: 101, url: 'https://site0.example.com:8443/' },
+    { id: -1, url: 'https://site0.example.com/' },
+  ];
+  await env.controller.syncLockedSites();
+  const relocks = env.sentTabMessages.filter(message => message.type === 'siteLock:relock');
+  assert.deepEqual(relocks.map(({ tabId, origin }) => [tabId, origin]),
+    hosts.map((host, id) => [id, `https://${host}`]));
+  assert.equal(env.badgeCalls.filter(c => c.type === 'text' && c.text === 'LOCK').length, hosts.length);
+  assert.equal(queries.length, 2);
+  assert.deepEqual(queries, [patterns, patterns]);
+});
+
+test('relock fallback skips a tab that navigated away after the batch query', async () => {
+  const { env } = multiSiteEnvironment(2);
+  env.originsSet.add('https://*/*');
+  const send = env.chromeApi.tabs.sendMessage;
+  env.chromeApi.tabs.sendMessage = async (id, message) => {
+    if (id === 0) {
+      env.tabsList[1].url = 'https://unrelated.example.com/';
+      return send(id, message);
+    }
+    throw new Error('No listener on the new page');
+  };
+  await env.controller.syncLockedSites();
+  assert.deepEqual(env.executedScripts, []);
+});
+
+test('tab removal checks all onTabClose sites once and keeps leases with remaining tabs', async () => {
+  const { env, queries, hosts, patterns } = multiSiteEnvironment(32);
+  for (const host of hosts) {
+    await env.controller.seedLease(`https://${host}`, { relockPolicy: 'onTabClose' });
+  }
+  await env.controller.seedLease('https://extra.example.com', { relockPolicy: 'everyTime', tabId: 0 });
+  env.tabsList.push({ id: 99, windowId: 1, url: 'https://site1.example.com/another' });
+  await env.fireTabRemoved(0);
+  assert.deepEqual(Object.keys(env.sessionData.siteLeases), hosts.slice(1).map(host => `https://${host}`));
+  assert.equal(queries.length, 1);
+  assert.deepEqual(queries[0], patterns);
+});
+
+test('unavailable or ambiguous batch results retry individual origin queries before relocking', async () => {
+  for (const failure of ['rejected', 'hidden']) {
+    const { env, hosts } = multiSiteEnvironment(2);
+    const query = env.chromeApi.tabs.query;
+    let batches = 0;
+    env.chromeApi.tabs.query = async info => {
+      if (!Array.isArray(info.url)) return query(info);
+      batches++;
+      if (failure === 'rejected') throw new Error('batch failed');
+      return [{ id: 0 }, { id: 1 }];
+    };
+    await env.controller.syncLockedSites();
+    assert.deepEqual(env.sentTabMessages.map(({ tabId, origin }) => [tabId, origin]),
+      hosts.map((host, id) => [id, `https://${host}`]));
+    assert.equal(batches, 2);
+  }
+});
+
 test('refreshLockedTabBadges reuses stateSnapshot and skips getFocusContext when no everyTime leases exist', async () => {
   const env = mockLockWorkerEnv({
     hasTabsPermission: true,

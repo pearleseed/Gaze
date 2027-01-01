@@ -7,11 +7,17 @@ extension LivenessChallenge {
 
 	private static func regionAspectRatio(_ region: VNFaceLandmarkRegion2D?) -> Float? {
 		guard let points = region?.normalizedPoints, points.count >= 4 else { return nil }
-		let xValues = points.map(\.x)
-		let yValues = points.map(\.y)
-		guard let minX = xValues.min(), let maxX = xValues.max(),
-			let minY = yValues.min(), let maxY = yValues.max(), maxX - minX > 0.0001
-		else { return nil }
+		var minX = points[0].x
+		var maxX = minX
+		var minY = points[0].y
+		var maxY = minY
+		for point in points.dropFirst() {
+			minX = min(minX, point.x)
+			maxX = max(maxX, point.x)
+			minY = min(minY, point.y)
+			maxY = max(maxY, point.y)
+		}
+		guard maxX - minX > 0.0001 else { return nil }
 		return Float((maxY - minY) / (maxX - minX))
 	}
 
@@ -34,17 +40,20 @@ extension LivenessChallenge {
 			guard let outline = eye?.normalizedPoints, outline.count >= 2,
 				let dots = pupil?.normalizedPoints, !dots.isEmpty
 			else { return nil }
-			let xValues = outline.map(\.x)
-			guard let minX = xValues.min(), let maxX = xValues.max(), maxX - minX >= 1e-3 else { return nil }
-			let pupilX = dots.map(\.x).reduce(0, +) / Double(dots.count)
+			var minX = outline[0].x
+			var maxX = minX
+			for point in outline.dropFirst() {
+				minX = min(minX, point.x)
+				maxX = max(maxX, point.x)
+			}
+			guard maxX - minX >= 1e-3 else { return nil }
+			let pupilX = dots.reduce(0.0) { $0 + $1.x } / Double(dots.count)
 			return (pupilX - (minX + maxX) / 2) / (maxX - minX)
 		}
-		let shifts = [
-			shift(eye: landmarks?.leftEye, pupil: landmarks?.leftPupil),
-			shift(eye: landmarks?.rightEye, pupil: landmarks?.rightPupil),
-		].compactMap { $0 }
-		guard !shifts.isEmpty else { return nil }
-		return shifts.reduce(0, +) / Double(shifts.count)
+		let left = shift(eye: landmarks?.leftEye, pupil: landmarks?.leftPupil)
+		let right = shift(eye: landmarks?.rightEye, pupil: landmarks?.rightPupil)
+		if let left, let right { return (left + right) / 2 }
+		return left ?? right
 	}
 
 	/// Mouth openness — the inner-lip box's height over the mouth's width. Near 0 closed,

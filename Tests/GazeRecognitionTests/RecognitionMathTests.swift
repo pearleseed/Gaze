@@ -4,6 +4,20 @@ import Testing
 
 @Suite("Recognition Math & Vector Normalization")
 struct RecognitionMathTests {
+	@Test func normalizationRejectsInvalidElementsAtVectorBoundariesWithoutMutation() {
+		for count in [15, 16, 17, 512, 4096] {
+			for index in [0, count / 2, count - 1] {
+				for value: Float in [.nan, .infinity, -.infinity, .greatestFiniteMagnitude] {
+					var input = [Float](repeating: 1, count: count)
+					input[index] = value
+					let original = input
+					#expect(Faceprint.normalizedInPlace(&input, source: "fixture") == nil)
+					#expect(zip(input, original).allSatisfy { $0.bitPattern == $1.bitPattern })
+				}
+			}
+		}
+	}
+
 	@Test func faceprintNormalizedInPlaceMatchesNormalized() throws {
 		var raw: [Float] = [3, 4, 0, -5]
 		let expected = try #require(Faceprint.normalized(raw, source: "test"))
